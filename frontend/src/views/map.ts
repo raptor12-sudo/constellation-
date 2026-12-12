@@ -1,0 +1,125 @@
+import { ChevronDown, ChevronUp, LoaderCircle, Maximize, RefreshCw, ZoomIn, ZoomOut } from 'lucide';
+import type { GraphApi } from '../graph/graph';
+import { state, subscribe, update } from '../state';
+import { h, icon, setChildren } from '../util/dom';
+import { timeAgo } from '../util/format';
+
+let graph: GraphApi | null = null;
+let pendingFocus: string | null = null;
+
+/** Selects a device on the map and centers it (from the table, or after a route change). */
+export function focusOnMap(id: string): void {
+  if (graph) graph.select(id, true);
+  else pendingFocus = id;
+}
+
+export function mapActions(): { fit: () => void; relayout: () => void } {
+  return { fit: () => graph?.fit(), relayout: () => graph?.relayout() };
+}
+
+function legendItem(shape: string, color: string, label: string): HTMLElement {
+  return h('li', {}, h(`span.sw.${shape}`, { style: `--c: var(${color})` }), label);
+}
+
+export function createMapView(): HTMLElement {
+  const canvas = h('div.map-canvas', { role: 'application', 'aria-label': 'Carte du réseau. Utilisez le tableau pour une navigation au clavier.' });
+  const grid = h('div.map-grid');
+  const tip = h('div.map-tip', { hidden: true });
+  const loading = h('div.map-loading', {}, h('span', { style: 'display:flex;gap:8px;align-items:center' }, icon(LoaderCircle, 'spin'), 'Chargement de la carte…'));
+  const statsBox = h('div.map-panel.mini-stats', { 'aria-live': 'off' });
+
+  let legendCollapsed = window.matchMedia('(max-width: 767px)').matches;
+  const legendList = h(
+    'ul',
+    {},
+    legendItem('circle', '--color-node-subnet', 'Sous-réseau'),
+    legendItem('rect', '--color-node-docker', 'Réseau Docker'),
+    legendItem('hex', '--color-node-self', 'Cet hôte (Docker)'),
+    legendItem('diamond', '--color-node-gateway', 'Passerelle'),
+    legendItem('circle', '--color-category-computer', 'Hôte (teinte par type)'),
+    legendItem('rect', '--color-node-container-from', 'Conteneur'),
+    h('li', {}, h('span.sw.dashed'), 'Hors ligne / arrêté'),
+  );
+  const legendBtn = h('button', { 'aria-label': 'Afficher ou masquer la légende', 'aria-expanded': String(!legendCollapsed) }, icon(legendCollapsed ? ChevronUp : ChevronDown));
+  const legend = h('div.map-panel.legend', { class: legendCollapsed ? 'collapsed' : '' }, h('h4', {}, 'Légende', legendBtn), legendList);
+  legendBtn.addEventListener('click', () => {
+    legendCollapsed = !legendCollapsed;
+    legend.classList.toggle('collapsed', legendCollapsed);
+    legendBtn.setAttribute('aria-expanded', String(!legendCollapsed));
+    legendBtn.replaceChildren(icon(legendCollapsed ? ChevronUp : ChevronDown));
+  });
+
+  const ctl = (ic: Parameters<typeof icon>[0], label: string, fn: () => void): HTMLElement =>
+    h('button', { 'aria-label': label, title: label, onclick: fn }, icon(ic));
+  const controls = h(
+    'div.map-panel.map-controls',
+    {},
+    ctl(ZoomIn, 'Zoom avant', () => graph?.zoomBy(1.25)),
+    ctl(ZoomOut, 'Zoom arrière', () => graph?.zoomBy(0.8)),
+    h('hr'),
+    ctl(Maximize, 'Ajuster la vue (f)', () => graph?.fit()),
+    ctl(RefreshCw, 'Relancer la disposition (r)', () => graph?.relayout()),
+  );
+
+  const view = h('section.view.view-map', { 'aria-label': 'Carte' }, h('div.map-glow'), grid, canvas, loading, statsBox, legend, controls, tip);
+
+  const renderStats = (): void => {
+    const s = state.snapshot?.stats;
+    if (!s) return;
+    const last = state.snapshot?.scans.last.fast?.finished;
+    setChildren(statsBox, 
+      h('span', {}, h('b', {}, `${s.hosts_online}/${s.hosts}`), ' hôtes en ligne'),
+      h('span', {}, h('b', {}, `${s.containers_running}`), ' conteneurs actifs'),
+      h('span', {}, h('b', {}, `${s.open_ports}`), ' ports ouverts'),
+      last ? h('span', { title: 'Dernière découverte' }, `Vu ${timeAgo(last)}`) : null,
+    );
+  };
+
+  // Cytoscape is loaded lazily so the first paint does not wait for ~500 kB of JS.
+  void import('../graph/graph').then(({ createGraph }) => {
+    graph = createGraph(canvas, {
+      onSelect: (id) => update({ selected: id }),
+      onViewport: (pan, zoom) => {
+        let size = 24 * zoom;
+        while (size < 12) size *= 2;
+        grid.style.backgroundSize = `${size}px ${size}px`;
+        grid.style.backgroundPosition = `${pan.x}px ${pan.y}px`;
+      },
+      onHover: (info) => {
+        if (!info) {
+          tip.hidden = true;
+          return;
+        }
+        setChildren(tip, h('b', {}, info.title), info.sub ? h('span', {}, info.sub) : null);
+        tip.style.left = `${info.x}px`;
+        tip.style.top = `${info.y}px`;
+        tip.hidden = false;
+      },
+    });
+    loading.remove();
+    graph.filter(state.filters);
+    if (state.snapshot) graph.update(state.snapshot, new Set());
+    if (pendingFocus) {
+      graph.select(pendingFocus, true);
+      pendingFocus = null;
+    } else if (state.selected) graph.select(state.selected, false);
+  });
+
+  let prevSelected = state.selected;
+  subscribe((changed) => {
+    if (changed.has('snapshot')) {
+      renderStats();
+      if (graph && state.snapshot) graph.update(state.snapshot, state.fresh);
+    }
+    if (changed.has('filters')) graph?.filter(state.filters);
+    if (changed.has('selected') && state.selected !== prevSelected) {
+      prevSelected = state.selected;
+      graph?.select(state.selected, false);
+    }
+    if (changed.has('route') && state.route === 'map') requestAnimationFrame(() => graph?.resize());
+  });
+  window.addEventListener('resize', () => graph?.resize());
+  const mo = new MutationObserver(() => graph?.retheme());
+  mo.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+  return view;
+}

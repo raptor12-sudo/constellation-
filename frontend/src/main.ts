@@ -1,13 +1,40 @@
-// Phase 0 skeleton: proves the toolchain (fonts, cytoscape + fcose, lucide) bundles.
-import '@fontsource-variable/inter';
-import '@fontsource/jetbrains-mono/400.css';
+import './styles/fonts.css';
 import './styles/tokens.css';
 import './styles/base.css';
-import cytoscape from 'cytoscape';
-import fcose from 'cytoscape-fcose';
-import { mountGraph } from './graph/graph';
+import './styles/layout.css';
+import './styles/components.css';
+import { api, getToken, setUnauthorizedHandler } from './api';
+import { startRouter } from './router';
+import { connect, reloadState } from './sse';
+import { h } from './util/dom';
+import { showLogin } from './views/login';
+import { mountShell } from './views/shell';
 
-cytoscape.use(fcose);
+async function boot(root: HTMLElement): Promise<void> {
+  let authEnabled = false;
+  try {
+    authEnabled = (await api.authConfig()).enabled;
+  } catch {
+    root.replaceChildren(h('main.login', {}, h('div.login-card.card', {}, h('p', {}, 'Serveur Constellation injoignable. Nouvel essai dans 5 s…'))));
+    window.setTimeout(() => void boot(root), 5000);
+    return;
+  }
+  let user: string | null = null;
+  if (authEnabled) {
+    if (!getToken()) await showLogin(root);
+    try {
+      user = (await api.me()).username;
+    } catch {
+      await showLogin(root);
+      user = (await api.me().catch(() => ({ username: null }))).username;
+    }
+    setUnauthorizedHandler(() => location.reload());
+  }
+  mountShell(root, { authEnabled, user });
+  startRouter();
+  await reloadState();
+  void connect();
+}
 
-const app = document.querySelector<HTMLDivElement>('#app');
-if (app) mountGraph(app);
+const root = document.querySelector<HTMLDivElement>('#app');
+if (root) void boot(root);

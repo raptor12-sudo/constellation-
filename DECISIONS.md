@@ -135,3 +135,45 @@ Log of structural choices and deviations from `SPEC.md`. Newest at the bottom of
   To be re-measured in release/musl in phase 5.
 - SIGTERM: graceful shutdown, nmap killed (`kill_on_drop`), WAL checkpoint → only the
   `.db` file remains.
+
+## Phase 3 — Frontend (2026-12-12)
+
+### Visual direction: NetBird-inspired, replaces the OpenPencil mockups
+- **User decision** ("le même design que NetBird"): phase 1 (OpenPencil mockups, SPEC §10) is
+  skipped. The visual language comes from the NetBird dashboard instead: dark
+  graphite background (`#181A1D`), a left sidebar, a page header with title and description, compact
+  tables, flat cards with a thin border, orange accent `#F68330`, cyan `#31E4F5`.
+- The NetBird dashboard is **AGPL-3.0**: we copied **no code, logo, name or assets**. Only
+  the general aesthetic (palette, layout) was used as inspiration. All CSS and the logo
+  (three linked stars) are original.
+- `design/tokens.json` (W3C DTCG format) is now **hand-written** and stays the single source:
+  `frontend/scripts/gen-tokens.mjs` generates `src/styles/tokens.css` on every `dev`/`build`.
+  The light theme is already defined (same keys, checked by the script); the toggle comes in phase 6.
+- Deviations from SPEC §9 because of this choice:
+  - the §9 palette is replaced by its NetBird equivalents: subnet = orange, Docker = cyan,
+    self = green, gateway = yellow, containers violet → fuchsia;
+  - **no frosted glass**: panels are opaque (`bg-raised` + border), as in NetBird. This is
+    also lighter on a Raspberry Pi;
+  - background `#16181B`; the two diffuse radial glows are kept (orange and cyan, ~7 %).
+- Everything else in §9 is kept: node shapes, radial gradients, Lucide icons, halos
+  (`underlay`), dashed offline rendering, trunk edges self → Docker networks, IP shown on the
+  edge when hovered or selected, flow animation (skipped under `prefers-reduced-motion`), new-node
+  pulse, fcose layout with positions stored in `localStorage`, legend, mini-stats, dot grid
+  that follows the viewport.
+
+### Structure
+- Desktop (≥ 1100 px): sidebar with Carte / Tableau / Journal / Réglages. 768–1100 px: icon-only
+  sidebar. < 768 px: compact header, bottom tab bar, bottom sheet for details, full-screen
+  journal and settings.
+- The SPEC §8 header (logo, pills, Scanner) is split between the sidebar (logo, nav,
+  logout) and the page header (title, pills, Scanner button). The **[Carte | Tableau]**
+  toggle in the toolbar is replaced by the sidebar navigation.
+- The journal is a collapsible, resizable dock under the map and table, and a full page under
+  `#/logs`. Hash routes: `#/map`, `#/table`, `#/logs`, `#/settings` (modal on desktop).
+- Clicking a table row opens the map, selects the device and centers it.
+- The auth-disabled warning is a banner that can be dismissed per session.
+- **Cytoscape + fcose load lazily** (separate chunk of ~177 kB gzip). The main chunk is
+  ~19 kB gzip. Fonts: our own `@font-face` with latin + latin-ext only.
+- Hub labels: Cytoscape allows only one font per label, so the CIDR sits on a second line in
+  Inter (not JetBrains Mono).
+- "+N hors ligne" grouping (> 40 leaves) postponed to phase 6, as planned.

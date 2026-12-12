@@ -1,2 +1,98 @@
-// api — implemented in phase 3.
-export {};
+import type { LogLine, ScanType, Settings, SettingsResponse, StateSnapshot } from './types';
+
+const TOKEN_KEY = 'constellation.token';
+
+export class ApiError extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+function storage(): Storage | null {
+  try {
+    return window.localStorage;
+  } catch {
+    return null;
+  }
+}
+
+export function getToken(): string | null {
+  return storage()?.getItem(TOKEN_KEY) ?? null;
+}
+
+export function setToken(token: string | null): void {
+  const s = storage();
+  if (!s) return;
+  if (token) s.setItem(TOKEN_KEY, token);
+  else s.removeItem(TOKEN_KEY);
+}
+
+let onUnauthorized: () => void = () => {};
+export function setUnauthorizedHandler(fn: () => void): void {
+  onUnauthorized = fn;
+}
+
+async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+  const headers: Record<string, string> = { Accept: 'application/json' };
+  const token = getToken();
+  if (token) headers.Authorization = `Bearer ${token}`;
+  if (body !== undefined) headers['Content-Type'] = 'application/json';
+  let res: Response;
+  try {
+    res = await fetch(path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+  } catch {
+    throw new ApiError(0, 'Serveur injoignable');
+  }
+  if (res.status === 401 && !path.startsWith('/api/auth/login')) {
+    setToken(null);
+    onUnauthorized();
+  }
+  if (!res.ok) {
+    let msg = `Erreur ${res.status}`;
+    try {
+      const j = (await res.json()) as { error?: string };
+      if (j.error) msg = j.error;
+    } catch {
+      /* non-JSON error body */
+    }
+    throw new ApiError(res.status, msg);
+  }
+  if (res.status === 204) return undefined as T;
+  return (await res.json()) as T;
+}
+
+export const api = {
+  authConfig: () => request<{ enabled: boolean }>('GET', '/api/auth/config'),
+  login: (username: string, password: string) =>
+    request<{ token: string; expires_at: number }>('POST', '/api/auth/login', { username, password }),
+  me: () => request<{ username: string | null }>('GET', '/api/auth/me'),
+  state: () => request<StateSnapshot>('GET', '/api/state'),
+  startScan: (type: ScanType | 'all', targets?: string[]) =>
+    request<{ scan_id: number }>('POST', '/api/scans', targets ? { type, targets } : { type }),
+  logs: (limit = 300) => request<LogLine[]>('GET', `/api/logs?limit=${limit}`),
+  forget: (id: string) => request<unknown>('DELETE', `/api/devices/${encodeURIComponent(id)}`),
+  settings: () => request<SettingsResponse>('GET', '/api/settings'),
+  saveSettings: (s: Settings) => request<SettingsResponse>('PUT', '/api/settings', s),
+  resetSettings: () => request<SettingsResponse>('POST', '/api/settings/reset'),
+};
+
+/** Downloads the CSV export with the auth header (a plain link could not carry it). */
+export async function downloadCsv(): Promise<void> {
+  const headers: Record<string, string> = {};
+  const token = getToken();
+  if (token) headers.Authorization = `Bearer ${token}`;
+  const res = await fetch('/api/export?format=csv', { headers });
+  if (!res.ok) throw new ApiError(res.status, `Erreur ${res.status}`);
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `constellation-${new Date().toISOString().slice(0, 10)}.csv`;
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}

@@ -1,2 +1,83 @@
-// state — implemented in phase 3.
-export {};
+import type { Device, LogLine, ScanEvent, ScanType, StateSnapshot } from './types';
+
+export type Route = 'map' | 'table' | 'logs';
+
+export interface Filters {
+  query: string;
+  kind: 'all' | 'host' | 'container';
+  offline: boolean; // show offline / stopped devices
+  network: string; // '' = all networks
+}
+
+export interface AppState {
+  snapshot: StateSnapshot | null;
+  route: Route;
+  selected: string | null;
+  filters: Filters;
+  /** Live progress of running scans, keyed by scan id. */
+  scans: Map<number, ScanEvent>;
+  logs: LogLine[];
+  connected: boolean;
+  /** Device ids that appeared since the previous snapshot (drives the pulse effect). */
+  fresh: Set<string>;
+}
+
+type Key = keyof AppState;
+type Listener = (changed: Set<Key>) => void;
+
+const listeners = new Set<Listener>();
+
+export const state: AppState = {
+  snapshot: null,
+  route: 'map',
+  selected: null,
+  filters: { query: '', kind: 'all', offline: true, network: '' },
+  scans: new Map(),
+  logs: [],
+  connected: false,
+  fresh: new Set(),
+};
+
+let pending = new Set<Key>();
+let scheduled = false;
+
+/** Merges a patch and notifies subscribers once per animation frame. */
+export function update(patch: Partial<AppState>): void {
+  Object.assign(state, patch);
+  for (const k of Object.keys(patch) as Key[]) pending.add(k);
+  if (scheduled) return;
+  scheduled = true;
+  queueMicrotask(() => {
+    scheduled = false;
+    const changed = pending;
+    pending = new Set();
+    for (const l of listeners) l(changed);
+  });
+}
+
+export function subscribe(fn: Listener): () => void {
+  listeners.add(fn);
+  return () => listeners.delete(fn);
+}
+
+export function deviceById(id: string | null): Device | undefined {
+  if (!id) return undefined;
+  return state.snapshot?.devices.find((d) => d.id === id);
+}
+
+export const MAX_LOGS = 1000;
+
+export function pushLog(line: LogLine): void {
+  const logs = state.logs;
+  if (logs.length && logs[logs.length - 1].id >= line.id) return;
+  logs.push(line);
+  if (logs.length > MAX_LOGS) logs.splice(0, logs.length - MAX_LOGS);
+  update({ logs });
+}
+
+export function runningTypes(): Set<ScanType> {
+  const s = new Set<ScanType>();
+  for (const ev of state.scans.values()) if (ev.status === 'running') s.add(ev.type);
+  for (const r of state.snapshot?.scans.running ?? []) s.add(r.type);
+  return s;
+}

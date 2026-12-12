@@ -1,31 +1,368 @@
 import cytoscape from 'cytoscape';
-import { iconDataUri } from './icons';
+import fcose from 'cytoscape-fcose';
+import type { Filters } from '../state';
+import type { Device, StateSnapshot } from '../types';
+import { deviceName, isOnline, isUnhealthy, primaryIp } from '../util/format';
+import { highlight, pulse, stopEffects } from './effects';
+import { deviceVisual, netVisual } from './icons';
+import { clearPositions, fcoseOptions, loadPositions, savePositions } from './layout';
+import { buildStyle, readPalette } from './style';
 
-/** Phase 0 placeholder graph; replaced in phase 3. */
-export function mountGraph(root: HTMLElement): void {
-  const container = document.createElement('div');
-  container.className = 'graph';
-  root.append(container);
-  cytoscape({
-    container,
-    elements: [
-      { data: { id: 'self', label: 'self' } },
-      { data: { id: 'lan', label: '10.10.20.0/24' } },
-      { data: { id: 'e1', source: 'self', target: 'lan' } },
-    ],
-    style: [
-      {
-        selector: 'node',
-        style: {
-          label: 'data(label)',
-          color: '#CBD5E1',
-          'background-color': '#2DD4BF',
-          'background-image': iconDataUri('network'),
-          'background-width': '52%',
-          'background-height': '52%',
-        },
-      },
-    ],
-    layout: { name: 'fcose' } as cytoscape.LayoutOptions,
-  });
+cytoscape.use(fcose);
+
+export interface HoverInfo {
+  x: number;
+  y: number;
+  title: string;
+  sub: string;
 }
+
+export interface GraphOptions {
+  onSelect: (deviceId: string | null) => void;
+  onViewport: (pan: cytoscape.Position, zoom: number) => void;
+  onHover: (info: HoverInfo | null) => void;
+}
+
+export interface GraphApi {
+  update(snap: StateSnapshot, fresh: Set<string>): void;
+  select(deviceId: string | null, center: boolean): void;
+  filter(f: Filters): void;
+  fit(): void;
+  zoomBy(k: number): void;
+  relayout(): void;
+  retheme(): void;
+  resize(): void;
+  destroy(): void;
+}
+
+interface Built {
+  elements: cytoscape.ElementDefinition[];
+  colorKeys: Set<string>;
+  edgeKeys: Set<string>;
+  icons: Set<string>;
+}
+
+const devNode = (id: string): string => `d:${id}`;
+const netNode = (id: string): string => `n:${id}`;
+
+/** Translates a state snapshot into Cytoscape elements (hubs, devices, interface edges). */
+function build(snap: StateSnapshot): Built {
+  const elements: cytoscape.ElementDefinition[] = [];
+  const colorKeys = new Set<string>(['--color-node-container-to']);
+  const edgeKeys = new Set<string>();
+  const icons = new Set<string>();
+  const hubColor = new Map<string, string>();
+
+  for (const n of snap.networks) {
+    // Host / none drivers have no address space: their members link to the Docker host instead.
+    if (n.kind === 'docker' && !n.cidr) continue;
+    const v = netVisual(n);
+    colorKeys.add(v.color);
+    icons.add(v.icon);
+    hubColor.set(n.id, v.color);
+    const title = n.kind === 'subnet' ? (n.cidr ?? n.id) : (n.name ?? n.id);
+    const sub = n.kind === 'subnet' ? (n.name ?? '') : (n.cidr ?? '');
+    elements.push({
+      group: 'nodes',
+      data: { id: netNode(n.id), label: sub ? `${title}\n${sub}` : title, ck: v.color, ic: v.icon, net: n.id, search: `${title} ${sub}`.toLowerCase() },
+      classes: `hub ${n.kind}`,
+    });
+  }
+
+  const self = snap.devices.find((d) => d.role === 'self');
+  const selfColor = self ? deviceVisual(self).color : '';
+  const seenPairs = new Map<string, cytoscape.ElementDefinition>();
+
+  const addEdge = (source: string, target: string, sKey: string, tKey: string, ip: string, off: boolean, cls = ''): void => {
+    const pair = `${source}|${target}`;
+    const existing = seenPairs.get(pair);
+    if (existing) {
+      if (ip) existing.data.ip = existing.data.ip ? `${String(existing.data.ip)}, ${ip}` : ip;
+      return;
+    }
+    const gk = `${sKey}>${tKey}`;
+    edgeKeys.add(gk);
+    const def: cytoscape.ElementDefinition = {
+      group: 'edges',
+      data: { id: `e:${pair}`, source, target, ip, gk },
+      classes: [off ? 'off' : '', cls].join(' ').trim(),
+    };
+    seenPairs.set(pair, def);
+    elements.push(def);
+  };
+
+  for (const d of snap.devices) {
+    const v = deviceVisual(d);
+    colorKeys.add(v.color);
+    icons.add(v.icon);
+    const classes = [d.kind, d.role === 'self' ? 'self' : '', d.role === 'gateway' ? 'gateway' : '', isOnline(d) ? '' : 'off', isUnhealthy(d) ? 'unhealthy' : ''];
+    const ips = d.interfaces.map((i) => i.ip ?? '').join(' ');
+    elements.push({
+      group: 'nodes',
+      data: {
+        id: devNode(d.id),
+        dev: d.id,
+        label: deviceName(d),
+        ck: v.color,
+        ic: v.icon,
+        kind: d.kind,
+        online: isOnline(d),
+        search: `${deviceName(d)} ${d.hostname ?? ''} ${ips} ${d.interfaces.map((i) => i.mac ?? '').join(' ')} ${d.vendor ?? ''} ${d.image ?? ''} ${d.os ?? ''}`.toLowerCase(),
+        nets: d.interfaces.map((i) => i.network_id).join(' '),
+      },
+      classes: classes.filter(Boolean).join(' '),
+    });
+    let linked = false;
+    for (const i of d.interfaces) {
+      const hub = hubColor.get(i.network_id);
+      const off = i.status !== 'online' || !isOnline(d);
+      if (hub) {
+        addEdge(netNode(i.network_id), devNode(d.id), hub, v.color, i.ip ?? '', off);
+        linked = true;
+      }
+    }
+    if (!linked && self && d.id !== self.id) {
+      addEdge(devNode(self.id), devNode(d.id), selfColor, v.color, d.interfaces.find((i) => i.ip)?.ip ?? '', !isOnline(d));
+    }
+  }
+
+  // Docker host → its Docker networks (dashed trunks).
+  if (self) {
+    for (const n of snap.networks) {
+      const hub = hubColor.get(n.id);
+      if (n.kind === 'docker' && hub) addEdge(devNode(self.id), netNode(n.id), selfColor, hub, n.gateway ?? '', false, 'trunk');
+    }
+  }
+  return { elements, colorKeys, edgeKeys, icons };
+}
+
+export function createGraph(container: HTMLElement, opts: GraphOptions): GraphApi {
+  const cy = cytoscape({
+    container,
+    minZoom: 0.15,
+    maxZoom: 3,
+    wheelSensitivity: 0.25,
+    boxSelectionEnabled: false,
+    selectionType: 'single',
+    pixelRatio: 'auto',
+    motionBlur: false,
+    textureOnViewport: false,
+    hideEdgesOnViewport: false,
+  });
+
+  const keys = { colors: new Set<string>(), edges: new Set<string>(), icons: new Set<string>() };
+  let first = true;
+  let layout: cytoscape.Layouts | null = null;
+  let hovered: cytoscape.NodeSingular | null = null;
+  const touch = window.matchMedia('(hover: none)').matches;
+
+  const restyle = (): void => {
+    cy.style(buildStyle(readPalette(keys.colors), keys.edges, keys.icons));
+  };
+
+  const focusNode = (): cytoscape.NodeSingular | null => {
+    if (hovered && !hovered.removed()) return hovered;
+    const sel = cy.nodes(':selected');
+    return sel.nonempty() ? sel.first() : null;
+  };
+
+  const runLayout = (randomize: boolean, fitAfter = false): void => {
+    layout?.stop();
+    const visible = cy.elements(':visible');
+    layout = visible.layout(fcoseOptions(cy, randomize));
+    layout.one('layoutstop', () => {
+      savePositions(cy);
+      if (fitAfter && !randomize) cy.animate({ fit: { eles: cy.elements(':visible'), padding: 60 } }, { duration: 300 });
+    });
+    layout.run();
+  };
+
+  /** Puts a new node next to an already-placed neighbour so incremental layouts stay calm. */
+  const seed = (n: cytoscape.NodeSingular): void => {
+    const anchor = n.neighborhood('node').filter((m) => m.data('placed') === true).first() as unknown as cytoscape.NodeSingular;
+    const base = anchor.nonempty() ? anchor.position() : { x: 0, y: 0 };
+    const a = Math.random() * Math.PI * 2;
+    n.position({ x: base.x + Math.cos(a) * 90, y: base.y + Math.sin(a) * 90 });
+  };
+
+  cy.on('viewport', () => opts.onViewport(cy.pan(), cy.zoom()));
+  cy.on('dragfree', 'node', () => savePositions(cy));
+  cy.on('tap', 'node', (e) => {
+    const n = e.target as cytoscape.NodeSingular;
+    const dev = n.data('dev') as string | undefined;
+    opts.onSelect(dev ?? null);
+    if (!dev) {
+      cy.nodes().unselect();
+      n.select();
+    }
+    hovered = null;
+    highlight(cy, n);
+  });
+  cy.on('tap', (e) => {
+    if (e.target === cy) {
+      cy.nodes().unselect();
+      opts.onSelect(null);
+      highlight(cy, null);
+    }
+  });
+  if (!touch) {
+    cy.on('mouseover', 'node', (e) => {
+      hovered = e.target as cytoscape.NodeSingular;
+      highlight(cy, hovered);
+      const p = hovered.renderedPosition();
+      const h = hovered.renderedHeight();
+      const ip = (hovered.data('dev') ? primaryIpOf(hovered) : '') ?? '';
+      opts.onHover({ x: p.x, y: p.y - h / 2, title: String(hovered.data('label')).split('\n')[0], sub: ip });
+      container.style.cursor = 'pointer';
+    });
+    cy.on('mouseout', 'node', () => {
+      hovered = null;
+      highlight(cy, focusNode());
+      opts.onHover(null);
+      container.style.cursor = '';
+    });
+    cy.on('pan zoom drag', () => opts.onHover(null));
+  }
+
+  let snapshot: StateSnapshot | null = null;
+  const primaryIpOf = (n: cytoscape.NodeSingular): string | null => {
+    const d = snapshot?.devices.find((x) => x.id === n.data('dev'));
+    return d ? primaryIp(d) : null;
+  };
+
+  let lastFilters: Filters | null = null;
+
+  const api: GraphApi = {
+    update(snap, fresh) {
+      snapshot = snap;
+      const b = build(snap);
+      let newKeys = false;
+      for (const k of b.colorKeys) if (!keys.colors.has(k)) (keys.colors.add(k), (newKeys = true));
+      for (const k of b.edgeKeys) if (!keys.edges.has(k)) (keys.edges.add(k), (newKeys = true));
+      for (const k of b.icons) if (!keys.icons.has(k)) (keys.icons.add(k), (newKeys = true));
+      if (newKeys || first) restyle();
+
+      const wanted = new Map(b.elements.map((e) => [String(e.data.id), e]));
+      const added: cytoscape.NodeSingular[] = [];
+      const saved = first ? loadPositions() : {};
+      cy.batch(() => {
+        cy.elements().forEach((el) => {
+          if (!wanted.has(el.id())) el.remove();
+        });
+        // Nodes first so edges always find their endpoints.
+        const ordered = [...wanted.values()].sort((a, b2) => (a.group === b2.group ? 0 : a.group === 'nodes' ? -1 : 1));
+        for (const def of ordered) {
+          const id = String(def.data.id);
+          const el = cy.getElementById(id);
+          if (el.nonempty()) {
+            el.data(def.data);
+            el.classes(def.classes ?? '');
+            if (el.selected()) el.select();
+            continue;
+          }
+          const added1 = cy.add(def);
+          if (def.group === 'nodes') {
+            const n = added1.first() as unknown as cytoscape.NodeSingular;
+            const p = saved[id];
+            if (p) {
+              n.position(p);
+              n.data('placed', true);
+            } else added.push(n);
+          }
+        }
+      });
+      if (lastFilters) api.filter(lastFilters);
+      for (const n of added) seed(n);
+      for (const n of added) n.data('placed', true);
+
+      if (first) {
+        if (added.length === 0) {
+          cy.fit(cy.elements(':visible'), 60);
+          first = false;
+        } else {
+          runLayout(added.length === cy.nodes().length, true);
+          first = false;
+        }
+      } else if (added.length > 0) {
+        runLayout(false);
+      }
+      for (const id of fresh) {
+        const n = cy.getElementById(devNode(id));
+        if (n.nonempty()) pulse(n as unknown as cytoscape.NodeSingular);
+      }
+      highlight(cy, focusNode());
+    },
+
+    select(deviceId, center) {
+      cy.nodes().unselect();
+      if (!deviceId) {
+        highlight(cy, null);
+        return;
+      }
+      const n = cy.getElementById(devNode(deviceId)) as unknown as cytoscape.NodeSingular;
+      if (n.empty()) return;
+      n.select();
+      highlight(cy, n);
+      if (center) {
+        // Wait for the details panel to take its width, then center in the remaining canvas.
+        requestAnimationFrame(() =>
+          requestAnimationFrame(() => {
+            cy.resize();
+            cy.animate({ center: { eles: n }, zoom: Math.min(1.4, Math.max(cy.zoom(), 1)) }, { duration: 350, easing: 'ease-out-cubic' });
+          }),
+        );
+      }
+    },
+
+    filter(f) {
+      lastFilters = f;
+      const q = f.query.trim().toLowerCase();
+      cy.batch(() => {
+        cy.nodes().forEach((n) => {
+          const dev = n.data('dev') as string | undefined;
+          let hidden = false;
+          if (dev) {
+            if (f.kind !== 'all' && n.data('kind') !== f.kind) hidden = true;
+            if (!f.offline && !n.data('online')) hidden = true;
+            if (f.network && !String(n.data('nets')).split(' ').includes(f.network)) hidden = true;
+          } else if (f.network && n.data('net') !== f.network) {
+            hidden = true;
+          }
+          n.toggleClass('hidden', hidden);
+          n.toggleClass('dim', !!q && !String(n.data('search')).includes(q));
+        });
+      });
+    },
+
+    fit() {
+      cy.animate({ fit: { eles: cy.elements(':visible'), padding: 60 } }, { duration: 300 });
+    },
+
+    zoomBy(k) {
+      const z = Math.min(cy.maxZoom(), Math.max(cy.minZoom(), cy.zoom() * k));
+      cy.animate({ zoom: { level: z, renderedPosition: { x: cy.width() / 2, y: cy.height() / 2 } } }, { duration: 180 });
+    },
+
+    relayout() {
+      clearPositions();
+      runLayout(true);
+    },
+
+    retheme() {
+      restyle();
+    },
+
+    resize() {
+      cy.resize();
+    },
+
+    destroy() {
+      stopEffects();
+      layout?.stop();
+      cy.destroy();
+    },
+  };
+  return api;
+}
+
+export type { Device };
