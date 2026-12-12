@@ -9,6 +9,7 @@ import { connect, reloadState } from './sse';
 import { h } from './util/dom';
 import { showLogin } from './views/login';
 import { mountShell } from './views/shell';
+import { initTheme } from './util/theme';
 
 async function boot(root: HTMLElement): Promise<void> {
   let authEnabled = false;
@@ -36,5 +37,6 @@ async function boot(root: HTMLElement): Promise<void> {
   void connect();
 }
 
+initTheme();
 const root = document.querySelector<HTMLDivElement>('#app');
 if (root) void boot(root);

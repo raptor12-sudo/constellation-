@@ -44,15 +44,15 @@ export function stopEffects(): void {
 /** New device: the halo grows and shrinks back, three times. */
 export function pulse(node: cytoscape.NodeSingular, cycles = 3): void {
   if (reduced() || cycles <= 0 || node.removed()) return;
-  const base = node.hasClass('hub') ? 10 : 7;
+  const base = 6;
   node
-    .animation({ style: { 'underlay-padding': base + 16, 'underlay-opacity': 0.5 }, duration: 450, easing: 'ease-out-sine' } as unknown as AnimOpts)
+    .animation({ style: { 'underlay-padding': base + 14, 'underlay-opacity': 0.35 }, duration: 450, easing: 'ease-out-sine' } as unknown as AnimOpts)
     .play()
     .promise()
     .then(() =>
       node.removed()
         ? undefined
-        : node.animation({ style: { 'underlay-padding': base, 'underlay-opacity': 0.16 }, duration: 550, easing: 'ease-in-sine' } as unknown as AnimOpts).play().promise(),
+        : node.animation({ style: { 'underlay-padding': base, 'underlay-opacity': 0 }, duration: 550, easing: 'ease-in-sine' } as unknown as AnimOpts).play().promise(),
     )
     .then(() => {
       if (node.removed()) return;

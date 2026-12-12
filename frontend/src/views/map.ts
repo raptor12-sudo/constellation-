@@ -34,9 +34,9 @@ export function createMapView(): HTMLElement {
     {},
     legendItem('circle', '--color-node-subnet', 'Sous-réseau'),
     legendItem('rect', '--color-node-docker', 'Réseau Docker'),
-    legendItem('hex', '--color-node-self', 'Cet hôte (Docker)'),
+    legendItem('hex', '--color-node-self', 'Cet hôte'),
     legendItem('diamond', '--color-node-gateway', 'Passerelle'),
-    legendItem('circle', '--color-category-computer', 'Hôte (teinte par type)'),
+    legendItem('circle', '--color-category-computer', 'Appareil (couleur par type)'),
     legendItem('rect', '--color-node-container-from', 'Conteneur'),
     h('li', {}, h('span.sw.dashed'), 'Hors ligne / arrêté'),
   );
@@ -61,7 +61,7 @@ export function createMapView(): HTMLElement {
     ctl(RefreshCw, 'Relancer la disposition (r)', () => graph?.relayout()),
   );
 
-  const view = h('section.view.view-map', { 'aria-label': 'Carte' }, h('div.map-glow'), grid, canvas, loading, statsBox, legend, controls, tip);
+  const view = h('section.view.view-map', { 'aria-label': 'Carte' }, grid, canvas, loading, statsBox, legend, controls, tip);
 
   const renderStats = (): void => {
     const s = state.snapshot?.stats;
@@ -84,6 +84,15 @@ export function createMapView(): HTMLElement {
         while (size < 12) size *= 2;
         grid.style.backgroundSize = `${size}px ${size}px`;
         grid.style.backgroundPosition = `${pan.x}px ${pan.y}px`;
+      },
+      insets: () => {
+        const det = document.querySelector<HTMLElement>('.details');
+        const sheet = document.querySelector<HTMLElement>('.sheet');
+        const mobile = window.matchMedia('(max-width: 767px)').matches;
+        return {
+          right: !mobile && det && !det.hidden ? det.offsetWidth + 24 : 0,
+          bottom: mobile && sheet?.classList.contains('half') ? canvas.clientHeight * 0.45 : 0,
+        };
       },
       onHover: (info) => {
         if (!info) {

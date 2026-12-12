@@ -5,6 +5,7 @@ import {
   LoaderCircle,
   LogOut,
   Map as MapIcon,
+  Moon,
   Network,
   Radar,
   ScanSearch,
@@ -12,12 +13,12 @@ import {
   Search,
   Server,
   Settings as SettingsIcon,
+  SlidersHorizontal,
+  Sun,
   Table2,
   TriangleAlert,
   Layers,
   X,
-  EyeOff,
-  Eye,
 } from 'lucide';
 import { downloadCsv, setToken } from '../api';
 import { leaveSettings, navigate, onSettingsRoute } from '../router';
@@ -26,6 +27,7 @@ import type { ScanType } from '../types';
 import { api, ApiError } from '../api';
 import { h, icon, isMobile, setChildren } from '../util/dom';
 import { netLabel, scanLabel, timeAgo } from '../util/format';
+import { toggleTheme } from '../util/theme';
 import { brandMark } from './brand';
 import { renderDetails } from './details';
 import { createLogs } from './logs';
@@ -55,30 +57,6 @@ export interface ShellOptions {
 export function mountShell(root: HTMLElement, opts: ShellOptions): void {
   const app = h('div.app', { 'data-route': state.route });
 
-  // ── Sidebar ────────────────────────────────────────────────────────────
-  const navItem = (route: Route | 'settings', ic: typeof Radar, label: string): HTMLAnchorElement =>
-    h('a.nav-item', { href: `#/${route}`, 'data-nav': route, title: label }, icon(ic), h('span', {}, label), h('span.count'));
-  const nav = [navItem('map', MapIcon, 'Carte'), navItem('table', Table2, 'Tableau'), navItem('logs', ScrollText, 'Journal')];
-  const settingsNav = navItem('settings', SettingsIcon, 'Réglages');
-  const sideStatus = h('div.sidebar-meta');
-  const sidebar = h(
-    'aside.sidebar',
-    { 'aria-label': 'Navigation' },
-    h('div.brand', {}, brandMark(), h('span', {}, 'Constellation')),
-    h('div.nav-label', {}, 'Réseau'),
-    ...nav,
-    h('div.nav-label', {}, 'Système'),
-    settingsNav,
-    h(
-      'div.sidebar-foot',
-      {},
-      sideStatus,
-      opts.authEnabled
-        ? h('button.nav-item', { onclick: logout, title: 'Se déconnecter' }, icon(LogOut), h('span', {}, opts.user ? `Déconnexion (${opts.user})` : 'Déconnexion'))
-        : null,
-    ),
-  );
-
   // ── Banner (auth disabled) ─────────────────────────────────────────────
   let banner: HTMLElement | null = null;
   const bannerKey = 'constellation.banner.noauth';
@@ -98,14 +76,15 @@ export function mountShell(root: HTMLElement, opts: ShellOptions): void {
     );
   }
 
-  // ── Header ─────────────────────────────────────────────────────────────
-  const title = h('h1');
-  const desc = h('p');
-  const pills = h('div.stat-pills');
+  // ── Top bar ────────────────────────────────────────────────────────────
+  const navItem = (route: Route, ic: typeof Radar, label: string): HTMLAnchorElement =>
+    h('a.nav-item', { href: `#/${route}`, 'data-nav': route }, icon(ic), h('span', {}, label), h('span.count'));
+  const nav = [navItem('map', MapIcon, 'Carte'), navItem('table', Table2, 'Tableau'), navItem('logs', ScrollText, 'Journal')];
+  const conn = h('span.conn.hide-mobile');
   const progress = h('div.scan-progress', { hidden: true, role: 'progressbar', 'aria-label': 'Progression du scan' }, h('span'));
-  const scanBtnLabel = h('span', {}, 'Scanner');
+  const scanBtnLabel = h('span.hide-mobile', {}, 'Scanner');
   const scanBtnIcon = h('span', { style: 'display:grid' }, icon(Radar));
-  const scanBtn = h('button.btn.btn-primary', { 'aria-haspopup': 'menu', 'aria-expanded': 'false' }, scanBtnIcon, scanBtnLabel, icon(ChevronDown));
+  const scanBtn = h('button.btn.btn-primary', { 'aria-haspopup': 'menu', 'aria-expanded': 'false', 'aria-label': 'Lancer un scan' }, scanBtnIcon, scanBtnLabel, icon(ChevronDown));
   const scanWrap = h('div', { style: 'position:relative' }, scanBtn);
   let menu: HTMLElement | null = null;
   const closeMenu = (): void => {
@@ -153,12 +132,22 @@ export function mountShell(root: HTMLElement, opts: ShellOptions): void {
     document.addEventListener('pointerdown', outside, true);
   });
 
+  const themeBtn = h('button.icon-btn.theme-btn', { 'aria-label': 'Basculer thème clair / sombre', title: 'Thème clair / sombre', onclick: toggleTheme }, icon(Moon, 'sun'), icon(Sun, 'moon'));
+  const settingsLink = h('a.icon-btn.hide-mobile', { href: '#/settings', 'aria-label': 'Réglages', title: 'Réglages', 'data-nav': 'settings' }, icon(SettingsIcon));
+  const logoutBtn = opts.authEnabled
+    ? h('button.icon-btn.hide-mobile', { onclick: logout, 'aria-label': 'Se déconnecter', title: opts.user ? `Se déconnecter (${opts.user})` : 'Se déconnecter' }, icon(LogOut))
+    : null;
   const topbar = h(
     'header.topbar',
     {},
-    h('div.page-title', {}, title, desc),
-    h('div.brand.topbar-brand', {}, brandMark(), h('span', {}, 'Constellation')),
-    pills,
+    h('a.brand', { href: '#/map' }, brandMark(), h('span', {}, 'Constellation')),
+    h('nav.nav', { 'aria-label': 'Navigation' }, nav),
+    h('span.spacer'),
+    conn,
+    themeBtn,
+    settingsLink,
+    logoutBtn,
+    h('span.vsep.hide-mobile'),
     scanWrap,
     progress,
   );
@@ -169,11 +158,40 @@ export function mountShell(root: HTMLElement, opts: ShellOptions): void {
   const kindBtn = (kind: 'all' | 'host' | 'container', label: string, ic: typeof Radar): HTMLButtonElement =>
     h('button', { 'aria-pressed': String(state.filters.kind === kind), 'data-kind': kind, onclick: () => update({ filters: { ...state.filters, kind } }) }, icon(ic), label, h('span.n'));
   const kinds = [kindBtn('all', 'Tout', Network), kindBtn('host', 'Hôtes', Server), kindBtn('container', 'Conteneurs', Boxes)];
-  const offlineBtn = h('button', { 'aria-pressed': 'true', onclick: () => update({ filters: { ...state.filters, offline: !state.filters.offline } }) });
+  const kindsM = [kindBtn('all', 'Tout', Network), kindBtn('host', 'Hôtes', Server), kindBtn('container', 'Conteneurs', Boxes)];
+
+  const offlineInput = h('input', { type: 'checkbox', role: 'switch', checked: state.filters.offline, 'aria-label': 'Afficher les appareils hors ligne' });
+  offlineInput.addEventListener('change', () => update({ filters: { ...state.filters, offline: offlineInput.checked } }));
   const netSelect = h('select.input.select', { 'aria-label': 'Filtrer par réseau' });
   netSelect.addEventListener('change', () => update({ filters: { ...state.filters, network: netSelect.value } }));
+  const filterCount = h('span.n', { hidden: true });
+  const filterBtn = h('button.btn.filter-btn', { 'aria-haspopup': 'dialog', 'aria-expanded': 'false' }, icon(SlidersHorizontal), h('span.hide-mobile', {}, 'Filtres'), filterCount);
+  const filterPop = h(
+    'div.menu.popover',
+    { hidden: true, role: 'dialog', 'aria-label': 'Filtres', style: 'top:calc(100% + 6px);left:0' },
+    h('div.kinds-m', {}, h('div.segmented', { role: 'group', 'aria-label': 'Type' }, kindsM)),
+    h('label.row', {}, 'Afficher les hors ligne', h('span.switch', {}, offlineInput, h('span'))),
+    h('div', { style: 'display:grid;gap:6px' }, h('span.lbl', {}, 'Réseau'), netSelect),
+  );
+  const filterWrap = h('div', { style: 'position:relative' }, filterBtn, filterPop);
+  const closeFilters = (): void => {
+    filterPop.hidden = true;
+    filterBtn.setAttribute('aria-expanded', 'false');
+    document.removeEventListener('pointerdown', outsideFilters, true);
+  };
+  const outsideFilters = (e: Event): void => {
+    if (!filterWrap.contains(e.target as Node)) closeFilters();
+  };
+  filterBtn.addEventListener('click', () => {
+    if (!filterPop.hidden) return closeFilters();
+    filterPop.hidden = false;
+    filterBtn.setAttribute('aria-expanded', 'true');
+    document.addEventListener('pointerdown', outsideFilters, true);
+  });
+
+  const summary = h('div.summary');
   const exportBtn = h(
-    'button.btn',
+    'button.btn.export',
     {
       onclick: () =>
         void downloadCsv().catch((e: unknown) => toast('error', 'Export impossible', e instanceof Error ? e.message : undefined)),
@@ -184,11 +202,11 @@ export function mountShell(root: HTMLElement, opts: ShellOptions): void {
   const toolbar = h(
     'div.toolbar',
     {},
-    h('label.search', {}, icon(Search), search, h('span.kbd', { 'aria-hidden': 'true' }, '/')),
-    h('div.segmented', { role: 'group', 'aria-label': 'Type' }, kinds),
-    h('div.segmented', {}, offlineBtn),
-    netSelect,
+    h('label.search', {}, icon(Search), search, h('span.kbd.hide-mobile', { 'aria-hidden': 'true' }, '/')),
+    h('div.segmented.kinds', { role: 'group', 'aria-label': 'Type' }, kinds),
+    filterWrap,
     h('span.spacer'),
+    summary,
     exportBtn,
   );
 
@@ -210,7 +228,7 @@ export function mountShell(root: HTMLElement, opts: ShellOptions): void {
   setupSheet(sheet, handle, () => update({ selected: null }));
 
   const main = h('div.main', {}, banner, topbar, toolbar, workspace, dock);
-  app.append(sidebar, main, tabbar);
+  app.append(main, tabbar);
   root.replaceChildren(app, sheet);
 
   let settingsOpen = false;
@@ -227,7 +245,7 @@ export function mountShell(root: HTMLElement, opts: ShellOptions): void {
 
   function markNav(): void {
     const current = settingsOpen ? 'settings' : state.route;
-    for (const a of [...nav, settingsNav, ...tabs]) {
+    for (const a of [...nav, settingsLink, ...tabs]) {
       if (a.dataset.nav === current) a.setAttribute('aria-current', 'page');
       else a.removeAttribute('aria-current');
     }
@@ -255,10 +273,7 @@ export function mountShell(root: HTMLElement, opts: ShellOptions): void {
   };
 
   function renderHeader(): void {
-    const p = PAGES[state.route];
-    title.textContent = p.title;
-    desc.textContent = p.desc;
-    document.title = `${p.title} · Constellation`;
+    document.title = `${PAGES[state.route].title} · Constellation`;
     app.dataset.route = state.route;
     exportBtn.hidden = state.route !== 'table';
     markNav();
@@ -267,10 +282,11 @@ export function mountShell(root: HTMLElement, opts: ShellOptions): void {
   function renderPills(): void {
     const s = state.snapshot?.stats;
     if (!s) return;
-    pills.replaceChildren(
-      h('span.pill', { title: 'Hôtes en ligne / connus' }, h('span.dot.online'), h('b', {}, `${s.hosts_online}/${s.hosts}`), 'hôtes'),
-      h('span.pill', { title: 'Conteneurs actifs / connus' }, icon(Boxes), h('b', {}, `${s.containers_running}/${s.containers}`), 'conteneurs'),
-      h('span.pill', { title: 'Réseaux' }, icon(Network), h('b', {}, String(s.networks)), 'réseaux'),
+    setChildren(
+      summary,
+      h('span', { title: 'Hôtes en ligne / connus' }, h('b', {}, `${s.hosts_online}/${s.hosts}`), ' hôtes'),
+      h('span', { title: 'Conteneurs actifs / connus' }, h('b', {}, `${s.containers_running}/${s.containers}`), ' conteneurs'),
+      h('span', {}, h('b', {}, String(s.open_ports)), ' ports ouverts'),
     );
     nav[1].querySelector('.count')!.textContent = String(s.interfaces);
     nav[0].querySelector('.count')!.textContent = String(s.devices);
@@ -279,13 +295,15 @@ export function mountShell(root: HTMLElement, opts: ShellOptions): void {
   function renderToolbar(): void {
     const snap = state.snapshot;
     const f = state.filters;
-    for (const b of kinds) b.setAttribute('aria-pressed', String(b.dataset.kind === f.kind));
+    for (const b of [...kinds, ...kindsM]) b.setAttribute('aria-pressed', String(b.dataset.kind === f.kind));
     if (snap) {
       const n = { all: snap.stats.devices, host: snap.stats.hosts, container: snap.stats.containers };
-      for (const b of kinds) b.querySelector('.n')!.textContent = String(n[b.dataset.kind as keyof typeof n]);
+      for (const b of [...kinds, ...kindsM]) b.querySelector('.n')!.textContent = String(n[b.dataset.kind as keyof typeof n]);
     }
-    offlineBtn.setAttribute('aria-pressed', String(f.offline));
-    offlineBtn.replaceChildren(icon(f.offline ? Eye : EyeOff), f.offline ? 'Hors ligne visibles' : 'Hors ligne masqués');
+    offlineInput.checked = f.offline;
+    const active = (f.offline ? 0 : 1) + (f.network ? 1 : 0) + (isMobile() && f.kind !== 'all' ? 1 : 0);
+    filterCount.hidden = active === 0;
+    filterCount.textContent = String(active);
     if (snap) {
       const opts = [h('option', { value: '' }, 'Tous les réseaux'), ...snap.networks.map((n) => h('option', { value: n.id, selected: n.id === f.network }, `${n.kind === 'docker' ? 'Docker · ' : ''}${netLabel(n, n.id)}`))];
       netSelect.replaceChildren(...opts);
@@ -309,9 +327,11 @@ export function mountShell(root: HTMLElement, opts: ShellOptions): void {
 
     const last = state.snapshot?.scans.last;
     const latest = last ? Object.values(last).filter(Boolean).sort((a, b) => (b?.finished ?? 0) - (a?.finished ?? 0))[0] : undefined;
-    setChildren(sideStatus, 
-      h('span', { style: 'display:flex;align-items:center;gap:8px', title: latest?.summary ?? '' }, h(`span.dot${state.connected ? '.online' : ''}`), h('span.ver', {}, busy ? `${[...running].map((t) => scanLabel(t)).join(', ')}…` : latest ? `Dernier scan ${timeAgo(latest.finished)}` : 'En attente')),
-      state.snapshot?.demo ? h('span.badge.accent.ver', {}, 'démo') : null,
+    setChildren(
+      conn,
+      h(`span.dot${state.connected ? '.online' : ''}`, { title: state.connected ? 'Connecté en direct' : 'Reconnexion…' }),
+      h('span.label', { title: latest?.summary ?? '' }, busy ? `${[...running].map((t) => scanLabel(t)).join(', ')}…` : latest ? `Scan ${timeAgo(latest.finished)}` : 'En attente'),
+      state.snapshot?.demo ? h('span.badge', {}, 'démo') : null,
     );
   }
 

@@ -21,6 +21,8 @@ export interface GraphOptions {
   onSelect: (deviceId: string | null) => void;
   onViewport: (pan: cytoscape.Position, zoom: number) => void;
   onHover: (info: HoverInfo | null) => void;
+  /** Space covered by overlays (details card, bottom sheet), in px, so centering avoids it. */
+  insets: () => { right: number; bottom: number };
 }
 
 export interface GraphApi {
@@ -38,8 +40,8 @@ export interface GraphApi {
 interface Built {
   elements: cytoscape.ElementDefinition[];
   colorKeys: Set<string>;
-  edgeKeys: Set<string>;
-  icons: Set<string>;
+  /** "colorKey|icon" pairs present in the graph. */
+  combos: Set<string>;
 }
 
 const devNode = (id: string): string => `d:${id}`;
@@ -48,9 +50,8 @@ const netNode = (id: string): string => `n:${id}`;
 /** Translates a state snapshot into Cytoscape elements (hubs, devices, interface edges). */
 function build(snap: StateSnapshot): Built {
   const elements: cytoscape.ElementDefinition[] = [];
-  const colorKeys = new Set<string>(['--color-node-container-to']);
-  const edgeKeys = new Set<string>();
-  const icons = new Set<string>();
+  const colorKeys = new Set<string>();
+  const combos = new Set<string>();
   const hubColor = new Map<string, string>();
 
   for (const n of snap.networks) {
@@ -58,7 +59,7 @@ function build(snap: StateSnapshot): Built {
     if (n.kind === 'docker' && !n.cidr) continue;
     const v = netVisual(n);
     colorKeys.add(v.color);
-    icons.add(v.icon);
+    combos.add(`${v.color}|${v.icon}`);
     hubColor.set(n.id, v.color);
     const title = n.kind === 'subnet' ? (n.cidr ?? n.id) : (n.name ?? n.id);
     const sub = n.kind === 'subnet' ? (n.name ?? '') : (n.cidr ?? '');
@@ -80,11 +81,10 @@ function build(snap: StateSnapshot): Built {
       if (ip) existing.data.ip = existing.data.ip ? `${String(existing.data.ip)}, ${ip}` : ip;
       return;
     }
-    const gk = `${sKey}>${tKey}`;
-    edgeKeys.add(gk);
+    void sKey;
     const def: cytoscape.ElementDefinition = {
       group: 'edges',
-      data: { id: `e:${pair}`, source, target, ip, gk },
+      data: { id: `e:${pair}`, source, target, ip, tk: tKey },
       classes: [off ? 'off' : '', cls].join(' ').trim(),
     };
     seenPairs.set(pair, def);
@@ -94,7 +94,7 @@ function build(snap: StateSnapshot): Built {
   for (const d of snap.devices) {
     const v = deviceVisual(d);
     colorKeys.add(v.color);
-    icons.add(v.icon);
+    combos.add(`${v.color}|${v.icon}`);
     const classes = [d.kind, d.role === 'self' ? 'self' : '', d.role === 'gateway' ? 'gateway' : '', isOnline(d) ? '' : 'off', isUnhealthy(d) ? 'unhealthy' : ''];
     const ips = d.interfaces.map((i) => i.ip ?? '').join(' ');
     elements.push({
@@ -133,7 +133,7 @@ function build(snap: StateSnapshot): Built {
       if (n.kind === 'docker' && hub) addEdge(devNode(self.id), netNode(n.id), selfColor, hub, n.gateway ?? '', false, 'trunk');
     }
   }
-  return { elements, colorKeys, edgeKeys, icons };
+  return { elements, colorKeys, combos };
 }
 
 export function createGraph(container: HTMLElement, opts: GraphOptions): GraphApi {
@@ -150,14 +150,14 @@ export function createGraph(container: HTMLElement, opts: GraphOptions): GraphAp
     hideEdgesOnViewport: false,
   });
 
-  const keys = { colors: new Set<string>(), edges: new Set<string>(), icons: new Set<string>() };
+  const keys = { colors: new Set<string>(), combos: new Set<string>() };
   let first = true;
   let layout: cytoscape.Layouts | null = null;
   let hovered: cytoscape.NodeSingular | null = null;
   const touch = window.matchMedia('(hover: none)').matches;
 
   const restyle = (): void => {
-    cy.style(buildStyle(readPalette(keys.colors), keys.edges, keys.icons));
+    cy.style(buildStyle(readPalette(keys.colors), keys.combos, []));
   };
 
   const focusNode = (): cytoscape.NodeSingular | null => {
@@ -172,7 +172,7 @@ export function createGraph(container: HTMLElement, opts: GraphOptions): GraphAp
     layout = visible.layout(fcoseOptions(cy, randomize));
     layout.one('layoutstop', () => {
       savePositions(cy);
-      if (fitAfter && !randomize) cy.animate({ fit: { eles: cy.elements(':visible'), padding: 60 } }, { duration: 300 });
+      if (fitAfter && !randomize) cy.animate({ fit: { eles: cy.elements(':visible'), padding: 40 } }, { duration: 300 });
     });
     layout.run();
   };
@@ -238,8 +238,7 @@ export function createGraph(container: HTMLElement, opts: GraphOptions): GraphAp
       const b = build(snap);
       let newKeys = false;
       for (const k of b.colorKeys) if (!keys.colors.has(k)) (keys.colors.add(k), (newKeys = true));
-      for (const k of b.edgeKeys) if (!keys.edges.has(k)) (keys.edges.add(k), (newKeys = true));
-      for (const k of b.icons) if (!keys.icons.has(k)) (keys.icons.add(k), (newKeys = true));
+      for (const k of b.combos) if (!keys.combos.has(k)) (keys.combos.add(k), (newKeys = true));
       if (newKeys || first) restyle();
 
       const wanted = new Map(b.elements.map((e) => [String(e.data.id), e]));
@@ -277,7 +276,7 @@ export function createGraph(container: HTMLElement, opts: GraphOptions): GraphAp
 
       if (first) {
         if (added.length === 0) {
-          cy.fit(cy.elements(':visible'), 60);
+          cy.fit(cy.elements(':visible'), 40);
           first = false;
         } else {
           runLayout(added.length === cy.nodes().length, true);
@@ -308,7 +307,12 @@ export function createGraph(container: HTMLElement, opts: GraphOptions): GraphAp
         requestAnimationFrame(() =>
           requestAnimationFrame(() => {
             cy.resize();
-            cy.animate({ center: { eles: n }, zoom: Math.min(1.4, Math.max(cy.zoom(), 1)) }, { duration: 350, easing: 'ease-out-cubic' });
+            const z = Math.min(1.4, Math.max(cy.zoom(), 1));
+            const ins = opts.insets();
+            const p = n.position();
+            const w = cy.width() - ins.right;
+            const hgt = cy.height() - ins.bottom;
+            cy.animate({ zoom: z, pan: { x: w / 2 - p.x * z, y: hgt / 2 - p.y * z } }, { duration: 350, easing: 'ease-out-cubic' });
           }),
         );
       }
@@ -335,7 +339,7 @@ export function createGraph(container: HTMLElement, opts: GraphOptions): GraphAp
     },
 
     fit() {
-      cy.animate({ fit: { eles: cy.elements(':visible'), padding: 60 } }, { duration: 300 });
+      cy.animate({ fit: { eles: cy.elements(':visible'), padding: 40 } }, { duration: 300 });
     },
 
     zoomBy(k) {

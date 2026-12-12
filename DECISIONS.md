@@ -189,3 +189,24 @@ Log of structural choices and deviations from `SPEC.md`. Newest at the bottom of
   `/etc/constellation.env` (0600) and prints it once.
 - The Docker scanner is still a stub (phase 4): the Docker scan shows as "ignoré".
 - The phase 5 Docker image (multi-arch, compose) stays planned.
+
+## Redesign: light and minimal (2026-12-12)
+- **User decision**: rework the design in a "clair et minimal" direction (Linear / Vercel
+  style), covering the map, layout, colours and mobile. **Replaces** the NetBird-inspired
+  direction. Deviation from SPEC §9: **light theme by default**, dark theme available through a
+  toggle in the top bar (pulled forward from phase 6), saved in `localStorage`.
+- Palette: neutral greys, buttons in "ink" (black in light, white in dark), a single
+  accent **indigo `#5B5BD6`** (focus, selection, progress). Status and category hues stay saturated
+  but are used only for rings and icons.
+- Layout: the sidebar is replaced by a **top bar** (logo, Carte / Tableau / Journal tabs,
+  status, theme, settings, Scanner). A slim toolbar holds search, type, a **Filtres** popover
+  (offline, network) and the summary. The map takes the full width; **details open as a floating
+  card** (centering accounts for the space it covers); the journal is **collapsed by default**
+  into a one-line bar showing the latest message.
+- Map: light discs with a coloured ring and a **coloured** Lucide icon (no more gradients or glows),
+  hubs lightly tinted, straight thin grey edges that take the device colour when
+  highlighted, accent ring on selection. Radial gradients, the frosted glass and the dark
+  default from §9 are dropped on purpose. Halo, flow, pulse, dashed offline nodes and the grid
+  following the viewport are kept.
+- `tokens.json`: `color.light` is the default (`:root`), `color.dark` sits under `[data-theme='dark']`.
+  Shadows move into the themes. The `parseColor` parser accepts short `#fff` (minified CSS).

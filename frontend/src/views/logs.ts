@@ -14,9 +14,9 @@ interface DockPrefs {
 function loadPrefs(): DockPrefs {
   try {
     const p = JSON.parse(window.localStorage.getItem(PREF) ?? '{}') as Partial<DockPrefs>;
-    return { collapsed: p.collapsed ?? false, height: typeof p.height === 'number' ? p.height : 200 };
+    return { collapsed: p.collapsed ?? true, height: typeof p.height === 'number' ? p.height : 220 };
   } catch {
-    return { collapsed: false, height: 200 };
+    return { collapsed: true, height: 220 };
   }
 }
 
@@ -43,7 +43,8 @@ export function createLogs(): HTMLElement {
   const resume = h('button.btn.btn-sm.paused-hint', { hidden: true, onclick: () => scrollToEnd() }, icon(ArrowDown), 'Reprendre le défilement');
   const body = h('div.dock-body', { style: `height:${prefs.height}px` }, list, resume);
   const live = h('span.live', {}, h('span.dot'), h('span', {}, 'Hors ligne'));
-  const toggleIcon = h('span', { style: 'display:grid' }, icon(prefs.collapsed ? ChevronUp : ChevronDown));
+  const toggleIcon = h('span.chev', {}, icon(prefs.collapsed ? ChevronUp : ChevronDown));
+  const last = h('div.dock-last', { title: 'Déplier le journal' });
 
   const filterBtns = (['info', 'warn', 'error'] as LogLevel[]).map((lv) =>
     h(
@@ -88,6 +89,7 @@ export function createLogs(): HTMLElement {
     resize.addEventListener('pointerup', up, { once: true });
   });
 
+  last.addEventListener('click', () => toggle());
   dock.append(
     resize,
     h(
@@ -95,19 +97,24 @@ export function createLogs(): HTMLElement {
       {},
       h('button.dock-title.dock-toggle', { onclick: toggle, 'aria-label': 'Replier ou déplier le journal' }, icon(ScrollText), 'Journal', toggleIcon),
       live,
+      last,
       h('span.spacer'),
-      h('div.segmented', { role: 'group', 'aria-label': 'Niveau minimal' }, filterBtns),
       h(
-        'button.btn.btn-ghost.btn-sm',
-        {
-          onclick: () => {
-            clearedAt = state.logs.at(-1)?.id ?? 0;
-            rerender();
+        'div.dock-tools',
+        {},
+        h('div.segmented', { role: 'group', 'aria-label': 'Niveau minimal' }, filterBtns),
+        h(
+          'button.btn.btn-ghost.btn-sm',
+          {
+            onclick: () => {
+              clearedAt = state.logs.at(-1)?.id ?? 0;
+              rerender();
+            },
+            title: 'Effacer l’affichage (le journal reste enregistré)',
           },
-          title: 'Effacer l’affichage (le journal reste enregistré)',
-        },
-        icon(Trash),
-        h('span.btn-label', {}, 'Effacer l’affichage'),
+          icon(Trash),
+          h('span.btn-label', {}, 'Effacer l’affichage'),
+        ),
       ),
     ),
     body,
@@ -160,7 +167,14 @@ export function createLogs(): HTMLElement {
     if (atEnd) resume.hidden = true;
   });
 
+  const renderLast = (): void => {
+    const l = state.logs.at(-1);
+    last.replaceChildren();
+    if (l) last.append(h('span.ts', {}, clock(l.ts)), h('span.msg', {}, l.message));
+  };
+
   subscribe((changed) => {
+    if (changed.has('logs')) renderLast();
     if (changed.has('logs')) {
       if ((state.logs[0]?.id ?? 0) > renderedUpTo || renderedUpTo === 0) rerender();
       else appendNew();
@@ -171,5 +185,6 @@ export function createLogs(): HTMLElement {
     if (changed.has('route') && state.route === 'logs') scrollToEnd();
   });
   rerender();
+  renderLast();
   return dock;
 }

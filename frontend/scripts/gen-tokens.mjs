@@ -1,6 +1,7 @@
 // Generates src/styles/tokens.css from design/tokens.json (W3C DTCG).
-// color.dark.* -> :root / [data-theme="dark"], color.light.* -> [data-theme="light"];
+// color.light.* -> :root / [data-theme="light"] (default), color.dark.* -> [data-theme="dark"];
 // everything else -> :root. Variable names: --<path-joined-by-dashes>, theme segment dropped.
+// Themed shadows (color.<theme>.shadow.*) become --shadow-*.
 import { readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -21,7 +22,8 @@ function flatten(node, path, acc) {
   return acc;
 }
 
-const decl = (pairs) => pairs.map(([k, v]) => `  --${k}: ${v};`).join('\n');
+const decl = (pairs) =>
+  pairs.map(([k, v]) => `  --${k.replace(/^color-shadow-/, 'shadow-')}: ${v};`).join('\n');
 const { color, ...rest } = tokens;
 const dark = flatten(color.dark, ['color'], []);
 const light = flatten(color.light, ['color'], []);
@@ -39,15 +41,15 @@ ${decl(base)}
 }
 
 :root,
-[data-theme='dark'] {
-  color-scheme: dark;
-${decl(dark)}
-}
-
 [data-theme='light'] {
   color-scheme: light;
 ${decl(light)}
 }
+
+[data-theme='dark'] {
+  color-scheme: dark;
+${decl(dark)}
+}
 `;
 writeFileSync(out, css);
-console.log(`tokens.css: ${base.length + dark.length} variables (+${light.length} light)`);
+console.log(`tokens.css: ${base.length + light.length} variables (+${dark.length} dark)`);

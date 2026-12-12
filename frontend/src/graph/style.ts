@@ -7,6 +7,9 @@ export function cssVar(name: string): string {
 }
 
 function parseColor(c: string): [number, number, number] {
+  // The CSS minifier may shorten #FFFFFF to #fff.
+  const short = /^#([0-9a-f])([0-9a-f])([0-9a-f])$/i.exec(c);
+  if (short) return [1, 2, 3].map((i) => parseInt(short[i] + short[i], 16)) as [number, number, number];
   const hex = /^#([0-9a-f]{6})$/i.exec(c);
   if (hex) {
     const n = parseInt(hex[1], 16);
@@ -34,12 +37,15 @@ export function shade(c: string, t: number): string {
 
 export interface Palette {
   bg: string;
+  nodeBg: string;
   label: string;
   edge: string;
   offline: string;
   error: string;
+  accent: string;
   mono: string;
   sans: string;
+  dark: boolean;
   /** Color per visual key (e.g. "--color-category-nas"). */
   colors: Map<string, string>;
 }
@@ -49,20 +55,34 @@ export function readPalette(keys: Iterable<string>): Palette {
   for (const k of keys) colors.set(k, cssVar(k));
   return {
     bg: cssVar('--color-map-bg'),
+    nodeBg: cssVar('--color-map-node-bg'),
     label: cssVar('--color-map-label'),
     edge: cssVar('--color-map-edge'),
     offline: cssVar('--color-node-offline'),
     error: cssVar('--color-status-error'),
+    accent: cssVar('--color-accent-default'),
     mono: cssVar('--font-family-mono'),
     sans: cssVar('--font-family-sans'),
+    dark: document.documentElement.dataset.theme === 'dark',
     colors,
   };
 }
 
+/** Mixes color `c` over background `bg` with opacity `a` (solid result, for tinted fills). */
+function tint(c: string, bg: string, a: number): string {
+  const x = parseColor(c);
+  const y = parseColor(bg);
+  return toHex(x.map((v, i) => y[i] + (v - y[i]) * a) as [number, number, number]);
+}
+
 type Block = cytoscape.StylesheetStyle;
 
-/** Builds the full stylesheet. Per-color blocks are generated for the keys present in the graph. */
-export function buildStyle(p: Palette, edgeKeys: Iterable<string>, icons: Iterable<string>): cytoscape.StylesheetJson {
+/**
+ * Minimal map style: light node discs with a colored ring and a colored Lucide icon, hubs tinted,
+ * thin neutral edges that take the device color when highlighted.
+ * Per-color blocks are generated for the (color, icon) pairs present in the graph.
+ */
+export function buildStyle(p: Palette, combos: Iterable<string>, _icons: Iterable<string>): cytoscape.StylesheetJson {
   const blocks: Block[] = [
     {
       selector: 'node',
@@ -70,141 +90,116 @@ export function buildStyle(p: Palette, edgeKeys: Iterable<string>, icons: Iterab
         width: 40,
         height: 40,
         shape: 'ellipse',
-        'background-fill': 'radial-gradient',
-        'background-color': p.edge,
-        'background-width': '50%',
-        'background-height': '50%',
+        'background-color': p.nodeBg,
+        'background-width': '46%',
+        'background-height': '46%',
         'background-clip': 'none',
-        'background-image-containment': 'over',
-        'border-width': 0,
-        'outline-width': 1.5,
-        'outline-offset': 3,
-        'outline-opacity': 0.55,
-        'outline-color': p.edge,
-        'underlay-padding': 7,
-        'underlay-opacity': 0.16,
+        'border-width': 1.5,
+        'border-color': p.edge,
+        'underlay-padding': 6,
+        'underlay-opacity': 0,
         'underlay-shape': 'ellipse',
         label: 'data(label)',
         color: p.label,
         'font-family': p.sans,
-        'font-size': 11,
+        'font-size': 11.5,
         'font-weight': 500,
         'text-valign': 'bottom',
         'text-halign': 'center',
-        'text-margin-y': 8,
+        'text-margin-y': 6,
         'text-outline-color': p.bg,
-        'text-outline-width': 2,
+        'text-outline-width': 3,
         'text-outline-opacity': 1,
-        'min-zoomed-font-size': 8,
+        'min-zoomed-font-size': 7,
         'text-wrap': 'ellipsis',
-        'text-max-width': '110px',
-        'transition-property': 'opacity, underlay-opacity, underlay-padding',
-        'transition-duration': 200,
+        'text-max-width': '120px',
+        'transition-property': 'opacity, underlay-opacity, border-width',
+        'transition-duration': 180,
       },
     },
     {
       selector: 'node.hub',
       style: {
-        width: 64,
-        height: 64,
-        'font-size': 13,
-        'font-weight': 700,
+        width: 58,
+        height: 58,
+        'border-width': 2,
+        'font-size': 12.5,
+        'font-weight': 600,
+        color: p.dark ? '#FAFAFA' : '#0A0A0A',
         'text-wrap': 'wrap',
-        'text-max-width': '160px',
-        'line-height': 1.35,
-        'text-margin-y': 10,
-        'underlay-padding': 10,
-        'underlay-opacity': 0.2,
-        'outline-width': 2,
-        'outline-offset': 4,
+        'text-max-width': '170px',
+        'line-height': 1.3,
+        'text-margin-y': 8,
       },
     },
-    { selector: 'node.docker', style: { shape: 'round-rectangle', width: 56, height: 56, 'underlay-shape': 'round-rectangle' } },
-    { selector: 'node.self', style: { shape: 'round-hexagon', width: 58, height: 58, 'font-weight': 600, 'font-size': 12 } },
-    { selector: 'node.gateway', style: { shape: 'round-diamond', width: 54, height: 54, 'font-weight': 600 } },
+    { selector: 'node.docker', style: { shape: 'round-rectangle', width: 52, height: 52, 'underlay-shape': 'round-rectangle' } },
+    { selector: 'node.self', style: { shape: 'round-hexagon', width: 52, height: 52, 'border-width': 2, 'font-weight': 600 } },
+    { selector: 'node.gateway', style: { shape: 'round-diamond', width: 50, height: 50, 'border-width': 2, 'font-weight': 600 } },
     { selector: 'node.container', style: { shape: 'round-rectangle', width: 36, height: 36, 'underlay-shape': 'round-rectangle' } },
     {
       selector: 'edge',
       style: {
-        width: 1.25,
-        'curve-style': 'bezier',
+        width: 1,
+        'curve-style': 'straight',
         'line-color': p.edge,
-        'line-fill': 'linear-gradient',
-        opacity: 0.38,
-        'target-arrow-shape': 'none',
+        opacity: 1,
         label: '',
         'font-family': p.mono,
         'font-size': 10,
         color: p.label,
-        'text-background-color': p.bg,
-        'text-background-opacity': 0.92,
+        'text-background-color': p.nodeBg,
+        'text-background-opacity': 1,
         'text-background-shape': 'roundrectangle',
         'text-background-padding': '3px',
         'text-border-width': 1,
         'text-border-color': p.edge,
-        'text-border-opacity': 0.6,
+        'text-border-opacity': 1,
         'text-rotation': 'none',
-        'transition-property': 'opacity, width',
-        'transition-duration': 200,
+        'transition-property': 'opacity, line-color, width',
+        'transition-duration': 180,
       },
     },
-    { selector: 'edge.trunk', style: { width: 2, 'line-style': 'dashed', 'line-dash-pattern': [6, 5], opacity: 0.55 } },
+    { selector: 'edge.trunk', style: { width: 1.5, 'line-style': 'dashed', 'line-dash-pattern': [5, 4] } },
   ];
 
-  for (const [key, c] of p.colors) {
-    const sel = `[ck = "${key}"]`;
-    const isContainer = key === '--color-node-container-from';
-    const to = isContainer ? (p.colors.get('--color-node-container-to') ?? c) : c;
+  for (const combo of combos) {
+    const [key, ic] = combo.split('|');
+    const c = p.colors.get(key) ?? p.edge;
+    const sel = `[ck = "${key}"][ic = "${ic}"]`;
     blocks.push({
       selector: `node${sel}`,
-      style: {
-        'background-color': c,
-        'background-gradient-stop-colors': [shade(isContainer ? to : c, 0.35), c, shade(c, -0.35)],
-        'background-gradient-stop-positions': [0, 55, 100],
-        'outline-color': c,
-        'underlay-color': c,
-      },
+      style: { 'border-color': c, 'underlay-color': c, 'background-image': iconDataUri(ic, c) },
     });
-  }
-  for (const ek of edgeKeys) {
-    const [a, b] = ek.split('>');
     blocks.push({
-      selector: `edge[gk = "${ek}"]`,
-      style: {
-        'line-color': p.colors.get(b) ?? p.edge,
-        'line-gradient-stop-colors': [p.colors.get(a) ?? p.edge, p.colors.get(b) ?? p.edge],
-        'line-gradient-stop-positions': [0, 100],
-      },
+      selector: `node.hub${sel}`,
+      style: { 'background-color': tint(c, p.nodeBg, p.dark ? 0.18 : 0.1) },
     });
-  }
-  for (const ic of icons) {
-    blocks.push({ selector: `node[ic = "${ic}"]`, style: { 'background-image': iconDataUri(ic) } });
+    blocks.push({ selector: `node.off[ic = "${ic}"]`, style: { 'background-image': iconDataUri(ic, p.offline) } });
+    blocks.push({ selector: `edge.hl[tk = "${key}"]`, style: { 'line-color': c } });
   }
 
   blocks.push(
     {
       selector: 'node.off',
       style: {
-        'background-color': p.offline,
-        'background-gradient-stop-colors': [shade(p.offline, 0.2), p.offline, shade(p.offline, -0.3)],
-        'outline-color': p.offline,
-        'outline-style': 'dashed',
-        'outline-opacity': 0.9,
-        'underlay-opacity': 0,
-        opacity: 0.45,
+        'border-color': p.offline,
+        'border-style': 'dashed',
+        color: p.offline,
+        opacity: 0.75,
       },
     },
-    { selector: 'edge.off', style: { 'line-style': 'dashed', 'line-dash-pattern': [3, 4], opacity: 0.18 } },
-    { selector: 'node.unhealthy', style: { 'outline-color': p.error, 'outline-opacity': 1, 'outline-width': 2 } },
-    { selector: 'node.hl', style: { 'underlay-opacity': 0.34, 'underlay-padding': 11, 'z-index': 10 } },
-    { selector: 'node.hub.hl', style: { 'underlay-padding': 14 } },
-    { selector: 'node:selected', style: { 'underlay-opacity': 0.45, 'underlay-padding': 13, 'outline-opacity': 1, 'outline-width': 2.5 } },
-    { selector: 'edge.hl', style: { opacity: 0.95, width: 1.75, label: 'data(ip)', 'z-index': 9 } },
-    { selector: 'edge.trunk.hl', style: { width: 2.5 } },
-    { selector: 'edge.flow', style: { 'line-style': 'dashed', 'line-dash-pattern': [7, 5] } },
-    { selector: '.faded', style: { opacity: 0.12, 'text-opacity': 0.4 } },
-    { selector: 'edge.faded', style: { opacity: 0.05 } },
-    { selector: '.dim', style: { opacity: 0.18 } },
+    { selector: 'edge.off', style: { 'line-style': 'dashed', 'line-dash-pattern': [3, 4], opacity: 0.6 } },
+    { selector: 'node.unhealthy', style: { 'border-color': p.error, 'border-width': 2.5 } },
+    { selector: 'node.hl', style: { 'underlay-opacity': p.dark ? 0.22 : 0.14, 'z-index': 10 } },
+    {
+      selector: 'node:selected',
+      style: { 'underlay-opacity': p.dark ? 0.3 : 0.2, 'underlay-padding': 9, 'border-width': 2.5, 'outline-width': 2, 'outline-color': p.accent, 'outline-offset': 4, 'outline-opacity': 0.9 },
+    },
+    { selector: 'edge.hl', style: { width: 1.75, label: 'data(ip)', 'z-index': 9 } },
+    { selector: 'edge.flow', style: { 'line-style': 'dashed', 'line-dash-pattern': [6, 4] } },
+    { selector: '.faded', style: { opacity: 0.18 } },
+    { selector: 'edge.faded', style: { opacity: 0.12 } },
+    { selector: '.dim', style: { opacity: 0.2 } },
     { selector: '.hidden', style: { display: 'none' } },
   );
   return blocks;

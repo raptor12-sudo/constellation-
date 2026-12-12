@@ -54,18 +54,18 @@ export function fcoseOptions(cy: cytoscape.Core, randomize: boolean): cytoscape.
     animationDuration: randomize ? 900 : 600,
     animationEasing: 'ease-out-cubic',
     fit: randomize,
-    padding: 60,
+    padding: 40,
     nodeDimensionsIncludeLabels: true,
     uniformNodeDimensions: false,
     packComponents: true,
-    nodeRepulsion: () => 6500 + n * 60,
+    nodeRepulsion: () => 4500 + n * 40,
     idealEdgeLength: (e: cytoscape.EdgeSingular) => {
-      if (e.hasClass('trunk')) return 170;
+      if (e.hasClass('trunk')) return 140;
       const s = e.source();
       const t = e.target();
-      if (s.hasClass('hub') && (t.hasClass('self') || t.hasClass('gateway'))) return 110;
-      if (s.hasClass('hub') && t.hasClass('hub')) return 180;
-      return 85;
+      if (s.hasClass('hub') && (t.hasClass('self') || t.hasClass('gateway'))) return 95;
+      if (s.hasClass('hub') && t.hasClass('hub')) return 160;
+      return 72;
     },
     edgeElasticity: (e: cytoscape.EdgeSingular) => (e.hasClass('trunk') ? 0.2 : 0.45),
     nestingFactor: 0.1,
@@ -73,6 +73,6 @@ export function fcoseOptions(cy: cytoscape.Core, randomize: boolean): cytoscape.
     gravityRange: 3.2,
     numIter: 2500,
     tile: true,
-    nodeSeparation: 90,
+    nodeSeparation: 70,
   } as unknown as cytoscape.LayoutOptions;
 }
