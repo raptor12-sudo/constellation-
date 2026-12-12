@@ -184,3 +184,33 @@ For 500 devices × 3 addresses, fast scan every 5 min, 7-day observation retenti
 acceptable on a Pi SD card, but it argues for **coalescing**: an unchanged observation only
 updates `last_seen` on the previous identical observation instead of inserting. With coalescing
 the estimate drops below 5 MB. **Coalescing is the default.**
+
+
+## 7. Service fingerprinting and plugin persistence candidates
+
+These are logical additions for schema review, not a finalized migration. Reconcile names and
+relationships with existing service, service_endpoint and observation tables before creating
+anything. Avoid duplicating service facts already represented.
+
+| Candidate table | Key data | Constraints / notes |
+|---|---|---|
+| fingerprint_signature_set | version, source, digest, published_at, status | Immutable versioned rule set; active version explicit |
+| fingerprint_assessment | org, site, endpoint/service reference, candidate, product, version, confidence, status, signature_set_id, assessed_at | Historical assessments retained; index by endpoint/time and candidate |
+| fingerprint_assessment_evidence | assessment_id, observation_id, evidence_kind, weight | FK to source observation; no detached evidence |
+| plugin_catalogue_source | source identity, enabled, trust policy, last_sync_at | Optional; not required for core startup |
+| plugin_release | plugin_id, version, manifest, artifact_digest, signature, publisher, compatibility, review_status, revoked_at | Unique plugin/version; immutable release metadata |
+| plugin_installation | plugin_id, version, artifact reference, verified_at, installed_at, enabled_at, state | Local installation distinct from catalogue publication |
+| plugin_permission_grant | installation_id, org, site, capability, granted_by, granted_at, revoked_at | Explicit host-side grant; scoped and revocable |
+| integration_connection | org, site, plugin_id, version, endpoint, credential_id, state, granted_capabilities, created_by | Credential is a vault reference only; endpoint validated |
+| integration_sync_run | connection_id, started_at, finished_at, status, cursor, counts, error_code | Idempotent sync; errors redacted |
+| integration_health_event | connection_id, observed_at, health, reason_code | Retention/roll-up required |
+
+Persistence rules:
+- No secret material, master keys, bearer tokens or private keys in these tables.
+- Plugin artifacts are stored outside the database in a controlled directory; rows store digest
+  and storage reference.
+- Catalogue metadata and local installation state remain distinct.
+- Every tenant-owned row is organization-scoped; site scope is required where applicable.
+- Use foreign keys/compound constraints to prevent cross-organization references.
+- Retention for assessments, sync runs and health events is bounded and tested on Edge.
+- Migration remains additive-first and preserves the v1 compatibility/backup plan.
