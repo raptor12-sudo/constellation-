@@ -1,0 +1,9 @@
+/backend/target/
+/frontend/node_modules/
+/frontend/dist/
+/data/
+.env
+*.db
+*.db-wal
+*.db-shm
+.secret

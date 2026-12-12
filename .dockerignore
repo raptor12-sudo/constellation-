@@ -1,0 +1,10 @@
+**/target
+**/node_modules
+frontend/dist
+design
+.git
+.github
+*.md
+!README.md
+data
+.env
