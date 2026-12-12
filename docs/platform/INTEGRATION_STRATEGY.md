@@ -67,7 +67,7 @@ pub trait DeviceWriter: Send + Sync {                     // write capability, h
 | Routing tables | topology / IPAM | SNMP IP-FORWARD-MIB; SSH fallback | P2 | 4 | 🔜 | |
 | DHCP / DNS sources | discovery | Read-only APIs: Kea (REST), dnsmasq lease file (local), Pi-hole API, Windows DHCP via import | P2 | 3 | 🔜 | Leases are strong IP↔MAC↔hostname evidence |
 | SSH | config, operations | 💡 `russh`; per-vendor dialect modules (Cisco IOS/NX-OS, Juniper, Arista, MikroTik, OpenWrt, Linux) | P2 | 6 | 🔜 | Host-key pinning; typed operations only |
-| Vendor APIs | discovery, config, operations | HTTPS (reqwest + rustls): UniFi, Omada, MikroTik REST, OPNsense/pfSense, Aruba Instant On | P2 | 6+ | 🔜 | One adapter per vendor; priority by user demand |
+| Vendor APIs | discovery, config, operations | HTTPS (reqwest + rustls): UniFi, Omada (read-only import moved to phases 3–5, see §5.6), MikroTik REST, OPNsense/pfSense, Aruba Instant On | P2 | 6+ | 🔜 | One adapter per vendor; priority by user demand |
 | Proxmox VE API | discovery (VMs, LXC, bridges, VLAN-aware bridges) | HTTPS API token | P2 | 3 | 🔜 | VM UUID = strong identifier |
 | Kubernetes API | discovery | kube-rs (heavy: only behind a cargo feature, off on Edge) | P3 | later | 🔜 | |
 | NetFlow v5/v9, IPFIX, sFlow | monitoring | UDP collector module | P3 | later | 🔜 | Separate module; can run on collectors only |
@@ -119,7 +119,7 @@ not replace it.
 
 ### 5.1 Discovery and fingerprinting
 
-- Existing DiscoveryAdapter implementations remain the only protocol execution abstraction.
+- The planned DiscoveryAdapter (sketch in §1, not implemented yet) is the only protocol execution abstraction; integrations are connection-bound adapters run as discovery jobs.
 - Built-in Nmap, local network information and future native protocol adapters are registered
   internally.
 - Service fingerprinting consumes normalized observations and produces assessments with evidence,
@@ -149,8 +149,7 @@ permissions are requests, not authority.
 
 ### 5.4 Integration connection lifecycle
 
-Candidate → reviewed → installed → enabled → configured → connection-tested →
-awaiting-authorization → connected → degraded/disconnected/revoked.
+Plugin installation and integration connection are two separate state machines: see the normative state-machine table in [DOMAIN_MODEL.md §10.1](DOMAIN_MODEL.md#101-normative-state-machines).
 
 Catalogue publication/review state is separate from local installation state and integration
 connection state. Connections reference vault credentials, declare org/site scope, and expose

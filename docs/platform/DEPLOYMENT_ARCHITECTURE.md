@@ -138,3 +138,5 @@ both).
   Document whether artifacts are re-fetched by digest or included in an operator-selected policy.
 - Edge footprint gates remain binding. External runtime and catalogue costs must be measured
   separately before enabling them by default.
+- External plugins run on the central instance only; collectors and the container image do not
+  run them until a dedicated ADR (see ADR-021).

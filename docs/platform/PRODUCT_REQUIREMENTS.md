@@ -241,6 +241,15 @@ requirements, observation pipeline, scheduler, scan scopes or reconciliation ser
 The catalogue is optional for core operation. Built-in discovery, fingerprinting and essential
 adapters must continue to work when the catalogue is unavailable or disabled.
 
+ALL is the product direction, not a phase commitment: delivery order follows INTEGRATION_STRATEGY
+§2 (cloud and Kubernetes stay P3).
+
+The first fingerprint rule sets wrap what already exists: nmap `-sV`/`-O` output and the
+`classify.rs` rules, versioned as assessments (no second classifier).
+
+Prerequisite (existing gap, see ARCHITECTURE_AUDIT_REPORT H10): manual deep-scan targets must be
+restricted to configured subnets before any HTTP/TLS probe is added.
+
 ### 7.2 Additional use cases
 
 - UC11: Discover an endpoint and report its service/protocol separately from device identity.
@@ -287,6 +296,7 @@ adapters must continue to work when the catalogue is unavailable or disabled.
   confirmed or rejected), evidence references, signature/rule version, timestamp and method.
 - FP-6: Fingerprint rules are versioned, reviewable and tested with positive, negative and
   ambiguous fixtures.
+- FP-5a: Status maps to assertion levels as defined in DOMAIN_MODEL §10 rule 9.
 - FP-7: Manual verification and stronger evidence take precedence over weaker or stale results,
   consistent with INV-5 and the assertion model.
 - FP-8: Raw response bodies are not retained by default; sensitive evidence is redacted and

@@ -212,7 +212,7 @@ observation pipeline or reconciliation service.
 
 Use one modular-monolith architecture with four distinct responsibilities:
 
-1. Service Discovery executes authorized methods through the existing DiscoveryAdapter contract
+1. Service Discovery executes authorized methods through the planned DiscoveryAdapter contract (a sketch today, see INTEGRATION_STRATEGY §1; no trait exists in the code yet)
    and produces normalized observations.
 2. Fingerprinting interprets observations and produces versioned identification assessments.
    It consumes evidence; it is not an independent scanner.
@@ -221,7 +221,7 @@ Use one modular-monolith architecture with four distinct responsibilities:
 4. Integration Manager manages configured connections, credential references, capability grants,
    health and synchronization.
 
-The existing adapters remain the protocol execution boundary. The plugin system must not become a
+The planned DiscoveryAdapter remains the only protocol execution boundary; it must be proven on at least three built-in adapters (nmap, Docker, an HTTP/TLS probe) before any external contract is frozen. The plugin system must not become a
 second adapter framework. External plugins may implement adapter capabilities through a stable
 host contract; built-in adapters continue to use in-process Rust traits.
 
@@ -260,7 +260,7 @@ Recommended logical modules, not a mandate to create four Cargo crates immediate
 - plugin_runtime: host lifecycle and execution boundary for external plugins.
 - integration_manager: connection configuration, credential references, capability grants,
   health and synchronization.
-- built-in and external adapter hosts: implementations of existing adapter ports.
+- built-in and external adapter hosts: implementations of the planned adapter port.
 - inventory: remains the sole owner of inventory projection/reconciliation writes.
 - operations: remains the sole owner of infrastructure write capability.
 
@@ -272,11 +272,13 @@ drivers or a concrete plugin runtime.
 Illustrative contracts; final signatures must follow existing Rust conventions:
 
 ~~~rust
+// Pure and synchronous: no network, no database, no async I/O.
 trait FingerprintEngine {
-    async fn evaluate(
+    fn evaluate(
         &self,
-        evidence: &[ServiceEvidence],
-    ) -> Result<Vec<FingerprintAssessment>, FingerprintError>;
+        evidence: &[Observation],
+        rules: &RuleSet,
+    ) -> Vec<FingerprintAssessment>;
 }
 
 trait PluginProvider {
@@ -289,12 +291,10 @@ trait IntegrationConnector {
         &self,
         context: &IntegrationContext,
     ) -> Result<ConnectionTest, IntegrationError>;
-    async fn collect(
-        &self,
-        context: &IntegrationContext,
-        request: &SyncRequest,
-    ) -> Result<ObservationBatch, IntegrationError>;
 }
+// Synchronization is NOT a separate trait: a connection-bound DiscoveryAdapter runs as a
+// discovery job (profile kind `integration`) and its run is a `discovery_run` with a
+// `connection_id`. One scheduler, one provenance model.
 ~~~
 
 Keep async cancellation, bounded execution, typed errors, timeouts and scope context explicit.
@@ -322,10 +322,10 @@ endpoint may be reclassified over time. Preserve assessment history and evidence
 
 ### 6.5 Fingerprinting pipeline
 
-1. Consume normalized observations from a completed or streaming discovery run.
+1. Run as a persisted step after reconciliation of a completed discovery run (never driven by the lossy in-memory bus).
 2. Normalize protocol and endpoint facts.
 3. Apply inexpensive deterministic signatures first (protocol markers, TLS metadata, HTTP headers).
-4. Apply deeper or authenticated identification only when profile policy and credentials permit it.
+4. Deeper or authenticated identification needs new evidence: it is requested as a discovery job (`http_probe`, `tls_probe`, `banner_grab` adapters) under scope and profile policy. The fingerprint step itself never performs I/O.
 5. Aggregate independent evidence with documented confidence rules.
 6. Emit candidate assessments with evidence references and signature version.
 7. Reconcile assessments with manual assertions and prior assessments.
@@ -375,14 +375,9 @@ costs are measured on Raspberry Pi.
 ### 6.8 Registry trust and lifecycle
 
 Catalogue publication/review states:
-submitted → under_review → verified or rejected → published → revoked.
+submitted → under_review → verified | rejected; published is a separate flag (a published release may be unverified and is shown as such); any state → revoked.
 
-Local plugin lifecycle:
-available → verified → installed → enabled → configured.
-
-Integration lifecycle:
-pending_review → credentials_configured → connection_tested → awaiting_authorization →
-connected → degraded / disconnected / revoked.
+Local plugin and integration lifecycles: see the normative state-machine table in [DOMAIN_MODEL.md §10.1](DOMAIN_MODEL.md#101-normative-state-machines).
 
 These are separate state machines. Published does not necessarily mean verified; verified does
 not mean installed; installed does not mean enabled; enabled does not mean connected.
@@ -500,7 +495,7 @@ Each step ends with tests, a footprint report and CTO approval.
 
 Recommended decision for CTO approval, not a claim of implementation:
 
-- Keep the modular monolith and existing adapter contracts.
+- Keep the modular monolith; build the planned adapter contract internally first (C1).
 - Make fingerprinting an evidence consumer, not a scanner.
 - Use built-in Rust adapters for core functionality.
 - Use isolated out-of-process RPC for community extensions; evaluate WASM later.

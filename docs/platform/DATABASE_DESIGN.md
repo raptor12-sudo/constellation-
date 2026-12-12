@@ -75,8 +75,8 @@ Columns abbreviated. Every table has `id` (PK, UUIDv7) unless stated otherwise. 
 | interface | org, device_id, name, if_index, kind, mac, mac_flags, speed_bps, mtu, admin_status, oper_status, parent_interface_id, vlan_mode, untagged_vlan_id, first_seen, last_seen | `UNIQUE(device_id, name)` (name synthesized when unknown); `INDEX(org, mac)` |
 | interface_vlan | interface_id, vlan_id, tagged | PK(interface_id, vlan_id) |
 | interface_address | org, interface_id, address_bin, family, prefix_len, vrf_id, valid_from, valid_to NULL, source, confidence | `INDEX(org, address_bin) WHERE valid_to IS NULL`; at most one open row per `(interface_id, address_bin)` (partial unique) |
-| service_endpoint | org, interface_address_id, proto (tcp/udp), port, state, first_seen, last_seen | `UNIQUE(interface_address_id, proto, port)` |
-| service | endpoint_id, name, product, version, extra, cpe, confidence, observed_at | `UNIQUE(endpoint_id)` current |
+| service_endpoint | org, vrf_id, addr_bin, interface_address_id NULL (resolved by reconciliation), proto (tcp/udp), port, state, first_seen, last_seen | `UNIQUE(org, vrf_id, addr_bin, proto, port)`; may exist before a device is known (shared IPs, VIPs) |
+| service | endpoint_id, locator ('' or SNI/HTTP host), name, product, version, extra, cpe, confidence, assessment_id NULL, assertion_level, observed_at | `UNIQUE(endpoint_id, locator)` current projection; history in fingerprint_assessment + change_event |
 | tag / device_tag | org, name / device_id, tag_id | `UNIQUE(org, name)` / PK pair |
 
 ### 3.4 Topology
@@ -202,8 +202,6 @@ anything. Avoid duplicating service facts already represented.
 | plugin_installation | plugin_id, version, artifact reference, verified_at, installed_at, enabled_at, state | Local installation distinct from catalogue publication |
 | plugin_permission_grant | installation_id, org, site, capability, granted_by, granted_at, revoked_at | Explicit host-side grant; scoped and revocable |
 | integration_connection | org, site, plugin_id, version, endpoint, credential_id, state, granted_capabilities, created_by | Credential is a vault reference only; endpoint validated |
-| integration_sync_run | connection_id, started_at, finished_at, status, cursor, counts, error_code | Idempotent sync; errors redacted |
-| integration_health_event | connection_id, observed_at, health, reason_code | Retention/roll-up required |
 
 Persistence rules:
 - No secret material, master keys, bearer tokens or private keys in these tables.
@@ -214,3 +212,15 @@ Persistence rules:
 - Use foreign keys/compound constraints to prevent cross-organization references.
 - Retention for assessments, sync runs and health events is bounded and tested on Edge.
 - Migration remains additive-first and preserves the v1 compatibility/backup plan.
+
+Corrections after the architecture audit:
+- No `integration_sync_run`: a sync is a `discovery_run` with `connection_id`. No
+  `integration_health_event`: health is a status column + `change_event` (or a monitoring check).
+- `fingerprint_signature_set`, `plugin_catalogue_source` and `plugin_release` are **deferred** to
+  the catalogue milestone; until then the assessment stores a `rule_set_version` string.
+- `plugin_installation` is **instance-level** (superadmin); enablement and permission grants are
+  per org/site.
+- `fingerprint_assessment_evidence.observation_id` is `ON DELETE SET NULL` and the row keeps an
+  evidence digest + redacted summary, so observation retention still works.
+- `integration_connection` has a default site plus `site_mapping(connection_id, remote_scope,
+  site_id)`; unmapped resources go to an "Unassigned" site.

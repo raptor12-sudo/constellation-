@@ -142,7 +142,7 @@ A small **v0.1.x maintenance track** runs alongside, without schema changes:
 - Phase report delivered, then stop for approval.
 
 
-## 9. Service discovery and plugin roadmap overlay
+## Service discovery and plugin roadmap overlay
 
 This overlay refines existing phases; it does not reorder foundational dependencies or authorize
 implementation before phase approval.
@@ -156,8 +156,8 @@ implementation before phase approval.
 | Fingerprint assessment history and manual verification | Phase 3 | Strong/manual assertions cannot be overwritten |
 | Built-in plugin descriptor registry and compatibility lookup | Phase 3 | No external downloads or execution in this milestone |
 | Read-only Integration Manager for Docker/Proxmox/Omada | Phase 3–5 | Vault, SSRF, org/site scope, audit and observation pipeline required |
-| External plugin RPC runtime | Later dedicated milestone | Threat-model approval, crash/timeout/capability tests and Pi measurements |
-| Community catalogue submission/review/signature/revocation | Later dedicated milestone | Offline operation, signing-root management and incident process |
+| External plugin RPC runtime | After Phase 6 (ADR-021/022 approved) | Threat-model approval, crash/timeout/capability tests and Pi measurements |
+| Community catalogue submission/review/signature/revocation | After the runtime (ADR-023 approved) | Offline operation, signing-root management and incident process |
 | Write-capable plugins/adapters | After Phase 6 prerequisites | RBAC, vault, audit and Operations complete; no bypass |
 
 Do not create plugin runtime, catalogue infrastructure or new microservices during the first

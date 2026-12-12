@@ -72,7 +72,7 @@ flowchart LR
   `ipam.write`, `topology.read`, `discovery.run`, `discovery.manage`, `discovery.approve_scope`,
   `monitoring.read`, `monitoring.manage`, `alerts.ack`, `config.read`, `config.read_secrets`,
   `config.backup`, `operations.propose`, `operations.approve`, `credentials.manage`,
-  `audit.read`, `users.manage`, `collectors.manage`, `settings.manage`.
+  `audit.read`, `users.manage`, `collectors.manage`, `settings.manage`, `fingerprint.verify`, `plugins.read`, `plugins.install` (instance-level, superadmin), `plugins.enable`, `integrations.read`, `integrations.manage`, `integrations.authorize` (cannot authorize a connection one configured, same rule as `operations.approve`).
 - **Built-in roles:** `viewer`, `operator` (read + run discovery + ack alerts + propose),
   `network_admin` (+ manage + approve), `security_auditor` (read + audit), `org_admin` (all in org).
   Instance-level `superadmin` for multi-org deployments.

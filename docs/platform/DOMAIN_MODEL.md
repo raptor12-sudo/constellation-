@@ -334,7 +334,6 @@ parallel inventory identity model.
 | PluginInstallation | Local installed artifact and verification state | Digest/signature verified; version pinned; separate from enablement |
 | PluginPermissionGrant | Host-approved subset of requested capabilities | Scoped to org/site and revocable; host enforces every call |
 | IntegrationConnection | Configured connection to an external platform/service | References plugin version and vault credential; explicit scope and granted capabilities |
-| IntegrationSyncRun | One bounded synchronization attempt | Idempotent result handling; outputs observations, never direct inventory writes |
 
 Domain rules:
 1. A service endpoint is not a device identity and may be observed before a device is reconciled.
@@ -345,3 +344,27 @@ Domain rules:
 6. Integration data enters through Observation and the existing reconciliation service.
 7. An integration connection belongs to an organization and, where relevant, one site.
 8. Plugin processes do not own credentials; they receive narrowly scoped access only when required.
+
+9. Fingerprint status vs assertion level: an automatic assessment writes at `inferred` (max status
+   `identified`); an integration import writes at `imported`; only a manual verification
+   (`manual_verified`) or authenticated `imported` evidence reaches `confirmed`. A port alone never
+   exceeds `candidate`. Manual rejections are stored as negative assertions (endpoint + candidate)
+   and are not re-proposed.
+10. Identifier strength is assigned by the host per (source class, scheme), never by a plugin.
+    Identifiers coming only from community plugins are capped below the merge threshold (80);
+    such merges go to the ambiguity queue. Revoking a plugin quarantines its observations
+    (`source_plugin_id`).
+11. Fingerprint evidence = observations of kinds `banner`, `http_meta`, `tls_cert`, `ssh_ident`,
+    `snmp_system`, `api_meta`. There is no separate ServiceEvidence/ServiceObservation table.
+12. The host sets `org_id`/`site_id` of imported observations from the connection and its site
+    mapping, never from plugin payloads.
+
+### 10.1 Normative state machines
+
+| Machine | States | Who moves it |
+|---|---|---|
+| Catalogue release | submitted → under_review → verified \| rejected; `published` flag independent; any → revoked | catalogue maintainers |
+| Plugin installation (instance) | available → downloaded → verified → installed → enabled ⇄ disabled → removed | `plugins.install` / `plugins.enable` |
+| Integration connection (org/site) | draft → credentials_configured → connection_tested → awaiting_authorization → connected → degraded \| disconnected \| revoked | `integrations.manage`; `awaiting_authorization → connected` requires `integrations.authorize` by a different user |
+
+Published ≠ verified ≠ installed ≠ enabled ≠ connected.
