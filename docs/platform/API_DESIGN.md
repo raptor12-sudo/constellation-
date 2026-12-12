@@ -169,3 +169,28 @@ change, goes through approval), A = admin.
 | `GET /api/logs` | `GET /api/v1/journal` (operational) and `GET /api/v1/audit-log` (security) |
 | `GET /api/export` | `GET /api/v1/devices?format=csv` (streamed) |
 | `GET /api/events` | `GET /api/v1/events` |
+
+
+## 7. Service fingerprinting, plugins and integrations API additions
+
+These candidate routes extend the /api/v1 catalogue; they are not implemented. All routes remain
+subject to org/site scoping, pagination, rate limits, audit and permissions.
+
+| Resource | Candidate endpoints | Permission intent |
+|---|---|---|
+| Fingerprint assessments | GET /fingerprint-assessments, GET /fingerprint-assessments/{id}, POST /fingerprint-assessments/{id}/verify | inventory.read / inventory.write |
+| Service evidence | GET /services/{id}/evidence | inventory.read; sensitive fields redacted |
+| Plugin registry | GET /plugins, GET /plugins/{id}, GET /plugin-catalogue | plugins.read |
+| Plugin lifecycle | POST /plugins/{id}/install, /enable, /disable, /update, /revoke | plugins.manage; audited |
+| Integration connections | GET/POST /integrations, GET/PATCH/DELETE /integrations/{id} | integrations.read / integrations.manage |
+| Integration actions | POST /integrations/{id}/test, /authorize, /sync, /disconnect | integrations.manage; authorization distinct |
+
+Rules:
+- A recommendation endpoint is read-only and cannot trigger installation.
+- Installation, enablement, permission grant and connection authorization are distinct actions.
+- Credential DTOs contain vault references and metadata only, never secret values.
+- Endpoint configuration is validated against SSRF policy before connection testing and every sync.
+- Mutations use Idempotency-Key where retries could duplicate work.
+- Long-running install/sync operations return 202 with a job/resource Location.
+- No plugin endpoint invokes infrastructure write capabilities directly; those remain in Operations.
+- SSE events are scoped and contain identifiers/status, never secrets or raw untrusted payloads.
