@@ -246,6 +246,16 @@ async fn scan_request_validation() {
     )
     .await;
     assert_eq!(st, StatusCode::ACCEPTED);
+    // Targets outside the scanned subnets are refused (no out-of-scope scanning).
+    let (st, _) = call(
+        &app,
+        "POST",
+        "/api/scans",
+        Some(json!({ "type": "deep", "targets": ["8.8.8.8"] })),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
 }
 
 #[tokio::test]

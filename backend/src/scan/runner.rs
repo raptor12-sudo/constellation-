@@ -115,6 +115,19 @@ impl Runner {
             .unwrap_or_default()
     }
 
+    /// Subnets that manual scan targets must belong to: configured subnets, else the last
+    /// auto-detected ones (the demo subnet in demo mode).
+    pub async fn authorized_subnets(&self) -> Vec<Ipv4Net> {
+        if self.is_demo() {
+            return vec![DemoNet::subnet()];
+        }
+        let settings = self.settings.read().await.clone();
+        if !settings.subnets.is_empty() {
+            return settings.validate().unwrap_or_default();
+        }
+        self.detected.lock().map(|d| d.clone()).unwrap_or_default()
+    }
+
     pub fn docker_unavailable(&self) -> bool {
         self.docker_unavailable.load(Ordering::Relaxed)
     }

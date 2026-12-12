@@ -55,6 +55,17 @@ pub async fn start(
             Some(ips)
         }
     };
+    if let Some(ips) = &targets {
+        let allowed = st.runner.authorized_subnets().await;
+        if let Some(ip) = ips
+            .iter()
+            .find(|ip| !allowed.iter().any(|n| n.contains(*ip)))
+        {
+            return Err(AppError::BadRequest(format!(
+                "{ip} est hors des sous-réseaux scannés"
+            )));
+        }
+    }
     let id = st.runner.start(body.kind, "manual", targets).await?;
     Ok((StatusCode::ACCEPTED, Json(json!({ "scan_id": id }))))
 }
