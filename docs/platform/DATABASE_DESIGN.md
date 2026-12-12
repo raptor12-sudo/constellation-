@@ -75,8 +75,8 @@ Columns abbreviated. Every table has `id` (PK, UUIDv7) unless stated otherwise. 
 | interface | org, device_id, name, if_index, kind, mac, mac_flags, speed_bps, mtu, admin_status, oper_status, parent_interface_id, vlan_mode, untagged_vlan_id, first_seen, last_seen | `UNIQUE(device_id, name)` (name synthesized when unknown); `INDEX(org, mac)` |
 | interface_vlan | interface_id, vlan_id, tagged | PK(interface_id, vlan_id) |
 | interface_address | org, interface_id, address_bin, family, prefix_len, vrf_id, valid_from, valid_to NULL, source, confidence | `INDEX(org, address_bin) WHERE valid_to IS NULL`; at most one open row per `(interface_id, address_bin)` (partial unique) |
-| service_endpoint | org, interface_address_id, proto (tcp/udp), port, state, first_seen, last_seen | `UNIQUE(interface_address_id, proto, port)` |
-| service | endpoint_id, name, product, version, extra, cpe, confidence, observed_at | `UNIQUE(endpoint_id)` current |
+| service_endpoint | org, vrf_id, addr_bin, interface_address_id NULL (resolved by reconciliation), proto (tcp/udp), port, state, first_seen, last_seen | `UNIQUE(org, vrf_id, addr_bin, proto, port)`; may exist before a device is known (shared IPs, VIPs) |
+| service | endpoint_id, locator ('' or SNI/HTTP host), name, product, version, extra, cpe, confidence, assessment_id NULL, assertion_level, observed_at | `UNIQUE(endpoint_id, locator)` current projection; history in fingerprint_assessment + change_event |
 | tag / device_tag | org, name / device_id, tag_id | `UNIQUE(org, name)` / PK pair |
 
 ### 3.4 Topology
@@ -184,3 +184,43 @@ For 500 devices × 3 addresses, fast scan every 5 min, 7-day observation retenti
 acceptable on a Pi SD card, but it argues for **coalescing**: an unchanged observation only
 updates `last_seen` on the previous identical observation instead of inserting. With coalescing
 the estimate drops below 5 MB. **Coalescing is the default.**
+
+
+## 7. Service fingerprinting and plugin persistence candidates
+
+These are logical additions for schema review, not a finalized migration. Reconcile names and
+relationships with existing service, service_endpoint and observation tables before creating
+anything. Avoid duplicating service facts already represented.
+
+| Candidate table | Key data | Constraints / notes |
+|---|---|---|
+| fingerprint_signature_set | version, source, digest, published_at, status | Immutable versioned rule set; active version explicit |
+| fingerprint_assessment | org, site, endpoint/service reference, candidate, product, version, confidence, status, signature_set_id, assessed_at | Historical assessments retained; index by endpoint/time and candidate |
+| fingerprint_assessment_evidence | assessment_id, observation_id, evidence_kind, weight | FK to source observation; no detached evidence |
+| plugin_catalogue_source | source identity, enabled, trust policy, last_sync_at | Optional; not required for core startup |
+| plugin_release | plugin_id, version, manifest, artifact_digest, signature, publisher, compatibility, review_status, revoked_at | Unique plugin/version; immutable release metadata |
+| plugin_installation | plugin_id, version, artifact reference, verified_at, installed_at, enabled_at, state | Local installation distinct from catalogue publication |
+| plugin_permission_grant | installation_id, org, site, capability, granted_by, granted_at, revoked_at | Explicit host-side grant; scoped and revocable |
+| integration_connection | org, site, plugin_id, version, endpoint, credential_id, state, granted_capabilities, created_by | Credential is a vault reference only; endpoint validated |
+
+Persistence rules:
+- No secret material, master keys, bearer tokens or private keys in these tables.
+- Plugin artifacts are stored outside the database in a controlled directory; rows store digest
+  and storage reference.
+- Catalogue metadata and local installation state remain distinct.
+- Every tenant-owned row is organization-scoped; site scope is required where applicable.
+- Use foreign keys/compound constraints to prevent cross-organization references.
+- Retention for assessments, sync runs and health events is bounded and tested on Edge.
+- Migration remains additive-first and preserves the v1 compatibility/backup plan.
+
+Corrections after the architecture audit:
+- No `integration_sync_run`: a sync is a `discovery_run` with `connection_id`. No
+  `integration_health_event`: health is a status column + `change_event` (or a monitoring check).
+- `fingerprint_signature_set`, `plugin_catalogue_source` and `plugin_release` are **deferred** to
+  the catalogue milestone; until then the assessment stores a `rule_set_version` string.
+- `plugin_installation` is **instance-level** (superadmin); enablement and permission grants are
+  per org/site.
+- `fingerprint_assessment_evidence.observation_id` is `ON DELETE SET NULL` and the row keeps an
+  evidence digest + redacted summary, so observation retention still works.
+- `integration_connection` has a default site plus `site_mapping(connection_id, remote_scope,
+  site_id)`; unmapped resources go to an "Unassigned" site.

@@ -30,6 +30,11 @@
 | 016 | Collectors: same binary, outbound mTLS, job leasing | Proposed |
 | 017 | Separate append-only audit log from the operational journal | Proposed |
 | 018 | Server-side sessions; HttpOnly cookie for the UI | Proposed |
+| 019 | Hybrid plugin architecture and community catalogue (split into 019a/b/c for approval) | Proposed |
+| 020 | Fingerprinting is evidence evaluation, not discovery execution | Proposed |
+| 021 | External plugin sandbox and host-mediated I/O | Proposed |
+| 022 | Plugin RPC protocol | Proposed |
+| 023 | Catalogue supply-chain security | Proposed |
 
 ---
 
@@ -265,3 +270,80 @@ Pi deployment, self-tagging releases) stay valid until an ADR below supersedes t
   and URLs).
 - **Alternative:** keep stateless HMAC tokens with a deny-list. It is simpler, but the deny-list
   is server state anyway, and the localStorage XSS exposure remains.
+
+
+## ADR-019: Hybrid plugin architecture and community catalogue (Proposed)
+
+**Status:** Proposed for CTO approval. Product direction HYBRID + ALL + COMMUNITY has been
+selected; detailed runtime and trust implementation still require review.
+
+- **Context:** Constellation needs broad service/platform discovery and specialized integrations
+  without sacrificing the lightweight Edge profile, modular monolith or security boundary.
+- **Decision:** extend the planned adapter contract (not implemented yet; it is first built and proven internally, see C1 of ARCHITECTURE_AUDIT_REPORT). Built-in adapters remain compiled into the
+  binary and use internal Rust traits. External plugins use a versioned typed RPC contract in
+  isolated processes. Plugin Registry tracks descriptors, compatibility, provenance, signatures,
+  lifecycle and revocation. Integration Manager owns scoped connections, credential references,
+  capability grants, health and sync.
+- **Fingerprinting:** an evidence consumer evaluates observations and emits versioned assessments.
+  It is not an independent scanner and never auto-installs or connects plugins.
+- **Catalogue:** community submissions are permitted, but publication is not trust. Manifest
+  validation, publisher provenance, digest/signature verification, review state, permission
+  review, revocation and advisories are required. Catalogue availability is not required at runtime.
+- **Security:** no arbitrary native dynamic libraries in the main process; no plugin access to the
+  DB/master key/unrestricted filesystem; host-enforced least privilege; imports become observations;
+  infrastructure writes remain behind Operations.
+- **Alternatives:** built-in-only adapters do not provide an extensible ecosystem; unrestricted
+  native dynamic loading is rejected due to process compromise risk; a microservice per plugin is
+  operationally excessive; WASM remains a possible later sandbox, not a first-release dependency.
+- **Consequences:** artifact signing, isolation, lifecycle and support responsibilities increase.
+  External runtime stays optional/disabled on Edge until resource and security tests pass.
+- **Implementation gate:** reconcile data/API models, threat model and plugin RPC contract; obtain
+  CTO approval before runtime implementation.
+
+## ADR-020: Fingerprinting is evidence evaluation, not discovery execution (Proposed)
+
+- **Context:** service/product identification needs to combine protocol observations without
+  creating duplicate scanners or trusting weak port/banner heuristics.
+- **Decision:** fingerprinting consumes observations, emits historical assessments linked to
+  evidence and versioned signatures, and respects assertion precedence. Active probes remain
+  exclusively in Discovery and its approved scopes.
+- **Alternatives:** an independent fingerprint scanner duplicates scope, scheduling and audit
+  controls; port-only service mapping overstates certainty. Both are rejected.
+- **Consequences:** service evidence and assessment history need bounded persistence and fixtures.
+
+**Approval split of ADR-019:** 019a = local registry of built-in descriptors + Integration Manager
+(read-only); 019b = external plugin runtime (requires ADR-021/022, after phase 6); 019c = community
+catalogue (requires ADR-023). Each part is approved separately.
+
+## ADR-021: External plugin sandbox and host-mediated I/O (Proposed)
+
+- **Context:** a child process inherits the service's network, filesystem and identity; the service
+  runs as root today. Out-of-process alone is crash isolation, not security isolation.
+- **Decision:** no external plugin runs until all of the following exist:
+  1. the service runs non-root (finding S6), and plugins are launched through a minimal privileged
+     launcher or `systemd-run` transient units;
+  2. one unprivileged user per plugin;
+  3. an empty network namespace: **all network I/O goes through host capability calls**
+     (`http_request`, `tcp_probe`…), where the host enforces scope, SSRF policy, pinned DNS,
+     redirects, TLS and quotas;
+  4. Landlock + seccomp; read-only artifact directory; no access to DB, vault or master key;
+  5. cgroup v2 limits (`MemoryMax`, `CPUQuota`, `TasksMax`) and a cap on concurrent plugins.
+- **Consequences:** unsupported in the container image v1 and on collectors until a dedicated ADR;
+  disabled by default on Edge. Escape tests (socket, file read, fork bomb) must all fail.
+- **Alternatives:** `dlopen` (rejected: no isolation, unreliable with static musl); WASM (same
+  host-mediated capability contract, evaluated by spike; engine escape = host compromise).
+
+## ADR-022: Plugin RPC protocol (Proposed)
+
+- **Decision:** stdio, length-prefixed frames ≤ 1 MiB, serde (JSON first, CBOR optional),
+  version handshake, deadline per call, explicit cancel message, back-pressure, streamed
+  observation batches, host capability calls as defined in ADR-021. No gRPC without measured need.
+- **Gate:** derived only after the internal DiscoveryAdapter is proven on three adapters.
+
+## ADR-023: Catalogue supply-chain security (Proposed)
+
+- **Decision:** signed index with monotonic version and expiry (TUF-like roles), ed25519 offline
+  signatures, threshold-signed root, embedded revocation list applied offline, pinned versions with
+  N-1 kept for rollback. Fingerprint rules accepted only from built-in or the official root.
+  Suggestions only list verified plugins. Any update adding a capability requires re-authorization.
+- **Open:** catalogue governance (operator, reviewers, security response time).

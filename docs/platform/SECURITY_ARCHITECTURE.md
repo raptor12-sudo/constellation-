@@ -72,7 +72,7 @@ flowchart LR
   `ipam.write`, `topology.read`, `discovery.run`, `discovery.manage`, `discovery.approve_scope`,
   `monitoring.read`, `monitoring.manage`, `alerts.ack`, `config.read`, `config.read_secrets`,
   `config.backup`, `operations.propose`, `operations.approve`, `credentials.manage`,
-  `audit.read`, `users.manage`, `collectors.manage`, `settings.manage`.
+  `audit.read`, `users.manage`, `collectors.manage`, `settings.manage`, `fingerprint.verify`, `plugins.read`, `plugins.install` (instance-level, superadmin), `plugins.enable`, `integrations.read`, `integrations.manage`, `integrations.authorize` (cannot authorize a connection one configured, same rule as `operations.approve`).
 - **Built-in roles:** `viewer`, `operator` (read + run discovery + ack alerts + propose),
   `network_admin` (+ manage + approve), `security_auditor` (read + audit), `org_admin` (all in org).
   Instance-level `superadmin` for multi-org deployments.
@@ -178,3 +178,47 @@ flowchart LR
 - `cargo deny` (licenses, advisories, duplicate versions) in CI.
 - Secrets never implement `Display`. `Debug` prints `***`.
 - Security-relevant changes require a test in `tests/security_*.rs`.
+
+
+## 10. Plugin and integration security extensions
+
+The plugin and integration design inherits the existing STRIDE model, RBAC, vault, SSRF controls,
+scan-scope authorization, audit and Operations boundary.
+
+### 10.1 Trust is not permission
+
+- Catalogue publication is not a security review and does not authorize execution.
+- Verification, installation, enablement, configuration, connection and capability grant are
+  separate states and actions.
+- A signature proves artifact provenance/integrity against a trusted key; it does not prove that
+  the plugin is harmless.
+- Community plugins are untrusted by default. Revocation and disablement must work locally while
+  the catalogue is unavailable.
+
+### 10.2 External plugin isolation
+
+- Community plugins execute out of process through a versioned typed RPC contract.
+- Do not load arbitrary native libraries into the Constellation process.
+- Plugin processes receive no database credentials, master key, unrestricted filesystem access or
+  ambient host privileges.
+- Enforce per-plugin CPU, memory, wall-clock, output-size and concurrency quotas.
+- Host mediates every network destination and capability request; deny by default.
+- Plugin output is untrusted input and passes schema validation, size limits and provenance tagging.
+- A plugin cannot execute arbitrary shell, Nmap NSE scripts or free-form device commands.
+
+### 10.3 Integration endpoint protections
+
+- Validate scheme, DNS answers and resolved IP addresses at connection time and every reconnect.
+- Block loopback, link-local and cloud metadata destinations unless a narrowly scoped policy allows.
+- Revalidate redirects; default to no cross-host redirects.
+- Require TLS certificate verification by default. Do not offer a global insecure-TLS switch.
+- Bind credentials to the intended integration and org/site scope; never pass them to arbitrary
+  plugin code or redirect targets.
+- Rate-limit sync and cap response/body sizes.
+
+### 10.4 Audit and incident response
+
+Audit catalogue source changes, signature failures, plugin installation/enablement/update,
+permission grants/revocations, integration connection tests, credential use, sync failures and
+plugin crashes. Logs contain identifiers and reason codes, not secrets or raw credentials. Provide
+a local disable/revoke action that works while the catalogue is offline.
