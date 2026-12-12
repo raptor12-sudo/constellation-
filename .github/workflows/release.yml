@@ -1,10 +1,16 @@
-# On a version tag (v0.2.0, ...): build static binaries for the Raspberry Pi (arm64) and x86_64,
-# then publish them as a GitHub release. The Pi updates itself from the latest release.
+# When backend/Cargo.toml carries a version that has no release yet (push to main), or on manual
+# trigger: build static binaries for the Raspberry Pi (arm64) and x86_64, create the tag
+# v<version> and publish the GitHub release. The Pi updates itself from the latest release.
 name: Release
 
 on:
   push:
-    tags: ['v*']
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: release
+  cancel-in-progress: false
 
 permissions:
   contents: write
@@ -14,32 +20,45 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Version
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          v="v$(grep -m1 '^version' backend/Cargo.toml | cut -d'"' -f2)"
+          echo "tag=$v" >> "$GITHUB_OUTPUT"
+          if gh release view "$v" >/dev/null 2>&1; then
+            echo "Release $v already exists: nothing to do."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
       - uses: actions/setup-node@v4
+        if: steps.version.outputs.skip != 'true'
         with:
           node-version: 22
           cache: npm
           cache-dependency-path: frontend/package-lock.json
       - name: Frontend build
+        if: steps.version.outputs.skip != 'true'
         working-directory: frontend
         run: npm ci && npm run build
       - name: Rust toolchain and cross tools
+        if: steps.version.outputs.skip != 'true'
         run: |
           rustup update stable && rustup default stable
           rustup target add aarch64-unknown-linux-musl x86_64-unknown-linux-musl
           pip install ziglang cargo-zigbuild
       - uses: Swatinem/rust-cache@v2
+        if: steps.version.outputs.skip != 'true'
         with:
           workspaces: backend
-      - name: Check tag matches Cargo.toml version
-        run: |
-          v=$(grep -m1 '^version' backend/Cargo.toml | cut -d'"' -f2)
-          test "v$v" = "$GITHUB_REF_NAME" || { echo "Tag $GITHUB_REF_NAME != Cargo.toml v$v"; exit 1; }
       - name: Build
+        if: steps.version.outputs.skip != 'true'
         working-directory: backend
         run: |
           cargo zigbuild --release --target aarch64-unknown-linux-musl
           cargo zigbuild --release --target x86_64-unknown-linux-musl
       - name: Package
+        if: steps.version.outputs.skip != 'true'
         run: |
           for pair in "aarch64-unknown-linux-musl:pi-arm64" "x86_64-unknown-linux-musl:linux-amd64"; do
             target=${pair%%:*}; name=constellation-${pair##*:}
@@ -50,8 +69,10 @@ jobs:
           done
           sha256sum constellation-*.tar.gz > SHA256SUMS
       - name: Publish release
+        if: steps.version.outputs.skip != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" constellation-*.tar.gz SHA256SUMS \
-            --title "Constellation $GITHUB_REF_NAME" --generate-notes
+          tag="${{ steps.version.outputs.tag }}"
+          gh release create "$tag" constellation-*.tar.gz SHA256SUMS \
+            --target "$GITHUB_SHA" --title "Constellation $tag" --generate-notes

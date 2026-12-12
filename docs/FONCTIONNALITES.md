@@ -256,8 +256,9 @@ sudo constellation-update
    l'empreinte SHA-256**, remplace le binaire et redémarre le service.
 4. La configuration (`/etc/constellation.env`) et les données (`/var/lib/constellation`) sont conservées.
 
-Côté GitHub, chaque tag `vX.Y.Z` déclenche le workflow **Release** : compilation du frontend puis
-des binaires statiques arm64 (Raspberry Pi) et x86_64, et publication de la release.
+Côté GitHub, quand la version de `backend/Cargo.toml` n'a pas encore de release, le workflow
+**Release** compile le frontend puis les binaires statiques arm64 (Raspberry Pi) et x86_64, crée le
+tag `vX.Y.Z` et publie la release.
 
 ---
 

@@ -32,10 +32,12 @@ données (`/var/lib/constellation`) sont conservées.
 
 ## Publier une nouvelle version
 
-1. Mettre à jour `version` dans `backend/Cargo.toml` (par exemple `0.2.0`) et committer.
-2. `git tag v0.2.0 && git push origin main v0.2.0`
+1. Mettre à jour `version` dans `backend/Cargo.toml` (par exemple `0.2.0`).
+2. Committer et pousser sur `main`.
 
-Le workflow `Release` construit les binaires arm64 et x86_64 (frontend inclus) et publie la release.
+Le workflow `Release` voit qu'aucune release `v0.2.0` n'existe : il construit les binaires arm64
+et x86_64 (frontend inclus), crée le tag et publie la release. Il peut aussi être lancé à la main
+depuis l'onglet *Actions*.
 
 ## Développement
 
