@@ -28,7 +28,7 @@ tranquillement sur un **Raspberry Pi**.
   - toutes ses **interfaces** si l'appareil est présent sur plusieurs réseaux.
 - 🏷️ **Les classe** automatiquement : passerelle, NAS, imprimante, caméra, TV, serveur,
   téléphone, objet connecté…
-- 🐳 **Docker** *(bientôt)* : conteneurs, réseaux Docker et adresses internes.
+- 🐳 **Docker** : conteneurs, réseaux Docker et adresses internes (via le socket Docker).
 - 🗺️ **Les dessine** sur une carte (sous-réseaux, passerelle, hôte, appareils) et dans un
   **tableau** triable, filtrable et exportable en CSV ou JSON.
 - ⚡ **Vit en direct** : nouvelle machine, appareil qui disparaît, scan qui progresse… tout
@@ -415,7 +415,8 @@ curl -N "http://localhost:8080/api/events?token=$TOKEN"
 - [x] Thèmes clair et sombre, version mobile
 - [x] Paquet Raspberry Pi, service systemd, mise à jour en une commande
 - [x] Releases automatiques arm64 et x86_64 avec empreintes SHA-256
-- [ ] Scanner Docker réel (conteneurs, réseaux, événements)
+- [x] Scanner Docker réel (conteneurs, réseaux, IP par réseau)
+- [ ] Événements Docker en temps réel
 - [ ] Image Docker et `docker compose`
 - [ ] Regroupement des appareils hors ligne sur la carte
 - [ ] Passe d'accessibilité complète
