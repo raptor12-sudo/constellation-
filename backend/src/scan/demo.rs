@@ -583,8 +583,8 @@ impl DemoNet {
                 os: Some("linux".into()),
                 arch: Some("arm64".into()),
                 base_image: None,
-                compose_project: Some("homelab".into()),
-                compose_service: Some(c.name.into()),
+                compose_project: demo_project(c.name).map(String::from),
+                compose_service: demo_project(c.name).map(|_| c.name.into()),
                 published: c.published.iter().map(|s| s.to_string()).collect(),
                 details: demo_details(c.name, c.host_mode, c.running),
             })
@@ -606,6 +606,17 @@ impl DemoNet {
 }
 
 /// Plausible `docker inspect` analysis for the simulated containers.
+/// Compose project of a demo container (portainer runs standalone).
+fn demo_project(name: &str) -> Option<&'static str> {
+    match name {
+        "grafana" | "prometheus" | "node-exporter" => Some("monitoring"),
+        "caddy" | "adguard" => Some("reseau"),
+        "homeassistant" => Some("domotique"),
+        "omada-controller" => Some("omada"),
+        _ => None,
+    }
+}
+
 fn demo_details(name: &str, host_mode: bool, running: bool) -> serde_json::Value {
     let sock = name == "portainer";
     let mut risks = vec!["root_user"];

@@ -1,6 +1,6 @@
 import { ChevronDown, ChevronUp, LoaderCircle, Maximize, RefreshCw, ZoomIn, ZoomOut } from 'lucide';
 import type { GraphApi } from '../graph/graph';
-import { state, subscribe, update } from '../state';
+import { state, subscribe, toggleGroup, update } from '../state';
 import { h, icon, setChildren } from '../util/dom';
 import { timeAgo } from '../util/format';
 
@@ -38,6 +38,7 @@ export function createMapView(): HTMLElement {
     legendItem('diamond', '--color-node-gateway', 'Passerelle'),
     legendItem('circle', '--color-category-computer', 'Appareil (couleur par type)'),
     legendItem('rect', '--color-node-container-from', 'Conteneur'),
+    legendItem('rect.stack', '--color-node-container-from', 'Projet compose'),
     h('li', {}, h('span.sw.dashed'), 'Hors ligne / arrêté'),
   );
   const legendBtn = h('button', { 'aria-label': 'Afficher ou masquer la légende', 'aria-expanded': String(!legendCollapsed) }, icon(legendCollapsed ? ChevronUp : ChevronDown));
@@ -79,6 +80,7 @@ export function createMapView(): HTMLElement {
   void import('../graph/graph').then(({ createGraph }) => {
     graph = createGraph(canvas, {
       onSelect: (id) => update({ selected: id }),
+      onToggleGroup: (id) => toggleGroup(id),
       onViewport: (pan, zoom) => {
         let size = 24 * zoom;
         while (size < 12) size *= 2;
@@ -107,7 +109,7 @@ export function createMapView(): HTMLElement {
     });
     loading.remove();
     graph.filter(state.filters);
-    if (state.snapshot) graph.update(state.snapshot, new Set());
+    if (state.snapshot) graph.update(state.snapshot, new Set(), state.expanded);
     if (pendingFocus) {
       graph.select(pendingFocus, true);
       pendingFocus = null;
@@ -116,9 +118,10 @@ export function createMapView(): HTMLElement {
 
   let prevSelected = state.selected;
   subscribe((changed) => {
-    if (changed.has('snapshot')) {
-      renderStats();
-      if (graph && state.snapshot) graph.update(state.snapshot, state.fresh);
+    if (changed.has('snapshot')) renderStats();
+    if ((changed.has('snapshot') || changed.has('expanded')) && graph && state.snapshot) {
+      graph.update(state.snapshot, changed.has('snapshot') ? state.fresh : new Set(), state.expanded);
+      if (changed.has('expanded') && state.selected) graph.select(state.selected, false);
     }
     if (changed.has('filters')) graph?.filter(state.filters);
     if (changed.has('selected') && state.selected !== prevSelected) {

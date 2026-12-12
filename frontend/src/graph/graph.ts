@@ -3,6 +3,7 @@ import fcose from 'cytoscape-fcose';
 import type { Filters } from '../state';
 import type { Device, StateSnapshot } from '../types';
 import { deviceName, isOnline, isUnhealthy, primaryIp } from '../util/format';
+import { composeGroups, groupOfDevice, isGroupId, type ComposeGroup } from '../util/groups';
 import { highlight, pulse, stopEffects } from './effects';
 import { deviceVisual, netVisual } from './icons';
 import { clearPositions, fcoseOptions, loadPositions, savePositions } from './layout';
@@ -18,7 +19,10 @@ export interface HoverInfo {
 }
 
 export interface GraphOptions {
+  /** A device id, or a compose group id ("group:<project>"). */
   onSelect: (deviceId: string | null) => void;
+  /** Double click on a compose group: show or hide its containers. */
+  onToggleGroup: (groupId: string) => void;
   onViewport: (pan: cytoscape.Position, zoom: number) => void;
   onHover: (info: HoverInfo | null) => void;
   /** Space covered by overlays (details card, bottom sheet), in px, so centering avoids it. */
@@ -26,7 +30,7 @@ export interface GraphOptions {
 }
 
 export interface GraphApi {
-  update(snap: StateSnapshot, fresh: Set<string>): void;
+  update(snap: StateSnapshot, fresh: Set<string>, expanded: Set<string>): void;
   select(deviceId: string | null, center: boolean): void;
   filter(f: Filters): void;
   fit(): void;
@@ -42,13 +46,15 @@ interface Built {
   colorKeys: Set<string>;
   /** "colorKey|icon" pairs present in the graph. */
   combos: Set<string>;
+  groups: Map<string, ComposeGroup>;
 }
 
 const devNode = (id: string): string => `d:${id}`;
 const netNode = (id: string): string => `n:${id}`;
+const grpNode = (id: string): string => `g:${id}`;
 
 /** Translates a state snapshot into Cytoscape elements (hubs, devices, interface edges). */
-function build(snap: StateSnapshot): Built {
+function build(snap: StateSnapshot, expanded: Set<string>): Built {
   const elements: cytoscape.ElementDefinition[] = [];
   const colorKeys = new Set<string>();
   const combos = new Set<string>();
@@ -79,6 +85,8 @@ function build(snap: StateSnapshot): Built {
     const existing = seenPairs.get(pair);
     if (existing) {
       if (ip) existing.data.ip = existing.data.ip ? `${String(existing.data.ip)}, ${ip}` : ip;
+      // Several members on one link: it stays solid while any of them is up.
+      if (!off && existing.classes) existing.classes = String(existing.classes).replace(/\boff\b/, '').trim();
       return;
     }
     void sKey;
@@ -91,8 +99,43 @@ function build(snap: StateSnapshot): Built {
     elements.push(def);
   };
 
+  // Compose projects: one node per project, or a box around its containers when expanded.
+  const groups = composeGroups(snap.devices);
+  const collapsedOf = new Map<string, string>(); // device id → collapsed group node
+  for (const g of groups.values()) {
+    const open = expanded.has(g.id);
+    const v = deviceVisual(g.members[0]);
+    colorKeys.add(v.color);
+    combos.add(`${v.color}|${v.icon}`);
+    const online = g.running > 0;
+    const nets = [...new Set(g.members.flatMap((m) => m.interfaces.map((i) => i.network_id)))];
+    const search = [g.project, ...g.members.map((m) => `${deviceName(m)} ${m.image ?? ''} ${m.interfaces.map((i) => i.ip ?? '').join(' ')}`)].join(' ').toLowerCase();
+    const count = `${g.running}/${g.members.length}`;
+    elements.push({
+      group: 'nodes',
+      data: { id: grpNode(g.id), grp: g.id, label: open ? `${g.project} · ${count}` : `${g.project}\n${count} conteneurs`, ck: v.color, ic: v.icon, kind: 'container', online, search, nets: nets.join(' ') },
+      classes: ['container', 'group', open ? 'expanded' : 'collapsed', online ? '' : 'off', g.unhealthy ? 'unhealthy' : ''].filter(Boolean).join(' '),
+    });
+    if (!open) for (const m of g.members) collapsedOf.set(m.id, grpNode(g.id));
+  }
+
   for (const d of snap.devices) {
     const v = deviceVisual(d);
+    const folded = collapsedOf.get(d.id);
+    if (folded) {
+      // Collapsed member: its links are drawn from the group node.
+      let linked = false;
+      for (const i of d.interfaces) {
+        const hub = hubColor.get(i.network_id);
+        if (hub) {
+          addEdge(netNode(i.network_id), folded, hub, v.color, i.ip ?? '', i.status !== 'online' || !isOnline(d));
+          linked = true;
+        }
+      }
+      if (!linked && self) addEdge(devNode(self.id), folded, selfColor, v.color, '', !isOnline(d));
+      continue;
+    }
+    const parent = d.kind === 'container' ? groupOfDevice(groups, d.id)?.id : undefined;
     colorKeys.add(v.color);
     combos.add(`${v.color}|${v.icon}`);
     const classes = [d.kind, d.role === 'self' ? 'self' : '', d.role === 'gateway' ? 'gateway' : '', isOnline(d) ? '' : 'off', isUnhealthy(d) ? 'unhealthy' : ''];
@@ -109,6 +152,7 @@ function build(snap: StateSnapshot): Built {
         online: isOnline(d),
         search: `${deviceName(d)} ${d.hostname ?? ''} ${ips} ${d.interfaces.map((i) => i.mac ?? '').join(' ')} ${d.vendor ?? ''} ${d.image ?? ''} ${d.os ?? ''}`.toLowerCase(),
         nets: d.interfaces.map((i) => i.network_id).join(' '),
+        ...(parent ? { parent: grpNode(parent) } : {}),
       },
       classes: classes.filter(Boolean).join(' '),
     });
@@ -133,7 +177,7 @@ function build(snap: StateSnapshot): Built {
       if (n.kind === 'docker' && hub) addEdge(devNode(self.id), netNode(n.id), selfColor, hub, n.gateway ?? '', false, 'trunk');
     }
   }
-  return { elements, colorKeys, combos };
+  return { elements, colorKeys, combos, groups };
 }
 
 export function createGraph(container: HTMLElement, opts: GraphOptions): GraphApi {
@@ -179,6 +223,13 @@ export function createGraph(container: HTMLElement, opts: GraphOptions): GraphAp
 
   /** Puts a new node next to an already-placed neighbour so incremental layouts stay calm. */
   const seed = (n: cytoscape.NodeSingular): void => {
+    const parent = n.parent().first() as unknown as cytoscape.NodeSingular;
+    if (parent.nonempty()) {
+      const sib = parent.children().filter((m) => m.data('placed') === true).first() as unknown as cytoscape.NodeSingular;
+      const b = sib.nonempty() ? sib.position() : parent.position();
+      n.position({ x: b.x + (Math.random() - 0.5) * 80, y: b.y + (Math.random() - 0.5) * 80 });
+      return;
+    }
     const anchor = n.neighborhood('node').filter((m) => m.data('placed') === true).first() as unknown as cytoscape.NodeSingular;
     const base = anchor.nonempty() ? anchor.position() : { x: 0, y: 0 };
     const a = Math.random() * Math.PI * 2;
@@ -189,7 +240,7 @@ export function createGraph(container: HTMLElement, opts: GraphOptions): GraphAp
   cy.on('dragfree', 'node', () => savePositions(cy));
   cy.on('tap', 'node', (e) => {
     const n = e.target as cytoscape.NodeSingular;
-    const dev = n.data('dev') as string | undefined;
+    const dev = (n.data('dev') ?? n.data('grp')) as string | undefined;
     opts.onSelect(dev ?? null);
     if (!dev) {
       cy.nodes().unselect();
@@ -197,6 +248,9 @@ export function createGraph(container: HTMLElement, opts: GraphOptions): GraphAp
     }
     hovered = null;
     highlight(cy, n);
+  });
+  cy.on('dbltap', 'node.group', (e) => {
+    opts.onToggleGroup(String((e.target as cytoscape.NodeSingular).data('grp')));
   });
   cy.on('tap', (e) => {
     if (e.target === cy) {
@@ -211,7 +265,8 @@ export function createGraph(container: HTMLElement, opts: GraphOptions): GraphAp
       highlight(cy, hovered);
       const p = hovered.renderedPosition();
       const h = hovered.renderedHeight();
-      const ip = (hovered.data('dev') ? primaryIpOf(hovered) : '') ?? '';
+      const grp = hovered.data('grp') !== undefined;
+      const ip = grp ? (hovered.hasClass('expanded') ? 'Double-clic pour regrouper' : 'Double-clic pour détailler') : ((hovered.data('dev') ? primaryIpOf(hovered) : '') ?? '');
       opts.onHover({ x: p.x, y: p.y - h / 2, title: String(hovered.data('label')).split('\n')[0], sub: ip });
       container.style.cursor = 'pointer';
     });
@@ -231,11 +286,21 @@ export function createGraph(container: HTMLElement, opts: GraphOptions): GraphAp
   };
 
   let lastFilters: Filters | null = null;
+  let groups = new Map<string, ComposeGroup>();
+  /** Node showing a device or group: a collapsed group stands for its members. */
+  const nodeFor = (id: string): cytoscape.NodeSingular => {
+    if (isGroupId(id)) return cy.getElementById(grpNode(id)) as unknown as cytoscape.NodeSingular;
+    const n = cy.getElementById(devNode(id));
+    if (n.nonempty()) return n as unknown as cytoscape.NodeSingular;
+    const g = groupOfDevice(groups, id);
+    return cy.getElementById(g ? grpNode(g.id) : devNode(id)) as unknown as cytoscape.NodeSingular;
+  };
 
   const api: GraphApi = {
-    update(snap, fresh) {
+    update(snap, fresh, expanded) {
       snapshot = snap;
-      const b = build(snap);
+      const b = build(snap, expanded);
+      groups = b.groups;
       let newKeys = false;
       for (const k of b.colorKeys) if (!keys.colors.has(k)) (keys.colors.add(k), (newKeys = true));
       for (const k of b.combos) if (!keys.combos.has(k)) (keys.combos.add(k), (newKeys = true));
@@ -253,7 +318,9 @@ export function createGraph(container: HTMLElement, opts: GraphOptions): GraphAp
         for (const def of ordered) {
           const id = String(def.data.id);
           const el = cy.getElementById(id);
-          if (el.nonempty()) {
+          // A node changing parent (group expanded or collapsed) is re-created.
+          if (el.nonempty() && def.group === 'nodes' && (el.data('parent') ?? null) !== (def.data.parent ?? null)) el.remove();
+          if (el.nonempty() && !el.removed()) {
             el.data(def.data);
             el.classes(def.classes ?? '');
             if (el.selected()) el.select();
@@ -286,8 +353,8 @@ export function createGraph(container: HTMLElement, opts: GraphOptions): GraphAp
         runLayout(false);
       }
       for (const id of fresh) {
-        const n = cy.getElementById(devNode(id));
-        if (n.nonempty()) pulse(n as unknown as cytoscape.NodeSingular);
+        const n = nodeFor(id);
+        if (n.nonempty()) pulse(n);
       }
       highlight(cy, focusNode());
     },
@@ -298,7 +365,7 @@ export function createGraph(container: HTMLElement, opts: GraphOptions): GraphAp
         highlight(cy, null);
         return;
       }
-      const n = cy.getElementById(devNode(deviceId)) as unknown as cytoscape.NodeSingular;
+      const n = nodeFor(deviceId);
       if (n.empty()) return;
       n.select();
       highlight(cy, n);
@@ -323,7 +390,7 @@ export function createGraph(container: HTMLElement, opts: GraphOptions): GraphAp
       const q = f.query.trim().toLowerCase();
       cy.batch(() => {
         cy.nodes().forEach((n) => {
-          const dev = n.data('dev') as string | undefined;
+          const dev = (n.data('dev') ?? n.data('grp')) as string | undefined;
           let hidden = false;
           if (dev) {
             if (f.kind !== 'all' && n.data('kind') !== f.kind) hidden = true;

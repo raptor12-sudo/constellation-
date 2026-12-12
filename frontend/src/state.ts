@@ -1,4 +1,5 @@
 import type { Device, LogLine, ScanEvent, ScanType, StateSnapshot } from './types';
+import { loadExpanded, saveExpanded } from './util/groups';
 
 export type Route = 'map' | 'table' | 'logs';
 
@@ -20,6 +21,8 @@ export interface AppState {
   connected: boolean;
   /** Device ids that appeared since the previous snapshot (drives the pulse effect). */
   fresh: Set<string>;
+  /** Compose groups ("group:<project>") shown container by container. */
+  expanded: Set<string>;
 }
 
 type Key = keyof AppState;
@@ -36,6 +39,7 @@ export const state: AppState = {
   logs: [],
   connected: false,
   fresh: new Set(),
+  expanded: loadExpanded(),
 };
 
 let pending = new Set<Key>();
@@ -80,4 +84,15 @@ export function runningTypes(): Set<ScanType> {
   for (const ev of state.scans.values()) if (ev.status === 'running') s.add(ev.type);
   for (const r of state.snapshot?.scans.running ?? []) s.add(r.type);
   return s;
+}
+
+/** Expands or collapses a compose group on the map and in the table. */
+export function toggleGroup(id: string, open?: boolean): void {
+  const next = new Set(state.expanded);
+  const want = open ?? !next.has(id);
+  if (want === next.has(id)) return;
+  if (want) next.add(id);
+  else next.delete(id);
+  saveExpanded(next);
+  update({ expanded: next });
 }

@@ -1,9 +1,10 @@
-import { ArrowDown, ArrowUp, ArrowUpDown, SearchX } from 'lucide';
-import { state } from '../state';
+import { ArrowDown, ArrowUp, ArrowUpDown, Boxes, ChevronDown, ChevronRight, SearchX } from 'lucide';
+import { state, toggleGroup } from '../state';
 import type { Device, Iface, Net } from '../types';
 import { h, icon } from '../util/dom';
 import { deviceName, ifaceVendor, ipKey, isOnline, netLabel, portsSummary, timeAgo, typeLabel } from '../util/format';
-import { deviceIcon, statusBadge } from './details';
+import { composeGroups, groupOfDevice, type ComposeGroup } from '../util/groups';
+import { deviceIcon, groupBadge, statusBadge } from './details';
 
 interface Row {
   d: Device;
@@ -117,7 +118,82 @@ export function renderTable(root: HTMLElement, onOpen: (id: string) => void): vo
 
   const body = h('tbody');
   const cards = h('div.cards');
+
+  // Compose projects: one summary row where its first row would be, its containers below when expanded.
+  const groups = composeGroups(state.snapshot?.devices ?? []);
+  const byGroup = new Map<string, Row[]>();
   for (const r of rows) {
+    const g = groupOfDevice(groups, r.d.id);
+    if (g) byGroup.set(g.id, [...(byGroup.get(g.id) ?? []), r]);
+  }
+  const display: (Row | { g: ComposeGroup; rows: Row[] })[] = [];
+  const done = new Set<string>();
+  for (const r of rows) {
+    const g = groupOfDevice(groups, r.d.id);
+    if (!g) display.push(r);
+    else if (!done.has(g.id)) {
+      done.add(g.id);
+      const members = byGroup.get(g.id) ?? [];
+      display.push({ g, rows: members });
+      if (state.expanded.has(g.id)) display.push(...members.map((m) => ({ ...m, child: true })));
+    }
+  }
+
+  const groupRow = (g: ComposeGroup, rs: Row[]): void => {
+    const open = state.expanded.has(g.id);
+    const ips = [...new Set(rs.map((r) => r.i?.ip).filter((x): x is string => !!x))];
+    const netNames = [...new Set(rs.filter((r) => r.i).map((r) => netLabel(r.net, r.i?.network_id ?? '')))];
+    const ports = g.members.reduce((n, m) => n + m.ports.length, 0);
+    const images = [...new Set(g.members.map((m) => m.image).filter(Boolean))].join(', ');
+    const ipText = ips.length ? `${ips[0]}${ips.length > 1 ? ` +${ips.length - 1}` : ''}` : '—';
+    const seen = Math.max(...g.members.map((m) => m.last_seen));
+    const openG = (): void => onOpen(g.id);
+    const caret = (): HTMLElement =>
+      h(
+        'button.btn.btn-ghost.btn-icon.btn-sm.caret',
+        {
+          'aria-label': open ? `Regrouper ${g.project}` : `Détailler ${g.project}`,
+          'aria-expanded': String(open),
+          onclick: ((e: Event) => {
+            e.stopPropagation();
+            toggleGroup(g.id);
+          }) as EventListener,
+        },
+        icon(open ? ChevronDown : ChevronRight),
+      );
+    const gIcon = (): HTMLElement => h('span.dev-icon', { style: '--c: var(--color-node-container-from)' }, icon(Boxes));
+    body.append(
+      h(
+        'tr.group-row',
+        { class: [g.running ? '' : 'off', state.selected === g.id ? 'selected' : ''].join(' '), tabindex: 0, onclick: openG, onkeydown: ((e: KeyboardEvent) => e.key === 'Enter' && openG()) as EventListener },
+        h('td', {}, groupBadge(g)),
+        h('td', {}, h('div.cell-name', {}, caret(), gIcon(), h('div', {}, h('div.t', {}, g.project), h('div.s', {}, `${g.members.length} conteneurs`)))),
+        h('td', {}, 'Projet compose'),
+        h('td.mono', { title: ips.join(', ') }, ipText),
+        h('td.mono', {}, '—'),
+        h('td', {}, h('span.ellipsis', { title: images }, images || '—')),
+        h('td', {}, netNames.length ? h('span.badge.info', { title: netNames.join(', ') }, netNames.length > 1 ? `${netNames[0]} +${netNames.length - 1}` : netNames[0]) : '—'),
+        h('td', {}, ports ? h('span.badge.accent', {}, String(ports)) : h('span', { style: 'color:var(--color-text-faint)' }, '0')),
+        h('td', {}, '—'),
+        h('td', { title: new Date(seen * 1000).toLocaleString('fr-FR') }, timeAgo(seen)),
+      ),
+    );
+    cards.append(
+      h(
+        'div.row-card.card.group-card',
+        { onclick: openG, role: 'button', tabindex: 0 },
+        h('div.cell-name', {}, caret(), gIcon(), h('div', { style: 'min-width:0;flex:1' }, h('div.t', {}, g.project), h('div.s', {}, `Projet compose · ${g.members.length} conteneurs`)), groupBadge(g)),
+        h('div.meta', {}, h('span.mono', {}, ipText), netNames.length ? h('span', {}, netNames.join(', ')) : null, ports ? h('span', {}, `${ports} port(s)`) : null),
+      ),
+    );
+  };
+
+  for (const item of display) {
+    if ('g' in item) {
+      groupRow(item.g, item.rows);
+      continue;
+    }
+    const r: Row & { child?: boolean } = item;
     const { d, i, net } = r;
     const open = (): void => onOpen(d.id);
     const portsTitle = portsSummary(d);
@@ -125,7 +201,7 @@ export function renderTable(root: HTMLElement, onOpen: (id: string) => void): vo
     body.append(
       h(
         'tr',
-        { class: [off ? 'off' : '', state.selected === d.id ? 'selected' : ''].join(' '), tabindex: 0, onclick: open, onkeydown: ((e: KeyboardEvent) => e.key === 'Enter' && open()) as EventListener },
+        { class: [off ? 'off' : '', r.child ? 'child' : '', state.selected === d.id ? 'selected' : ''].join(' '), tabindex: 0, onclick: open, onkeydown: ((e: KeyboardEvent) => e.key === 'Enter' && open()) as EventListener },
         h('td', {}, statusBadge(d)),
         h('td', {}, h('div.cell-name', {}, deviceIcon(d), h('div', {}, h('div.t', {}, deviceName(d)), d.hostname && d.hostname !== deviceName(d) ? h('div.s', {}, d.hostname) : null))),
         h('td', {}, typeLabel(d)),
@@ -141,7 +217,7 @@ export function renderTable(root: HTMLElement, onOpen: (id: string) => void): vo
     cards.append(
       h(
         'div.row-card.card',
-        { onclick: open, role: 'button', tabindex: 0 },
+        { class: r.child ? 'child' : '', onclick: open, role: 'button', tabindex: 0 },
         h('div.cell-name', {}, deviceIcon(d), h('div', { style: 'min-width:0;flex:1' }, h('div.t', {}, deviceName(d)), h('div.s', {}, typeLabel(d))), statusBadge(d)),
         h(
           'div.meta',

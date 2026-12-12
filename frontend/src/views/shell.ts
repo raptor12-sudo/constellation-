@@ -29,7 +29,8 @@ import { h, icon, isMobile, setChildren } from '../util/dom';
 import { netLabel, scanLabel, timeAgo } from '../util/format';
 import { toggleTheme } from '../util/theme';
 import { brandMark } from './brand';
-import { renderDetails } from './details';
+import { composeGroups, isGroupId } from '../util/groups';
+import { renderDetails, renderGroupDetails } from './details';
 import { createLogs } from './logs';
 import { createMapView, focusOnMap, mapActions } from './map';
 import { openSettings } from './settings';
@@ -336,16 +337,19 @@ export function mountShell(root: HTMLElement, opts: ShellOptions): void {
   }
 
   function renderDetailsPanels(): void {
-    const d = deviceById(state.selected);
+    const g = isGroupId(state.selected) ? composeGroups(state.snapshot?.devices ?? []).get(state.selected) : undefined;
+    const d = g ? undefined : deviceById(state.selected);
     const close = (): void => update({ selected: null });
+    const shown = !!(d || g);
+    const body = (): HTMLElement => (g ? renderGroupDetails(g, close) : renderDetails(d, close));
     if (isMobile()) {
       details.hidden = true;
-      sheetBody.replaceChildren(renderDetails(d, close));
-      if (d && !sheet.classList.contains('full')) sheet.classList.add('half');
-      if (!d) sheet.classList.remove('half', 'full');
+      sheetBody.replaceChildren(body());
+      if (shown && !sheet.classList.contains('full')) sheet.classList.add('half');
+      if (!shown) sheet.classList.remove('half', 'full');
     } else {
-      details.hidden = !d;
-      if (d) details.replaceChildren(renderDetails(d, close));
+      details.hidden = !shown;
+      if (shown) details.replaceChildren(body());
       sheet.classList.remove('half', 'full');
     }
     requestAnimationFrame(() => window.dispatchEvent(new Event('resize')));
@@ -357,10 +361,10 @@ export function mountShell(root: HTMLElement, opts: ShellOptions): void {
     if (c.has('snapshot')) renderPills();
     if (c.has('snapshot') || c.has('filters')) renderToolbar();
     if (c.has('snapshot') || c.has('scans') || c.has('connected')) renderScanState();
-    if ((c.has('snapshot') || c.has('filters') || c.has('selected') || c.has('route')) && state.route === 'table') renderTable(tableView, openDevice);
-    if (c.has('selected') || c.has('snapshot') || c.has('scans')) {
+    if ((c.has('snapshot') || c.has('filters') || c.has('selected') || c.has('route') || c.has('expanded')) && state.route === 'table') renderTable(tableView, openDevice);
+    if (c.has('selected') || c.has('snapshot') || c.has('scans') || c.has('expanded')) {
       // Avoid rebuilding the panel on every scan tick unless the device changed.
-      if (c.has('selected') || c.has('snapshot') || state.selected !== lastSelected) renderDetailsPanels();
+      if (c.has('selected') || c.has('snapshot') || c.has('expanded') || state.selected !== lastSelected) renderDetailsPanels();
       lastSelected = state.selected;
     }
   });

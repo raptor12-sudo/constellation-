@@ -136,6 +136,8 @@ export function buildStyle(p: Palette, combos: Iterable<string>, _icons: Iterabl
     { selector: 'node.self', style: { shape: 'round-hexagon', width: 52, height: 52, 'border-width': 2, 'font-weight': 600 } },
     { selector: 'node.gateway', style: { shape: 'round-diamond', width: 50, height: 50, 'border-width': 2, 'font-weight': 600 } },
     { selector: 'node.container', style: { shape: 'round-rectangle', width: 36, height: 36, 'underlay-shape': 'round-rectangle' } },
+    // Collapsed compose project: a larger "stacked" tile (double ring).
+    { selector: 'node.group.collapsed', style: { width: 48, height: 48, 'border-width': 4, 'border-style': 'double', 'font-weight': 600, 'text-wrap': 'wrap' } },
     {
       selector: 'edge',
       style: {
@@ -200,6 +202,28 @@ export function buildStyle(p: Palette, combos: Iterable<string>, _icons: Iterabl
     { selector: '.faded', style: { opacity: 0.18 } },
     { selector: 'edge.faded', style: { opacity: 0.12 } },
     { selector: '.dim', style: { opacity: 0.2 } },
+    // Expanded compose project: a light dashed box around its containers, title on top.
+    {
+      selector: 'node.group.expanded',
+      style: {
+        shape: 'round-rectangle',
+        'background-image': 'none',
+        'background-color': p.dark ? '#ffffff' : '#000000',
+        'background-opacity': p.dark ? 0.03 : 0.025,
+        'border-width': 1,
+        'border-style': 'dashed',
+        padding: '18px',
+        'text-valign': 'top',
+        'text-halign': 'center',
+        'text-margin-y': -6,
+        'font-size': 11,
+        'font-weight': 600,
+        'text-max-width': '240px',
+        'underlay-padding': 4,
+      },
+    },
+    { selector: 'node.group.expanded.off', style: { 'border-style': 'dashed', opacity: 1 } },
+    { selector: 'node.group.expanded.hl, node.group.expanded:selected', style: { 'underlay-opacity': 0, 'border-width': 1.5 } },
     { selector: '.hidden', style: { display: 'none' } },
   );
   return blocks;

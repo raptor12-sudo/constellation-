@@ -210,3 +210,23 @@ Log of structural choices and deviations from `SPEC.md`. Newest at the bottom of
   following the viewport are kept.
 - `tokens.json`: `color.light` is the default (`:root`), `color.dark` sits under `[data-theme='dark']`.
   Shadows move into the themes. The `parseColor` parser accepts short `#fff` (minified CSS).
+
+## Containers grouped by Compose project (2026-12-12)
+
+Asked: "les conteneurs du même service devraient être regroupés en un". The user chose
+**the Compose project** (`com.docker.compose.project`) as the grouping key, expandable on demand.
+
+- Display only: the database and the API keep one device per container (own IP, ports, analysis).
+  Grouping is computed in the frontend (`util/groups.ts`).
+- A project with **2 or more** containers becomes one node `g:group:<project>` ("monitoring ·
+  3/3 conteneurs", double ring). A single-container project or a standalone container stays a plain node.
+- **Expand**: double-click the node, the button in its card, or the chevron in the table. The
+  containers then sit inside a dashed box (Cytoscape compound node). The expanded set is kept in
+  `localStorage` (`constellation.expanded.v1`) and shared between the map and the table.
+- A collapsed group carries its members' links (union of networks; a link is solid while one
+  member on it is up). Selecting a member from the table selects its group if it is collapsed.
+- The group card shows the status (all / some / none running, error if one is unhealthy),
+  networks, published ports, images, merged risks (with a count), and the containers, each
+  clickable (this expands the group).
+- Demo: containers are spread across projects `monitoring`, `reseau`, `domotique` and `omada`;
+  portainer is standalone.

@@ -10,7 +10,10 @@ export function highlight(cy: cytoscape.Core, focus: cytoscape.NodeSingular | nu
   cy.batch(() => {
     cy.elements().removeClass('faded hl flow');
     if (!focus) return;
-    const hood = focus.closedNeighborhood();
+    let hood = focus.closedNeighborhood();
+    // A compose project box lights up with its containers and their links; a container with its box.
+    if (focus.isParent()) hood = hood.union(focus.descendants().closedNeighborhood());
+    if (focus.isChild()) hood = hood.union(focus.parent());
     cy.elements().not(hood).addClass('faded');
     hood.addClass('hl');
     if (!reduced()) hood.edges().addClass('flow');

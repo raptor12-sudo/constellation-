@@ -1,9 +1,10 @@
-import { Container, Info, Network, ScanSearch, Trash, X } from 'lucide';
+import { Boxes, Container, Info, Layers, Network, ScanSearch, Trash, X } from 'lucide';
 import { api, ApiError } from '../api';
 import { ICONS, deviceVisual } from '../graph/icons';
-import { runningTypes, state } from '../state';
+import { runningTypes, state, toggleGroup, update } from '../state';
 import type { Device, Net } from '../types';
 import { h, icon } from '../util/dom';
+import { groupIdOf, type ComposeGroup } from '../util/groups';
 import { dateTime, deviceName, isOnline, isUnhealthy, netLabel, statusLabel, timeAgo, typeLabel } from '../util/format';
 import { confirmDialog } from './dialog';
 import { toast } from './toast';
@@ -199,7 +200,7 @@ export function renderDetails(d: Device | undefined, onClose: () => void): HTMLE
               ['Image', h('span.mono', {}, d.image ?? '—')],
               ['Plateforme', d.os],
               ['Santé', str('health') ? h(`span.badge.${str('health') === 'healthy' ? 'ok' : str('health') === 'unhealthy' ? 'err' : 'warn'}`, {}, str('health') ?? '') : null],
-              ['Projet', str('compose_project')],
+              ['Projet', str('compose_project') ? h('button.link', { title: 'Voir le projet', onclick: () => update({ selected: groupIdOf(str('compose_project') ?? '') }) }, str('compose_project') ?? '') : null],
               ['Service', str('compose_service')],
               ['Mode réseau', str('network_mode')],
               ['Ports publiés', published.length ? h('span.mono', {}, published.join(', ')) : null],
@@ -228,3 +229,69 @@ export function renderDetails(d: Device | undefined, onClose: () => void): HTMLE
   );
 }
 
+
+/** Details of a compose project shown as one node: summary and its containers. */
+export function renderGroupDetails(g: ComposeGroup, onClose: () => void): HTMLElement {
+  const nets = new Map<string, Net>((state.snapshot?.networks ?? []).map((n) => [n.id, n]));
+  const open = state.expanded.has(g.id);
+  const netIds = [...new Set(g.members.flatMap((m) => m.interfaces.map((i) => i.network_id)))];
+  const published = [...new Set(g.members.flatMap((m) => (Array.isArray(m.meta?.published) ? (m.meta.published as unknown[]).map(String) : [])))];
+  const images = [...new Set(g.members.map((m) => m.image).filter(Boolean))];
+  const risks = new Map<string, string[]>();
+  for (const m of g.members) {
+    const a = m.meta?.analysis as Record<string, unknown> | undefined;
+    for (const r of Array.isArray(a?.risks) ? (a.risks as string[]) : []) risks.set(r, [...(risks.get(r) ?? []), deviceName(m)]);
+  }
+
+  const openMember = (id: string): void => {
+    toggleGroup(g.id, true);
+    update({ selected: id });
+  };
+  const members = g.members.map((m) =>
+    h(
+      'div.iface.card.member',
+      { role: 'button', tabindex: 0, title: 'Voir ce conteneur', onclick: () => openMember(m.id), onkeydown: ((e: KeyboardEvent) => e.key === 'Enter' && openMember(m.id)) as EventListener },
+      h('div.top', {}, deviceIcon(m), h('b', {}, deviceName(m)), statusBadge(m)),
+      typeof m.meta?.compose_service === 'string' && m.meta.compose_service !== deviceName(m) ? h('div.row', {}, h('span', {}, 'Service'), h('span', {}, m.meta.compose_service)) : null,
+      h('div.row', {}, h('span', {}, 'Image'), h('span.mono.ellipsis', {}, m.image ?? '—')),
+      h('div.row', {}, h('span', {}, 'IP'), h('span.mono', {}, m.interfaces.map((i) => i.ip).filter(Boolean).join(', ') || '—')),
+      m.ports.length ? h('div.row', {}, h('span', {}, 'Ports'), h('span.mono', {}, m.ports.map((p) => `${p.port}/${p.proto}`).join(', '))) : null,
+    ),
+  );
+
+  return h(
+    'div.details-inner',
+    {},
+    h(
+      'div.details-head',
+      {},
+      h('span.dev-icon.lg', { style: '--c: var(--color-node-container-from)' }, icon(Boxes)),
+      h('div', { style: 'min-width:0' }, h('h2', {}, g.project), h('div.sub', {}, groupBadge(g), 'Projet compose')),
+      h('button.btn.btn-ghost.btn-icon.btn-sm.close', { 'aria-label': 'Fermer les détails', onclick: onClose }, icon(X)),
+    ),
+    h('div.details-actions', {}, h('button.btn.btn-primary', { 'aria-pressed': String(open), onclick: () => toggleGroup(g.id) }, icon(Layers), open ? 'Regrouper sur la carte' : 'Détailler sur la carte')),
+    h(
+      'section.section',
+      {},
+      h('h3', {}, h('span', {}, 'Résumé')),
+      kv([
+        ['Conteneurs', `${g.members.length} (${g.running} actifs)`],
+        ['Réseaux', netIds.length ? netIds.map((id) => netLabel(nets.get(id), id)).join(', ') : null],
+        ['Ports publiés', published.length ? h('span.mono', {}, published.join(', ')) : null],
+        ['Images', images.length ? h('span.mono', {}, images.join(', ')) : null],
+      ]),
+      risks.size
+        ? h('div', { style: 'display:flex;flex-wrap:wrap;gap:6px;margin-top:8px' }, [...risks].map(([r, who]) => h(`span.badge.${r === 'root_user' ? 'warn' : 'err'}`, { title: who.join(', ') }, `${RISKS[r] ?? r} (${who.length})`)))
+        : h('p.hint', {}, 'Aucun point d’attention détecté.'),
+    ),
+    h('section.section', {}, h('h3', {}, h('span', {}, `Conteneurs (${g.members.length})`)), ...members),
+  );
+}
+
+/** Status of a compose project: all up, partly up, stopped or in error. */
+export function groupBadge(g: ComposeGroup): HTMLElement {
+  if (g.unhealthy) return h('span.badge.err', {}, h('span.dot.error'), 'En erreur');
+  if (g.running === g.members.length) return h('span.badge.ok', {}, h('span.dot.online'), `${g.running}/${g.members.length} actifs`);
+  if (g.running) return h('span.badge.warn', {}, h('span.dot'), `${g.running}/${g.members.length} actifs`);
+  return h('span.badge.off', {}, h('span.dot'), 'Arrêté');
+}

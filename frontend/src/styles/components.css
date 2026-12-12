@@ -206,6 +206,7 @@ table.data tbody tr.off td { color: var(--color-text-faint); }
 .legend .sw { width: 11px; height: 11px; flex: none; background: var(--color-map-node-bg); border: 2px solid var(--c); }
 .legend .sw.circle { border-radius: 50%; }
 .legend .sw.rect { border-radius: 3px; }
+.legend .sw.stack { width: 13px; height: 13px; border: 4px double var(--c); }
 .legend .sw.hex { clip-path: polygon(25% 5%, 75% 5%, 100% 50%, 75% 95%, 25% 95%, 0 50%); }
 .legend .sw.diamond { transform: rotate(45deg) scale(0.8); border-radius: 2px; }
 .legend .sw.dashed { background: none; border: 1.5px dashed var(--color-node-offline); border-radius: 50%; }
@@ -439,3 +440,13 @@ table.data tbody tr.off td { color: var(--color-text-faint); }
   .live { white-space: nowrap; }
   .dock-head .live span:last-child { display: none; }
 }
+
+/* Compose projects (grouped containers) */
+table.data tbody tr.group-row td { font-weight: var(--font-weight-medium); }
+table.data tbody tr.child td:nth-child(2) { padding-left: 44px; }
+table.data .caret { margin-right: 2px; }
+.row-card.child { margin-left: var(--space-4); }
+.iface.member { cursor: pointer; }
+.iface.member:hover { border-color: var(--color-border-strong, var(--color-accent-default)); }
+.iface.member .top .dev-icon { width: 22px; height: 22px; }
+button.link { border: 0; background: none; padding: 0; color: var(--color-accent-default); cursor: pointer; font: inherit; text-decoration: underline; text-underline-offset: 2px; }
