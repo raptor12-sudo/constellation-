@@ -12,7 +12,7 @@ ports, réseaux et OS, sur une carte vivante.
 ## Installation sur Raspberry Pi (Raspberry Pi OS 64 bits)
 
 ```bash
-curl -fsSLO https://github.com/raptor12-sudo/constellation/releases/latest/download/constellation-pi-arm64.tar.gz
+curl -fsSLO https://github.com/raptor12-sudo/constellation-/releases/latest/download/constellation-pi-arm64.tar.gz
 tar xzf constellation-pi-arm64.tar.gz && cd constellation-pi-arm64 && sudo ./install.sh
 ```
 

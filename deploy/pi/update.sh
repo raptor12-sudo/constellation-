@@ -8,7 +8,7 @@ REPO="${UPDATE_REPO:-}"
 if [ -z "$REPO" ] && [ -f /etc/constellation.env ]; then
   REPO="$(grep -E '^UPDATE_REPO=' /etc/constellation.env | cut -d= -f2- || true)"
 fi
-REPO="${REPO:-raptor12-sudo/constellation}"
+REPO="${REPO:-raptor12-sudo/constellation-}"
 case "$(uname -m)" in
   aarch64) ASSET=constellation-pi-arm64 ;;
   x86_64) ASSET=constellation-linux-amd64 ;;

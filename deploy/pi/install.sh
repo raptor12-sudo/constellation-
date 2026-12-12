@@ -39,7 +39,7 @@ SCAN_SUBNETS=
 # Mettre DEMO=true pour un réseau simulé (aucun scan réel).
 DEMO=false
 # Dépôt GitHub utilisé par « sudo constellation-update ».
-UPDATE_REPO=raptor12-sudo/constellation
+UPDATE_REPO=raptor12-sudo/constellation-
 LOG_LEVEL=info
 CONF
   NEW_PASS="$PASS"
