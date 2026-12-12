@@ -119,3 +119,22 @@ sequenceDiagram
 
 These are measured in CI on x86_64 and manually on a Pi 5 at each phase end (the report includes
 both).
+
+
+## 7. Plugin deployment and catalogue connectivity
+
+- Built-in adapters ship in normal Edge and Server binaries and work without catalogue access.
+- External plugin execution is optional. It is disabled by default on Edge until process isolation,
+  memory/CPU overhead, startup impact and upgrade/rollback are measured on Pi 4/5.
+- External artifacts are stored in a dedicated service-owned plugin directory, not loaded from
+  arbitrary user-writable paths. Verify digest and signature before install, enable and update.
+- Plugin processes run under a restricted identity with explicit filesystem/network permissions,
+  resource limits and a typed RPC channel to the host.
+- Catalogue synchronization is optional, outbound-only and configurable. Outage does not block
+  startup, built-in discovery or installed integrations.
+- Plugin versions are pinned. Updates are operator-triggered, verified and rollback-capable; no
+  silent auto-update.
+- Backups include plugin configuration and metadata but not master keys or plaintext credentials.
+  Document whether artifacts are re-fetched by digest or included in an operator-selected policy.
+- Edge footprint gates remain binding. External runtime and catalogue costs must be measured
+  separately before enabling them by default.
