@@ -265,3 +265,43 @@ Pi deployment, self-tagging releases) stay valid until an ADR below supersedes t
   and URLs).
 - **Alternative:** keep stateless HMAC tokens with a deny-list. It is simpler, but the deny-list
   is server state anyway, and the localStorage XSS exposure remains.
+
+
+## ADR-019: Hybrid plugin architecture and community catalogue (Proposed)
+
+**Status:** Proposed for CTO approval. Product direction HYBRID + ALL + COMMUNITY has been
+selected; detailed runtime and trust implementation still require review.
+
+- **Context:** Constellation needs broad service/platform discovery and specialized integrations
+  without sacrificing the lightweight Edge profile, modular monolith or security boundary.
+- **Decision:** extend existing adapter contracts. Built-in adapters remain compiled into the
+  binary and use internal Rust traits. External plugins use a versioned typed RPC contract in
+  isolated processes. Plugin Registry tracks descriptors, compatibility, provenance, signatures,
+  lifecycle and revocation. Integration Manager owns scoped connections, credential references,
+  capability grants, health and sync.
+- **Fingerprinting:** an evidence consumer evaluates observations and emits versioned assessments.
+  It is not an independent scanner and never auto-installs or connects plugins.
+- **Catalogue:** community submissions are permitted, but publication is not trust. Manifest
+  validation, publisher provenance, digest/signature verification, review state, permission
+  review, revocation and advisories are required. Catalogue availability is not required at runtime.
+- **Security:** no arbitrary native dynamic libraries in the main process; no plugin access to the
+  DB/master key/unrestricted filesystem; host-enforced least privilege; imports become observations;
+  infrastructure writes remain behind Operations.
+- **Alternatives:** built-in-only adapters do not provide an extensible ecosystem; unrestricted
+  native dynamic loading is rejected due to process compromise risk; a microservice per plugin is
+  operationally excessive; WASM remains a possible later sandbox, not a first-release dependency.
+- **Consequences:** artifact signing, isolation, lifecycle and support responsibilities increase.
+  External runtime stays optional/disabled on Edge until resource and security tests pass.
+- **Implementation gate:** reconcile data/API models, threat model and plugin RPC contract; obtain
+  CTO approval before runtime implementation.
+
+## ADR-020: Fingerprinting is evidence evaluation, not discovery execution (Proposed)
+
+- **Context:** service/product identification needs to combine protocol observations without
+  creating duplicate scanners or trusting weak port/banner heuristics.
+- **Decision:** fingerprinting consumes observations, emits historical assessments linked to
+  evidence and versioned signatures, and respects assertion precedence. Active probes remain
+  exclusively in Discovery and its approved scopes.
+- **Alternatives:** an independent fingerprint scanner duplicates scope, scheduling and audit
+  controls; port-only service mapping overstates certainty. Both are rejected.
+- **Consequences:** service evidence and assessment history need bounded persistence and fixtures.
