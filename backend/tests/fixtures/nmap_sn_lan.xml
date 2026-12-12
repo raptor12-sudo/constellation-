@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE nmaprun>
+<?xml-stylesheet href="file:///usr/bin/../share/nmap/nmap.xsl" type="text/xsl"?>
+<!-- Nmap 7.94SVN scan initiated Sat Dec 12 16:02:25 2026 as: nmap -sn -T4 -&#45;max-retries 1 -oX sn_lan.xml 10.10.20.0/24 192.0.2.0/24 -->
+<nmaprun scanner="nmap" args="nmap -sn -T4 -&#45;max-retries 1 -oX sn_lan.xml 10.10.20.0/24 192.0.2.0/24" start="1797091345" startstr="Sat Dec 12 16:02:25 2026" version="7.94SVN" xmloutputversion="1.05">
+<verbose level="0"/>
+<debugging level="0"/>
+<host><status state="up" reason="arp-response" reason_ttl="0"/>
+<address addr="10.10.20.10" addrtype="ipv4"/>
+<address addr="00:11:32:AA:BB:01" addrtype="mac" vendor="Synology Incorporated"/>
+<hostnames>
+</hostnames>
+<times srtt="34" rttvar="5000" to="100000"/>
+</host>
+<host><status state="up" reason="arp-response" reason_ttl="0"/>
+<address addr="10.10.20.11" addrtype="ipv4"/>
+<address addr="B8:27:EB:12:34:56" addrtype="mac" vendor="Raspberry Pi Foundation"/>
+<hostnames>
+</hostnames>
+<times srtt="24" rttvar="2835" to="100000"/>
+</host>
+<host><status state="up" reason="arp-response" reason_ttl="0"/>
+<address addr="10.10.20.12" addrtype="ipv4"/>
+<address addr="24:0A:C4:01:02:03" addrtype="mac" vendor="Espressif"/>
+<hostnames>
+</hostnames>
+<times srtt="26" rttvar="5000" to="100000"/>
+</host>
+<host><status state="up" reason="arp-response" reason_ttl="0"/>
+<address addr="10.10.20.13" addrtype="ipv4"/>
+<address addr="00:1B:A9:77:88:99" addrtype="mac" vendor="Brother industries"/>
+<hostnames>
+</hostnames>
+<times srtt="27" rttvar="2136" to="100000"/>
+</host>
+<host><status state="up" reason="localhost-response" reason_ttl="0"/>
+<address addr="10.10.20.2" addrtype="ipv4"/>
+<hostnames>
+</hostnames>
+</host>
+<host><status state="up" reason="arp-response" reason_ttl="0"/>
+<address addr="192.0.2.1" addrtype="ipv4"/>
+<address addr="02:FC:00:00:00:05" addrtype="mac"/>
+<hostnames>
+</hostnames>
+<times srtt="226" rttvar="1227" to="100000"/>
+</host>
+<host><status state="up" reason="localhost-response" reason_ttl="0"/>
+<address addr="192.0.2.2" addrtype="ipv4"/>
+<hostnames>
+</hostnames>
+</host>
+<runstats><finished time="1797091349" timestr="Sat Dec 12 16:02:29 2026" summary="Nmap done at Sat Dec 12 16:02:29 2026; 512 IP addresses (7 hosts up) scanned in 3.76 seconds" elapsed="3.76" exit="success"/><hosts up="7" down="505" total="512"/>
+</runstats>
+</nmaprun>

@@ -2,15 +2,6 @@
 //!
 //! Phase 0 skeleton: serves `/api/health` and the embedded frontend.
 
-mod api;
-mod auth;
-mod classify;
-mod config;
-mod error;
-mod events;
-mod scan;
-mod store;
-
 use axum::{
     Json, Router,
     http::{StatusCode, Uri, header},
