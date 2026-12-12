@@ -200,3 +200,312 @@ the Edge build, and (d) a note in `ARCHITECTURE_DECISIONS.md`.
 | Architecture | No API module imports `store`; no adapter write call outside `operations` | custom test or `cargo-deny`/`cargo-modules` check | 🔜 |
 | E2E UI | Core flows | Playwright (already used for screenshots) | 🟡 manual scripts only |
 | Performance | Footprint and scale budgets (§3) | bench binaries + Pi runner | 🟡 measured manually |
+
+
+## 6. Service discovery, fingerprinting and plugin architecture
+
+This is an additive target design for HYBRID + ALL + COMMUNITY. It extends §2 and
+INTEGRATION_STRATEGY.md; it does not replace the discovery engine, job scheduler, scan scopes,
+observation pipeline or reconciliation service.
+
+### 6.1 Architecture decision
+
+Use one modular-monolith architecture with four distinct responsibilities:
+
+1. Service Discovery executes authorized methods through the existing DiscoveryAdapter contract
+   and produces normalized observations.
+2. Fingerprinting interprets observations and produces versioned identification assessments.
+   It consumes evidence; it is not an independent scanner.
+3. Plugin Registry indexes built-in and external plugin descriptors, catalogue metadata,
+   compatibility, provenance, integrity and lifecycle state.
+4. Integration Manager manages configured connections, credential references, capability grants,
+   health and synchronization.
+
+The existing adapters remain the protocol execution boundary. The plugin system must not become a
+second adapter framework. External plugins may implement adapter capabilities through a stable
+host contract; built-in adapters continue to use in-process Rust traits.
+
+### 6.2 Component flow
+
+~~~mermaid
+flowchart LR
+  Scope["Approved scope / source authorization"] --> Discovery["Discovery Engine"]
+  Discovery --> Adapters["Built-in + approved external adapters"]
+  Adapters --> Obs["Observation store"]
+  Obs --> FP["Fingerprinting Engine"]
+  FP --> Assessment["Assessments + evidence"]
+  Assessment --> Registry["Plugin Registry"]
+  Registry --> Suggest["Compatible plugin suggestions"]
+  Admin["Administrator"] --> Review["Review / install / permission grant"]
+  Review --> Manager["Integration Manager"]
+  Vault["Credential Vault"] --> Manager
+  Manager --> Conn["Scoped integration connection"]
+  Conn --> Sync["Read-only sync / health"]
+  Sync --> Obs
+  Obs --> Reconcile["Inventory reconciliation"]
+  Reconcile --> Inventory["Inventory / topology / monitoring"]
+  Manager --> Ops["Operations engine for typed writes"]
+~~~
+
+The catalogue is not in the critical runtime path. The local registry resolves installed plugin
+metadata without contacting the community service.
+
+### 6.3 Module boundaries and contracts
+
+Recommended logical modules, not a mandate to create four Cargo crates immediately:
+
+- discovery: existing engine, scopes, profiles, jobs and adapter registry.
+- fingerprinting: signature evaluation, evidence aggregation, confidence and assessment lifecycle.
+- plugin_registry: manifest parsing/validation, local registry, catalogue client, version and trust.
+- plugin_runtime: host lifecycle and execution boundary for external plugins.
+- integration_manager: connection configuration, credential references, capability grants,
+  health and synchronization.
+- built-in and external adapter hosts: implementations of existing adapter ports.
+- inventory: remains the sole owner of inventory projection/reconciliation writes.
+- operations: remains the sole owner of infrastructure write capability.
+
+Keep service endpoint and evidence types in domain unless a separate module provides a real
+dependency boundary. Do not split each logical module into a crate until workspace migration and
+dependency boundaries justify it. No cyclic dependencies. Domain must not depend on Axum, SQL
+drivers or a concrete plugin runtime.
+
+Illustrative contracts; final signatures must follow existing Rust conventions:
+
+~~~rust
+trait FingerprintEngine {
+    async fn evaluate(
+        &self,
+        evidence: &[ServiceEvidence],
+    ) -> Result<Vec<FingerprintAssessment>, FingerprintError>;
+}
+
+trait PluginProvider {
+    fn descriptor(&self) -> PluginDescriptor;
+    async fn health(&self, context: &PluginContext) -> Result<PluginHealth, PluginError>;
+}
+
+trait IntegrationConnector {
+    async fn test_connection(
+        &self,
+        context: &IntegrationContext,
+    ) -> Result<ConnectionTest, IntegrationError>;
+    async fn collect(
+        &self,
+        context: &IntegrationContext,
+        request: &SyncRequest,
+    ) -> Result<ObservationBatch, IntegrationError>;
+}
+~~~
+
+Keep async cancellation, bounded execution, typed errors, timeouts and scope context explicit.
+Do not pass database connections or unrestricted application state into plugins.
+
+### 6.4 Service and fingerprint domain types
+
+Evaluate overlap with the existing model before adding entities:
+
+- ServiceEndpoint: endpoint address/reference, transport, port or protocol-specific locator,
+  org/site scope and validity interval.
+- ServiceObservation: source observation that a protocol/service responded at an endpoint.
+- ServiceEvidence: typed, size-limited evidence such as handshake, banner hash, HTTP metadata,
+  TLS certificate metadata, SNMP identity fields or API response markers.
+- FingerprintSignature: versioned declarative rule with match conditions, exclusions, confidence
+  contribution and supported product/version range.
+- FingerprintAssessment: candidate product/platform/version, confidence, status, evidence
+  references and signature-set version.
+
+Reconcile these concepts with existing Service, ServiceEndpoint and Observation definitions in
+DOMAIN_MODEL.md and DATABASE_DESIGN.md. Do not create duplicate tables or parallel models.
+
+A service endpoint is not a device identity. A service may be exposed on several endpoints, and an
+endpoint may be reclassified over time. Preserve assessment history and evidence provenance.
+
+### 6.5 Fingerprinting pipeline
+
+1. Consume normalized observations from a completed or streaming discovery run.
+2. Normalize protocol and endpoint facts.
+3. Apply inexpensive deterministic signatures first (protocol markers, TLS metadata, HTTP headers).
+4. Apply deeper or authenticated identification only when profile policy and credentials permit it.
+5. Aggregate independent evidence with documented confidence rules.
+6. Emit candidate assessments with evidence references and signature version.
+7. Reconcile assessments with manual assertions and prior assessments.
+8. Ask Plugin Registry for compatible plugin descriptors.
+9. Publish a suggestion event; never install or connect automatically.
+
+Port numbers are hints, never proof. Untrusted banners and payloads are data, not instructions.
+Bound input length, parser depth, CPU/time and decompression. Do not execute Nmap NSE scripts or
+arbitrary probes supplied by plugins. Raw response payloads are not stored long-term by default;
+retain hashes and redacted structured evidence where sufficient. Lower-confidence or older
+assessments cannot overwrite manual verification.
+
+### 6.6 Plugin manifest and compatibility contract
+
+Define a versioned manifest schema with at least:
+
+- manifest schema version, stable plugin ID, name, semantic version and description.
+- publisher/authors, license, homepage and repository.
+- plugin API version and minimum/optional maximum Constellation version.
+- execution mode, artifact reference, platform and architecture support.
+- supported products, protocols and fingerprint identifiers.
+- capabilities, requested permissions and configuration schema.
+- dependencies, checksums, signature metadata and release provenance.
+- health check, maintenance/support status and security advisory metadata.
+
+Validate manifests against a pinned schema. Reject incompatible API versions, dependency
+conflicts, path traversal, oversized artifacts and untrusted executable formats. The manifest
+declares requested permissions; the host enforces the administrator-granted subset.
+
+### 6.7 Hybrid runtime model
+
+Built-in adapters/plugins are compiled into the Constellation binary and use internal Rust traits.
+They remain subject to capability and scope checks.
+
+External community plugins execute out of process behind a versioned, typed RPC contract. The
+host launches only an artifact installed and verified by an administrator. The process receives
+an explicit capability-scoped context, bounded resources and no ambient access to the database,
+master key or unrestricted host filesystem.
+
+Evaluate WebAssembly later for suitable portable plugins, but do not make it a prerequisite for
+the first release. Do not load arbitrary community native libraries into the main process. A
+plugin discovered on the network is never installed or executed automatically.
+
+Keep the external runtime optional and disabled in the Edge profile until isolation and resource
+costs are measured on Raspberry Pi.
+
+### 6.8 Registry trust and lifecycle
+
+Catalogue publication/review states:
+submitted → under_review → verified or rejected → published → revoked.
+
+Local plugin lifecycle:
+available → verified → installed → enabled → configured.
+
+Integration lifecycle:
+pending_review → credentials_configured → connection_tested → awaiting_authorization →
+connected → degraded / disconnected / revoked.
+
+These are separate state machines. Published does not necessarily mean verified; verified does
+not mean installed; installed does not mean enabled; enabled does not mean connected.
+
+Require artifact digest and publisher/release signature verification against configured trust
+roots. Support key rotation, revocation, security advisories and pinned versions. Catalogue outage
+must not prevent local operation. Catalogue sync is outbound, configurable and opt-in to preserve
+the existing no-outbound-calls-by-default principle.
+
+### 6.9 Integration Manager and authorization
+
+An integration connection is a scoped, auditable configuration, not merely a discovered endpoint.
+It records org/site, plugin ID/version, endpoint, credential reference, granted capabilities,
+health and synchronization state.
+
+Connection workflow:
+
+1. Show fingerprint assessment, evidence and confidence.
+2. Show compatible plugins and publisher/trust metadata.
+3. Administrator selects a plugin and reviews requested permissions.
+4. Administrator configures endpoint and credential reference.
+5. Host validates endpoint/SSRF policy and TLS.
+6. Host performs a read-only connection test.
+7. Display effective permissions and target scope.
+8. Administrator explicitly authorizes and enables the connection.
+9. Synchronization emits observations; inventory reconciliation handles projections.
+10. Administrator can pause, disconnect, rotate credentials or revoke access.
+
+An authenticated API token does not imply write authorization. Read and write interfaces are
+separate. All infrastructure writes continue through typed Operations with approval, payload-hash
+binding, audit, read-back verification and rollback planning.
+
+### 6.10 Data model additions to evaluate
+
+Do not create these tables blindly. Reconcile them with DOMAIN_MODEL.md and DATABASE_DESIGN.md.
+Likely concepts include fingerprint signature sets, fingerprint assessments and evidence links,
+catalogue sources, plugin releases, installations, trust records, permission grants, integration
+connections, sync runs and health events.
+
+Scope rows by organization/site where applicable. Store secrets only in the existing vault and
+retain references in integration records. Apply retention/coalescing to repeated observations.
+
+### 6.11 API surface to reconcile with API_DESIGN.md
+
+Candidate resources:
+
+- GET /services and GET /services/{id}/evidence.
+- GET /fingerprint-assessments and GET /fingerprint-assessments/{id}.
+- GET /plugins, GET /plugins/{id} and GET /plugin-catalogue.
+- Explicit admin actions to install, enable, disable, update and revoke plugins.
+- GET/POST /integrations and actions to test, authorize, sync and revoke connections.
+
+Final route names and permission codes must be reconciled with API_DESIGN.md. Mutations require
+explicit permissions and idempotency where appropriate. Installation, activation, permission
+grants and connection authorization are separate actions. No endpoint bypasses scan scopes, the
+vault, audit or Operations.
+
+### 6.12 Internal events
+
+Use the existing in-process event bus initially; do not add Redis, Kafka or another broker
+without measured need. Candidate typed events include ServiceDiscovered,
+FingerprintAssessmentCreated/Changed, PluginCompatibilityFound, PluginInstalled/Enabled/Revoked,
+IntegrationConnectionTested/Authorized, IntegrationHealthChanged and IntegrationSyncCompleted.
+
+Events carry identifiers and metadata, not secrets or unbounded raw payloads. Persist durable
+state transitions where recovery/audit requires it; the in-memory broadcast bus is not the
+source of truth.
+
+### 6.13 Security and resource constraints
+
+- Every active probe remains within an approved scope and profile policy.
+- Plugin network access is restricted to explicitly granted destinations and configured endpoints.
+- Prevent SSRF, DNS rebinding, redirect escape, local-file access and credential exfiltration.
+- Plugin processes receive no database credentials, vault master key or unrestricted filesystem.
+- Apply per-plugin CPU, memory, execution-time, output-size and concurrency limits.
+- Redact secrets; use zeroizing secret containers.
+- Enforce capability grants in host code on every call.
+- Keep write capabilities unavailable outside Operations.
+- Sign release artifacts and verify digests before installation and updates.
+- Catalogue access is outbound-only, configurable and never required for core startup.
+
+Existing Edge budgets remain release gates. Any external runtime, signature engine or catalogue
+client must be measured on Pi 4/5 before being enabled by default.
+
+### 6.14 Test strategy and acceptance gates
+
+- Golden tests for positive, negative, ambiguous, malformed and non-standard-port fingerprints.
+- Deterministic confidence aggregation; weak/stale evidence cannot replace manual assertions.
+- Manifest schema, semantic version, dependency and compatibility tests.
+- Signature, digest, revoked-key and tampered-artifact tests.
+- RPC contract, timeout, cancellation, crash, output-limit and resource-limit tests.
+- Capability matrix tests: undeclared or ungranted access is denied.
+- SSRF tests for loopback, link-local, metadata IPs, DNS rebinding and cross-host redirects.
+- Simulated Docker, Proxmox, Omada and generic HTTP/TLS integration tests.
+- Catalogue-offline tests proving built-in adapters and installed integrations continue to work.
+- Regression tests for existing discovery, ingest, API compatibility and migrations.
+- Pi footprint/startup measurements with built-in-only mode and optional external runtime.
+
+### 6.15 Delivery sequence
+
+1. Design audit: reconcile service concepts with existing Service/ServiceEndpoint and adapter
+   contracts; no implementation in this phase.
+2. Discovery foundation: preserve Nmap, complete Docker scanner, normalize endpoint observations.
+3. Fingerprinting MVP: generic TCP/HTTP/TLS evidence with versioned rules and confidence.
+4. Local registry: built-in descriptors and compatibility lookup; no community downloads/runtime.
+5. Integration Manager MVP: read-only Docker/Proxmox/Omada lifecycle using vault, scope and audit.
+6. External plugin runtime: isolated RPC process and signed artifacts, after threat-model review
+   and Pi measurements.
+7. Community catalogue: submission, review, signatures, revocation, advisories and offline sync.
+8. Write-capable integrations: only after RBAC, vault, audit and Operations are complete.
+
+Each step ends with tests, a footprint report and CTO approval.
+
+### 6.16 Architecture decision status
+
+Recommended decision for CTO approval, not a claim of implementation:
+
+- Keep the modular monolith and existing adapter contracts.
+- Make fingerprinting an evidence consumer, not a scanner.
+- Use built-in Rust adapters for core functionality.
+- Use isolated out-of-process RPC for community extensions; evaluate WASM later.
+- Keep catalogue synchronization optional and outside the runtime critical path.
+- Route all imported data through observations/reconciliation.
+- Keep all infrastructure writes behind Operations.
+
+Record this as a new ADR in ARCHITECTURE_DECISIONS.md before implementation.
