@@ -586,6 +586,7 @@ impl DemoNet {
                 compose_project: Some("homelab".into()),
                 compose_service: Some(c.name.into()),
                 published: c.published.iter().map(|s| s.to_string()).collect(),
+                details: demo_details(c.name, c.host_mode, c.running),
             })
             .collect();
         DockerResult {
@@ -602,6 +603,40 @@ impl DemoNet {
             containers,
         }
     }
+}
+
+/// Plausible `docker inspect` analysis for the simulated containers.
+fn demo_details(name: &str, host_mode: bool, running: bool) -> serde_json::Value {
+    let sock = name == "portainer";
+    let mut risks = vec!["root_user"];
+    if sock {
+        risks.push("docker_socket");
+    }
+    if host_mode {
+        risks.push("host_network");
+    }
+    let mut mounts = vec![serde_json::json!({
+        "type": "volume", "source": format!("{name}_data"), "destination": "/data", "rw": true
+    })];
+    if sock {
+        mounts.push(serde_json::json!({
+            "type": "bind", "source": "/var/run/docker.sock",
+            "destination": "/var/run/docker.sock", "rw": true
+        }));
+    }
+    serde_json::json!({
+        "started_at": if running { Some("2026-12-10T08:00:00Z") } else { None },
+        "restart_count": 0,
+        "restart_policy": "unless-stopped",
+        "user": "root",
+        "privileged": false,
+        "read_only": false,
+        "cap_add": [],
+        "memory_limit": null,
+        "cpu_limit": null,
+        "mounts": mounts,
+        "risks": risks,
+    })
 }
 
 #[cfg(test)]

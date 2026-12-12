@@ -155,6 +155,8 @@ pub struct ContainerObs {
     pub compose_service: Option<String>,
     /// e.g. "0.0.0.0:443->443/tcp"
     pub published: Vec<String>,
+    /// Deep analysis from `docker inspect` (runtime, security, mounts, limits); `Null` if unknown.
+    pub details: serde_json::Value,
 }
 
 #[derive(Debug, Clone, Default)]

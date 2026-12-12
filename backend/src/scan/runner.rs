@@ -36,6 +36,36 @@ struct Outcome {
     summary: String,
 }
 
+/// Completes nmap results with the kernel neighbour table (no packet sent): fills missing MACs
+/// and adds hosts that answered ARP recently but not nmap. Returns how many hosts were added.
+fn merge_neighbors(
+    hosts: &mut Vec<super::HostObs>,
+    neigh: Vec<netinfo::Neighbor>,
+    subnets: &[Ipv4Net],
+    local_ips: &[Ipv4Addr],
+) -> usize {
+    let mut added = 0;
+    for n in neigh {
+        if local_ips.contains(&n.ip) || !subnets.iter().any(|s| s.contains(&n.ip)) {
+            continue;
+        }
+        if let Some(h) = hosts.iter_mut().find(|h| h.ip == n.ip) {
+            if h.mac.is_none() {
+                h.mac = Some(n.mac);
+            }
+        } else if n.alive {
+            hosts.push(super::HostObs {
+                ip: n.ip,
+                mac: Some(n.mac),
+                vendor: None,
+                hostname: None,
+            });
+            added += 1;
+        }
+    }
+    added
+}
+
 fn label(t: ScanType) -> &'static str {
     match t {
         ScanType::Fast => "découverte rapide",
@@ -353,9 +383,26 @@ impl Runner {
                 let _guard = self.nmap_lock.lock().await;
                 nmap::run(&nmap::fast_args(&subnets)).await?
             };
+            let mut hosts: Vec<_> = run.up_hosts().filter_map(|h| h.to_obs()).collect();
+            let passive = merge_neighbors(
+                &mut hosts,
+                netinfo::neighbors().await,
+                &subnets,
+                &nd.local.all_ips,
+            );
+            if passive > 0 {
+                self.store
+                    .log(
+                        &self.bus,
+                        "info",
+                        "fast",
+                        format!("{passive} hôte(s) trouvé(s) passivement dans la table ARP"),
+                    )
+                    .await;
+            }
             FastResult {
                 subnets,
-                hosts: run.up_hosts().filter_map(|h| h.to_obs()).collect(),
+                hosts,
                 local: nd.local,
             }
         };
@@ -513,5 +560,41 @@ impl Runner {
             status: "done",
             summary: sum.text(),
         })
+    }
+}
+
+#[cfg(test)]
+mod neighbor_tests {
+    use super::*;
+    use crate::scan::{HostObs, netinfo::Neighbor};
+
+    #[test]
+    fn merges_neighbors_without_overriding_nmap() {
+        let mut hosts = vec![HostObs {
+            ip: "192.0.2.10".parse().unwrap(),
+            mac: None,
+            vendor: None,
+            hostname: None,
+        }];
+        let n = |ip: &str, alive| Neighbor {
+            ip: ip.parse().unwrap(),
+            mac: "aa:bb:cc:00:00:01".into(),
+            alive,
+        };
+        let added = merge_neighbors(
+            &mut hosts,
+            vec![
+                n("192.0.2.10", false),  // completes the MAC
+                n("192.0.2.20", true),   // new, alive
+                n("192.0.2.21", false),  // stale: not proof of life
+                n("198.51.100.5", true), // outside the scanned subnets
+                n("192.0.2.2", true),    // the scanner itself
+            ],
+            &["192.0.2.0/24".parse().unwrap()],
+            &["192.0.2.2".parse().unwrap()],
+        );
+        assert_eq!(added, 1);
+        assert_eq!(hosts.len(), 2);
+        assert!(hosts[0].mac.is_some());
     }
 }

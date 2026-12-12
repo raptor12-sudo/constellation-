@@ -123,6 +123,53 @@ async fn run_ip(args: &[&str]) -> anyhow::Result<String> {
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
+/// One IPv4 entry of the kernel neighbour (ARP) table.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Neighbor {
+    pub ip: std::net::Ipv4Addr,
+    pub mac: String,
+    /// REACHABLE / DELAY / PROBE: confirmed recently, so the host is alive.
+    /// STALE / PERMANENT: only used to complete a MAC, never as proof of life.
+    pub alive: bool,
+}
+
+/// Parses `ip -j neigh show` output. Incomplete and failed entries are dropped.
+pub fn parse_neigh(json: &str) -> Vec<Neighbor> {
+    use serde_json::Value;
+    let Ok(Value::Array(rows)) = serde_json::from_str::<Value>(json) else {
+        return Vec::new();
+    };
+    rows.iter()
+        .filter_map(|r| {
+            let ip = r.get("dst")?.as_str()?.parse().ok()?;
+            let mac = super::normalize_mac(r.get("lladdr")?.as_str()?)?;
+            let states: Vec<&str> = r
+                .get("state")
+                .and_then(Value::as_array)
+                .map(|a| a.iter().filter_map(Value::as_str).collect())
+                .unwrap_or_default();
+            if states
+                .iter()
+                .any(|s| matches!(*s, "FAILED" | "INCOMPLETE" | "NOARP"))
+            {
+                return None;
+            }
+            let alive = states
+                .iter()
+                .any(|s| matches!(*s, "REACHABLE" | "DELAY" | "PROBE"));
+            Some(Neighbor { ip, mac, alive })
+        })
+        .collect()
+}
+
+/// Reads the kernel neighbour table: passive, sends no packet. Empty on error.
+pub async fn neighbors() -> Vec<Neighbor> {
+    run_ip(&["-j", "-4", "neigh", "show"])
+        .await
+        .map(|j| parse_neigh(&j))
+        .unwrap_or_default()
+}
+
 /// Reads the live network configuration of the machine.
 pub async fn gather(exclude: &[String], min_auto_prefix: u8) -> anyhow::Result<NetDetect> {
     let addr = run_ip(&["-j", "addr", "show"]).await?;
@@ -181,6 +228,21 @@ mod tests {
                 .any(|n| n.to_string() == "172.30.0.0/16")
         );
         assert!(d.warnings.is_empty());
+    }
+
+    #[test]
+    fn neighbour_table() {
+        let j = r#"[
+          {"dst":"192.0.2.10","dev":"eth0","lladdr":"AA:BB:CC:00:00:10","state":["REACHABLE"]},
+          {"dst":"192.0.2.11","dev":"eth0","lladdr":"aa:bb:cc:00:00:11","state":["STALE"]},
+          {"dst":"192.0.2.12","dev":"eth0","state":["FAILED"]},
+          {"dst":"192.0.2.13","dev":"eth0","lladdr":"aa:bb:cc:00:00:13","state":["INCOMPLETE"]}
+        ]"#;
+        let n = parse_neigh(j);
+        assert_eq!(n.len(), 2);
+        assert!(n[0].alive && !n[1].alive);
+        assert_eq!(n[0].mac, "aa:bb:cc:00:00:10");
+        assert!(parse_neigh("garbage").is_empty());
     }
 
     #[test]
