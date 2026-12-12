@@ -140,3 +140,25 @@ A small **v0.1.x maintenance track** runs alongside, without schema changes:
 - Footprint report (x86_64 CI + Pi 5 manual) within budget or justified.
 - User-facing docs updated (README, `docs/FONCTIONNALITES.md`) in French.
 - Phase report delivered, then stop for approval.
+
+
+## 9. Service discovery and plugin roadmap overlay
+
+This overlay refines existing phases; it does not reorder foundational dependencies or authorize
+implementation before phase approval.
+
+| Work item | Existing phase | Deliverable / gate |
+|---|---|---|
+| Reconcile Service/ServiceEndpoint model; define typed service evidence | Phase 1–2 | No duplicate domain/table model; migration and fixture plan reviewed |
+| Normalize service observations from Nmap and native probes | Phase 2 | Existing scan fixtures unchanged; scope policy enforced |
+| Complete Docker bollard scanner and event ingestion | Phase 2 | Real dockerd integration tests; existing ingest tests retained |
+| Generic TCP/HTTP/TLS fingerprint MVP | Phase 2–3 | Positive/negative/ambiguous fixtures; port-only evidence never confirms product |
+| Fingerprint assessment history and manual verification | Phase 3 | Strong/manual assertions cannot be overwritten |
+| Built-in plugin descriptor registry and compatibility lookup | Phase 3 | No external downloads or execution in this milestone |
+| Read-only Integration Manager for Docker/Proxmox/Omada | Phase 3–5 | Vault, SSRF, org/site scope, audit and observation pipeline required |
+| External plugin RPC runtime | Later dedicated milestone | Threat-model approval, crash/timeout/capability tests and Pi measurements |
+| Community catalogue submission/review/signature/revocation | Later dedicated milestone | Offline operation, signing-root management and incident process |
+| Write-capable plugins/adapters | After Phase 6 prerequisites | RBAC, vault, audit and Operations complete; no bypass |
+
+Do not create plugin runtime, catalogue infrastructure or new microservices during the first
+discovery/fingerprinting MVP. Each milestone ends with tests, resource measurements and CTO approval.
