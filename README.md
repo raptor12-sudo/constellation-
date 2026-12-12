@@ -449,6 +449,7 @@ Licence à préciser.
 ## 📚 Documentation
 
 - 📖 [`docs/FONCTIONNALITES.md`](docs/FONCTIONNALITES.md) : le guide complet, expliqué simplement
+- 🏗️ [`docs/platform/`](docs/platform/README.md) : la spécification de la future plateforme de gestion réseau (audit, exigences, modèle de domaine, API, sécurité, feuille de route)
 - 📐 [`SPEC.md`](SPEC.md) : le cahier des charges
 - 🧭 [`DECISIONS.md`](DECISIONS.md) : les choix techniques et leurs raisons
 - 🤖 [`CLAUDE.md`](CLAUDE.md) : conventions et commandes du projet
