@@ -39,4 +39,6 @@ Le workflow `Release` construit les binaires arm64 et x86_64 (frontend inclus) e
 
 ## Développement
 
+Fonctionnalités et fonctionnement réseau : [`docs/FONCTIONNALITES.md`](docs/FONCTIONNALITES.md).
+
 Voir `CLAUDE.md` (commandes) : `DEMO=true cargo run` dans `backend/` lance un réseau simulé.
