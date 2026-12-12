@@ -223,3 +223,144 @@ has a clean, tested core:
 - Autonomous changes without human approval.
 - Internet-wide or third-party scanning.
 - Replacing a SIEM, a full NMS like Zabbix at its scale, or a CMDB with financial asset tracking.
+
+
+## 7. Service discovery, fingerprinting and community integrations
+
+This section extends DISC-1 and the existing adapter model. It does not replace the discovery
+requirements, observation pipeline, scheduler, scan scopes or reconciliation service.
+
+### 7.1 Approved product direction
+
+| Decision | Approved value | Product consequence |
+|---|---|---|
+| Plugin architecture | HYBRID | Essential capabilities are built into Constellation; specialized integrations may be delivered as external plugins. |
+| Discovery scope | ALL | Discover network services, applications/platforms, devices, containers, virtualized resources and cloud resources, subject to protocol support, credentials and authorized scope. |
+| Catalogue | COMMUNITY | A community-contributed catalogue may host official, partner and community plugins. Publication does not imply trust or permission to execute. |
+
+The catalogue is optional for core operation. Built-in discovery, fingerprinting and essential
+adapters must continue to work when the catalogue is unavailable or disabled.
+
+### 7.2 Additional use cases
+
+- UC11: Discover an endpoint and report its service/protocol separately from device identity.
+- UC12: Identify a likely product or platform from multiple evidence sources, with confidence and
+  provenance; a port number alone is never sufficient confirmation.
+- UC13: Find compatible plugins and let an authorized administrator review, install and configure
+  one.
+- UC14: Connect an integration using least-privilege credentials, test it, display its requested
+  capabilities, obtain approval and revoke it later.
+- UC15: Reject or keep disabled a malformed, unsigned, revoked or incompatible community plugin.
+- UC16: Catalogue outage does not interrupt built-in discovery or already approved integrations.
+
+### 7.3 Service discovery requirements (SD)
+
+- SD-1: Extend the existing DISC-1 adapter model. Do not create a second scheduler, scan-scope
+  system or observation writer.
+- SD-2: Discover service endpoints independently from device identity: protocol, transport,
+  address, port, reachability and observation time are distinct facts.
+- SD-3: Support applicable methods already listed in DISC-2 and INTEGRATION_STRATEGY: ARP/ND,
+  ICMP, TCP connect/SYN, UDP, Nmap, SNMP, LLDP/CDP, FDB/routing data, DHCP/DNS sources, SSH,
+  vendor APIs and container/hypervisor APIs.
+- SD-4: Support IPv4 and IPv6 as capabilities become available; document method limitations.
+- SD-5: Apply approved scopes, exclusions, rate limits, timeouts, concurrency and authorization
+  inside the discovery engine for every active probe.
+- SD-6: Passive sources and authenticated API imports declare their own source scope and
+  authorization; they are not unrestricted scans.
+- SD-7: Every result is an observation with adapter identity/version, run, collector, timestamp,
+  scope, evidence and confidence. Adapters do not write inventory projections directly.
+- SD-8: Support non-standard ports where protocol evidence permits; port mappings alone are hints.
+- SD-9: Bound response size, parsing time, redirects, DNS resolution and connection timeouts.
+  Redirects must be revalidated against scope and SSRF policy.
+- SD-10: Discovery profiles distinguish passive, low-impact and active methods.
+
+### 7.4 Fingerprinting requirements (FP)
+
+- FP-1: Add a fingerprinting capability that consumes observations and emits identification
+  assessments; it does not independently probe networks.
+- FP-2: Fingerprint service/protocol, product, vendor, platform and version separately where
+  evidence supports them.
+- FP-3: Evidence may include protocol handshakes, banners, HTTP metadata, TLS certificate
+  metadata, SNMP identity fields, API metadata and SSH identification.
+- FP-4: A port number or single weak banner must never be definitive product identification.
+- FP-5: Each assessment stores candidate, confidence, status (candidate, probable, identified,
+  confirmed or rejected), evidence references, signature/rule version, timestamp and method.
+- FP-6: Fingerprint rules are versioned, reviewable and tested with positive, negative and
+  ambiguous fixtures.
+- FP-7: Manual verification and stronger evidence take precedence over weaker or stale results,
+  consistent with INV-5 and the assertion model.
+- FP-8: Raw response bodies are not retained by default; sensitive evidence is redacted and
+  retention is explicit.
+- FP-9: Fingerprinting may recommend a compatible plugin but cannot install, enable, authenticate
+  or authorize it.
+
+### 7.5 Plugin Registry and community catalogue requirements (PLUG)
+
+- PLUG-1: Provide a registry for built-in and external plugins with stable IDs, semantic versions,
+  compatibility metadata and declared capabilities.
+- PLUG-2: Define a versioned, schema-validated manifest declaring identity, publisher, license,
+  source, supported products/protocols, Constellation API compatibility, execution mode,
+  dependencies, capabilities, permissions, configuration schema, health check and signature/
+  integrity metadata.
+- PLUG-3: Keep publication, verification, approval, installation, enablement, configuration and
+  connection as separate states.
+- PLUG-4: Community submissions are open, but trust is not automatic. Show publisher provenance,
+  review status, signature/integrity, compatibility, maintenance status, permissions and advisories.
+- PLUG-5: Support version pinning, controlled updates, rollback, revocation and disablement. Never
+  silently upgrade an active plugin.
+- PLUG-6: Catalogue unavailability must not block core startup, local discovery or installed
+  plugins.
+- PLUG-7: Capabilities and permissions are least-privilege and enforced by the host, not trusted
+  solely because a manifest declares them.
+- PLUG-8: A plugin cannot grant permissions to itself, access arbitrary secrets, bypass org/site
+  scope, initiate unapproved writes or disable audit.
+- PLUG-9: Reject invalid manifests, incompatible API versions, failed integrity/signature checks
+  and revoked versions. Unsigned development plugins require an explicit development mode.
+- PLUG-10: Define community contribution, review, reporting, takedown and security-response
+  procedures.
+
+### 7.6 Integration Manager requirements (INT)
+
+- INT-1: Orchestrate candidate review, installation/enablement, configuration, credential test,
+  permission review, explicit authorization and connection.
+- INT-2: A detected service or fingerprint is not a connection and does not imply authentication
+  or administrative authorization.
+- INT-3: Credentials are stored only through the credential vault; APIs and logs expose references,
+  never secret material.
+- INT-4: Validate endpoints against SSRF policy, approved destinations, DNS rebinding protections,
+  redirect rules and TLS verification.
+- INT-5: A connection declares org/site scope, endpoint, plugin ID/version, credential reference,
+  granted capabilities, health and last synchronization.
+- INT-6: Support test, health check, scheduled sync, bounded retries/backoff, disconnect, rotation
+  and revocation.
+- INT-7: Imported resources become observations and pass through existing reconciliation; plugins
+  do not write projections directly or create duplicate devices.
+- INT-8: Read and write capabilities are separate. Infrastructure writes remain behind typed
+  Operations and its approval lifecycle.
+- INT-9: Install, enable, disable, update, permission grant, connection, credential use, sync and
+  revoke actions are auditable.
+- INT-10: Before authorization, show accessible data, permissions, scope, publisher and security
+  status.
+
+### 7.7 Initial integration priorities
+
+1. Preserve and register existing Nmap and local network information adapters.
+2. Add generic TCP/HTTP/TLS service evidence and fingerprinting.
+3. Complete the already planned Docker bollard scanner; preserve its ingest tests.
+4. Continue the existing SNMP library spike and adapter plan.
+5. Add read-only Proxmox and Omada API connections after vault and endpoint security foundations.
+6. Defer SSH and write-capable vendor integrations until RBAC, vault, audit and Operations exist.
+
+This is a planning recommendation, not a claim that these integrations are implemented.
+
+### 7.8 Acceptance criteria
+
+- Port-only evidence cannot confirm a product.
+- A service endpoint can exist without known device identity.
+- Every fingerprint result is traceable to observations and a rule version.
+- A plugin suggestion never installs or connects automatically.
+- Invalid, unsigned, revoked or incompatible plugins cannot be enabled in production mode.
+- Catalogue outage does not prevent built-in discovery or approved local integrations.
+- Integrations cannot exceed granted org/site scope or access undeclared credentials.
+- Imported data uses observations and reconciliation; manual assertions remain protected.
+- All existing tests and legacy API compatibility criteria remain unchanged.
