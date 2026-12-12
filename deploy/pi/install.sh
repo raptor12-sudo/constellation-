@@ -19,6 +19,7 @@ fi
 
 echo "→ Binaire : /usr/local/bin/constellation"
 install -m 0755 constellation /usr/local/bin/constellation
+install -m 0755 update.sh /usr/local/bin/constellation-update
 
 echo "→ Données : /var/lib/constellation"
 install -d -m 0700 /var/lib/constellation
@@ -37,6 +38,8 @@ AUTH_PASSWORD=${PASS}
 SCAN_SUBNETS=
 # Mettre DEMO=true pour un réseau simulé (aucun scan réel).
 DEMO=false
+# Dépôt GitHub utilisé par « sudo constellation-update ».
+UPDATE_REPO=raptor12-sudo/constellation
 LOG_LEVEL=info
 CONF
   NEW_PASS="$PASS"
@@ -61,3 +64,4 @@ if [ -n "$NEW_PASS" ]; then
   echo "Mot de passe : $NEW_PASS   (modifiable dans /etc/constellation.env)"
 fi
 echo "Journal du service : journalctl -u constellation -f"
+echo "Mise à jour       : sudo constellation-update"
