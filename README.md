@@ -1,33 +1,77 @@
-# Constellation
+# 🌌 Constellation — la carte vivante de votre réseau
 
-**Voyez enfin ce qui vit sur votre réseau.**
+**Constellation** est un tableau de bord **auto-hébergé** qui découvre tout ce qui vit sur votre
+réseau local (ordinateurs, téléphones, imprimantes, objets connectés, NAS, conteneurs Docker) et
+le dessine sur une **carte interactive mise à jour en direct**.
 
-Constellation est un petit tableau de bord que vous installez chez vous, par exemple sur un
-Raspberry Pi. Il repère tous les appareils connectés à votre réseau (téléphones, ordinateurs,
-imprimantes, objets connectés, conteneurs Docker…) et les affiche sur une **carte vivante**,
-mise à jour en direct.
+Un seul petit programme (≈ 5 Mo), une base SQLite, aucune dépendance au cloud : il tourne
+tranquillement sur un **Raspberry Pi**.
 
-![Carte du réseau](design/exports/carte-clair.png)
+> 📖 Envie de comprendre ce qui se passe sur le réseau, étape par étape ?
+> Lisez [**Constellation, expliqué simplement**](docs/FONCTIONNALITES.md).
 
-- 🔎 **Il trouve tout seul** vos appareils, sans configuration.
-- 🏷️ **Il les reconnaît** : fabricant, type (imprimante, téléphone, NAS…), système, services ouverts.
-- 🗺️ **Il les dessine** sur une carte interactive, et dans un tableau qu'on peut trier et exporter.
-- ⚡ **Il se met à jour en direct** : un nouvel appareil arrive, il apparaît et vous êtes prévenu.
-- 🏠 **Tout reste chez vous** : aucune donnée envoyée sur Internet, aucun compte à créer.
-
-> 📖 **Pour comprendre en détail ce que fait Constellation et comment il fonctionne sur le réseau**,
-> lisez [**Constellation, expliqué simplement**](docs/FONCTIONNALITES.md).
-
-> 🚧 **Projet en cours de développement.** Ce qui marche déjà : découverte des appareils, ports,
-> systèmes, carte, tableau, journal, réglages et mises à jour. La détection des conteneurs Docker
-> arrive dans la prochaine version.
+> 🚧 **Projet en cours de développement** (version `0.1.0`). La découverte réseau, la carte, le
+> tableau, le journal, les réglages et les mises à jour fonctionnent. Le scanner Docker réel et
+> l'image Docker arrivent dans les prochaines versions.
 
 ---
 
-## Installer sur un Raspberry Pi
+## 🚀 Ce que fait Constellation
 
-**Ce qu'il vous faut** : un Raspberry Pi (3, 4 ou 5) avec **Raspberry Pi OS 64 bits**, branché à
-votre réseau, et un accès en ligne de commande (écran-clavier ou SSH).
+- 🔎 **Découvre les appareils** de vos sous-réseaux (ping + ARP), sans configuration.
+- 🧠 **Les identifie** et récupère pour chacun :
+  - l'adresse **IP** et l'adresse **MAC** ;
+  - le **fabricant** (déduit de la MAC) ;
+  - le **nom d'hôte** (DNS inverse) ;
+  - les **ports ouverts**, les **services** et leurs **versions** ;
+  - le **système d'exploitation** probable ;
+  - toutes ses **interfaces** si l'appareil est présent sur plusieurs réseaux.
+- 🏷️ **Les classe** automatiquement : passerelle, NAS, imprimante, caméra, TV, serveur,
+  téléphone, objet connecté…
+- 🐳 **Docker** *(bientôt)* : conteneurs, réseaux Docker et adresses internes.
+- 🗺️ **Les dessine** sur une carte (sous-réseaux, passerelle, hôte, appareils) et dans un
+  **tableau** triable, filtrable et exportable en CSV ou JSON.
+- ⚡ **Vit en direct** : nouvelle machine, appareil qui disparaît, scan qui progresse… tout
+  arrive dans le navigateur sans recharger la page.
+- 🏠 **Reste chez vous** : aucun appel sortant, aucune télémétrie, aucune police chargée depuis
+  un CDN.
+
+---
+
+## 🖼️ Captures
+
+### 🖥️ Ordinateur
+
+| Carte (thème clair) | Carte (thème sombre) |
+|---|---|
+| ![Carte, thème clair](design/exports/desktop-carte.png) | ![Carte, thème sombre](design/exports/desktop-carte-sombre.png) |
+
+| Fiche d'un appareil | Inventaire |
+|---|---|
+| ![Fiche d'un appareil](design/exports/desktop-details.png) | ![Tableau des appareils](design/exports/desktop-tableau.png) |
+
+| Lancer un scan | Journal |
+|---|---|
+| ![Menu Scanner](design/exports/desktop-scan.png) | ![Journal en direct](design/exports/desktop-journal.png) |
+
+| Réglages |
+|---|
+| ![Réglages](design/exports/desktop-reglages.png) |
+
+### 📱 Mobile
+
+| Carte | Tableau | Fiche | Journal |
+|---|---|---|---|
+| ![Carte mobile](design/exports/mobile-carte.png) | ![Tableau mobile](design/exports/mobile-tableau.png) | ![Fiche mobile](design/exports/mobile-details.png) | ![Journal mobile](design/exports/mobile-journal.png) |
+
+> Les captures sont faites en **mode démo** (`DEMO=true`) : un réseau simulé, conteneurs compris.
+
+---
+
+## 🍓 Installation sur Raspberry Pi
+
+**Il vous faut** : un Raspberry Pi 3, 4 ou 5 sous **Raspberry Pi OS 64 bits**, branché au réseau,
+et un terminal (écran-clavier ou SSH).
 
 **1. Télécharger la dernière version**
 
@@ -43,7 +87,7 @@ tar xzf constellation-pi-arm64.tar.gz && cd constellation-pi-arm64 && sudo ./ins
 
 **3. Ouvrir l'interface**
 
-À la fin, le script affiche quelque chose comme :
+Le script se termine par un message du genre :
 
 ```
 Constellation est lancé : http://192.168.1.50:8080
@@ -51,118 +95,371 @@ Identifiant : admin
 Mot de passe : Xk3v9QmT2pLw8RzA4nYe
 ```
 
-Ouvrez cette adresse dans votre navigateur et connectez-vous. **Notez le mot de passe** : il
-n'est affiché qu'une fois (il reste lisible dans `/etc/constellation.env` sur le Pi).
+👉 **Notez le mot de passe** : il n'est affiché qu'une fois (il reste dans
+`/etc/constellation.env`). Les premiers appareils apparaissent en quelques secondes, le scan
+approfondi démarre une minute plus tard.
 
-Au bout de quelques secondes, vos premiers appareils apparaissent. Le scan approfondi (ports et
-systèmes) démarre une minute plus tard.
+**Ce que fait `install.sh`** :
 
-### Ce que fait l'installation
+- installe `nmap` et `iproute2` s'ils manquent ;
+- copie le programme dans `/usr/local/bin/constellation`, ainsi que la commande `constellation-update` ;
+- crée le dossier de données `/var/lib/constellation` (accès root uniquement) ;
+- génère `/etc/constellation.env` avec un **mot de passe aléatoire** ;
+- installe et démarre le service **systemd** `constellation` (sandboxé, mémoire limitée à 256 Mo).
 
-- Elle installe **nmap**, l'outil de scan réseau, s'il n'est pas déjà là.
-- Elle crée un **service** qui démarre automatiquement avec le Pi et redémarre en cas de problème.
-- Elle génère un **mot de passe aléatoire** et range la configuration dans `/etc/constellation.env`.
-- Les données sont stockées dans `/var/lib/constellation`.
+> 🐳 **Image Docker** : prévue pour une prochaine version (phase 5 du cahier des charges).
+> En attendant, on installe avec le paquet ci-dessus (arm64), ou avec
+> `constellation-linux-amd64.tar.gz` pour un PC Linux x86_64.
 
 ---
 
-## Mettre à jour
+## 🔄 Mise à jour
 
 ```bash
 sudo constellation-update
 ```
 
-C'est tout. La commande vérifie s'il existe une nouvelle version, contrôle l'intégrité du
-téléchargement, l'installe et redémarre le service. **Vos réglages et votre historique sont
-conservés.**
+La commande compare votre version à la dernière release GitHub, télécharge le paquet, vérifie
+son empreinte **SHA-256**, remplace le programme et redémarre le service. Réglages et historique
+sont conservés. `--force` réinstalle même si vous êtes à jour.
 
 ---
 
-## Commandes utiles
+## 🛠️ Commandes utiles
 
 | Je veux… | Commande |
 |---|---|
 | voir si le service tourne | `systemctl status constellation` |
-| suivre ce qu'il fait en direct | `journalctl -u constellation -f` |
-| le redémarrer (après avoir changé la configuration) | `sudo systemctl restart constellation` |
+| suivre les logs en direct | `journalctl -u constellation -f` |
+| redémarrer après un changement de config | `sudo systemctl restart constellation` |
 | modifier la configuration | `sudo nano /etc/constellation.env` |
-| le désinstaller (en gardant les données) | `sudo ./uninstall.sh` |
-| le désinstaller complètement | `sudo ./uninstall.sh --purge` |
-
-### Les réglages principaux (`/etc/constellation.env`)
-
-| Variable | Par défaut | À quoi ça sert |
-|---|---|---|
-| `PORT` | `8080` | le port de l'interface web |
-| `AUTH_PASSWORD` | généré | le mot de passe de connexion (identifiant `admin`) |
-| `SCAN_SUBNETS` | vide (détection automatique) | les réseaux à surveiller, par exemple `192.168.1.0/24,192.168.10.0/24` |
-| `FASTSCAN_INTERVAL` | `300` | secondes entre deux découvertes rapides |
-| `DEEPSCAN_INTERVAL` | `3600` | secondes entre deux scans approfondis |
-| `DEEPSCAN_TOP_PORTS` | `200` | nombre de ports testés par appareil |
-| `STALE_DAYS` | `7` | jours avant d'oublier un appareil disparu |
-| `DEMO` | `false` | `true` pour afficher un réseau simulé, sans rien scanner |
-
-La plupart de ces réglages se changent aussi **depuis l'interface** (roue dentée), sans redémarrer.
+| désinstaller (en gardant les données) | `sudo ./uninstall.sh` |
+| tout désinstaller | `sudo ./uninstall.sh --purge` |
 
 ---
 
-## ⚠️ Sécurité, en deux phrases
+## ⚙️ Variables d'environnement
 
-Constellation connaît l'inventaire complet de votre réseau : **ne l'exposez jamais directement
-sur Internet**. Pour y accéder de l'extérieur, passez par un VPN (WireGuard, Tailscale, NetBird…)
-ou un reverse proxy HTTPS. Et ne scannez que des réseaux qui vous appartiennent.
+Elles se placent dans `/etc/constellation.env` sur le Pi. Les intervalles et les sous-réseaux se
+changent aussi **depuis l'interface** (roue dentée), sans redémarrer.
 
-Les détails sont dans la [section sécurité du guide](docs/FONCTIONNALITES.md#13-la-sécurité).
+**Serveur**
+
+- `PORT` : port de l'interface web *(défaut : `8080`)*
+- `BIND_ADDR` : adresse d'écoute *(défaut : `0.0.0.0`)*
+- `DATA_DIR` : dossier de la base SQLite *(défaut : `/data` ; `/var/lib/constellation` sur le Pi)*
+- `LOG_LEVEL` : verbosité des logs, par exemple `info` ou `debug`
+- `DEMO` : `true` pour afficher un réseau simulé sans rien scanner *(défaut : `false`)*
+
+**Authentification**
+
+- `AUTH_USERNAME` : identifiant *(défaut : `admin`)*
+- `AUTH_PASSWORD` : mot de passe en clair *(vide = authentification désactivée)*
+- `AUTH_PASSWORD_HASH` : alternative, l'empreinte **argon2** du mot de passe
+- `AUTH_SECRET` : clé de signature des jetons *(générée et rangée dans `DATA_DIR/.secret` si vide)*
+- `AUTH_TTL_SECONDS` : durée de validité d'une session *(défaut : `86400`, soit 24 h)*
+
+**Réseaux scannés**
+
+- `SCAN_SUBNETS` : sous-réseaux à surveiller, par exemple `192.168.1.0/24,192.168.10.0/24`
+  *(vide = détection automatique)*
+- `EXCLUDE_IFACES` : préfixes d'interfaces ignorées
+  *(défaut : `lo,docker,br-,veth,virbr,tailscale,wt,wg,zt`)*
+- `MIN_AUTO_PREFIX` : un réseau détecté plus large que ce préfixe est réduit *(défaut : `22`, soit 1 024 adresses au plus)*
+
+**Planification** (en secondes ; `0` = désactivé, sinon au moins 30 s)
+
+- `FASTSCAN_INTERVAL` : découverte rapide *(défaut : `300`)*
+- `DEEPSCAN_INTERVAL` : scan approfondi *(défaut : `3600`)*
+- `DOCKERSCAN_INTERVAL` : scan Docker *(défaut : `60`)*
+
+**Scan approfondi et Docker**
+
+- `DEEPSCAN_TOP_PORTS` : nombre de ports testés par appareil *(défaut : `200`)*
+- `DEEPSCAN_ARGS` : arguments nmap personnalisés (les options qui écrivent des fichiers et les
+  scripts NSE sont refusées)
+- `DEEPSCAN_CONTAINERS` : scanner aussi les conteneurs *(défaut : `true`)*
+- `DOCKER_HOST` : socket Docker à utiliser
+- `STALE_DAYS` : nombre de jours avant d'oublier un appareil disparu *(défaut : `7`)*
 
 ---
 
-## Aperçu
+## 🔐 Authentification
 
-| Thème clair | Thème sombre |
-|---|---|
-| ![Carte, thème clair](design/exports/carte-clair.png) | ![Carte, thème sombre](design/exports/carte-sombre.png) |
-| ![Fiche d'un appareil](design/exports/details.png) | ![Inventaire](design/exports/tableau.png) |
+Dès que `AUTH_PASSWORD` (ou `AUTH_PASSWORD_HASH`) est défini, toute l'API est protégée. Sans mot
+de passe, l'interface affiche un bandeau d'avertissement permanent.
 
-Sur téléphone :
+- On se connecte avec identifiant et mot de passe, et on reçoit un **jeton signé (HMAC-SHA256)** ;
+- le jeton voyage dans l'en-tête `Authorization: Bearer <jeton>` ;
+- **anti-force brute** : après 5 échecs en une minute, l'adresse IP est bloquée 60 s, et chaque
+  échec ajoute un délai de 500 ms ;
+- chaque connexion, réussie ou non, est écrite dans le journal.
 
-![Version mobile](design/exports/mobile.png)
+**Points d'entrée publics** :
+
+- `GET  /api/health` : état du service et version
+- `GET  /api/auth/config` : l'authentification est-elle activée ?
+- `POST /api/auth/login` : `{ "username", "password" }` → `{ "token", "expires_at" }`
+
+> ⚠️ **N'exposez jamais Constellation directement sur Internet** : il connaît l'inventaire
+> complet de votre réseau. Passez par un VPN (WireGuard, Tailscale, NetBird…) ou un reverse proxy
+> HTTPS. Et ne scannez que des réseaux qui vous appartiennent.
 
 ---
 
-## Pour les développeurs
+## ⚙️ Comment ça marche
 
-<details>
-<summary>Lancer en local, publier une version</summary>
+```
+             ┌─────────────── Constellation (un seul binaire Rust) ───────────────┐
+ navigateur  │                                                                    │
+ ◄── SSE ────┤  API axum ◄── bus d'événements ◄── store::ingest ◄── scanners ─────┼──► nmap
+ ──► REST ──►│     │                                   │                          │   (ping, ARP,
+             │  interface web embarquée            SQLite                         │    ports, OS)
+             └────────────────────────────────────────────────────────────────────┘
+```
 
-**Lancer en mode démo** (aucun scan réel, ni nmap ni Docker nécessaires) :
+- 🦀 **Backend Rust** (tokio + axum). L'interface web est **compilée dans le binaire** : il n'y a
+  rien d'autre à déployer.
+- 📡 **Découverte rapide** : `nmap -sn` (ping + ARP) sur chaque sous-réseau, pour savoir qui est
+  en ligne et avec quelle MAC.
+- 🔬 **Scan approfondi** : `nmap -sS -sV -O` (ou `-sT -sV` sans les droits root), par lots de
+  16 appareils, pour les ports, services, versions et le système.
+- 🧱 **Les scanners ne touchent jamais la base** : ils renvoient un résultat, et seul
+  `store::ingest` l'enregistre dans SQLite puis publie l'événement.
+- 🛡️ **nmap est lancé avec un tableau d'arguments**, jamais via un shell, et chaque IP ou CIDR
+  est validé avant de lui être transmis.
+- ⏱️ **Planificateur** : un minuteur par type de scan, modifiable à chaud depuis les réglages.
+- 🔴 **Temps réel** : un flux **SSE** (`/api/events`) pousse les changements d'état, les lignes
+  du journal et la progression des scans.
+- 🎨 **Frontend** : TypeScript sans framework, Vite, **Cytoscape.js** pour la carte, icônes
+  Lucide, polices auto-hébergées. Thème clair par défaut, thème sombre en un clic.
+
+---
+
+## 📂 Structure du projet
+
+```
+constellation/
+├── backend/                 # Rust (edition 2024), un seul binaire
+│   ├── src/
+│   │   ├── api/             # routes axum : auth, state, scans, logs, settings, events
+│   │   ├── scan/            # nmap, parseur XML, planificateur, mode démo, Docker
+│   │   ├── store/           # schéma SQLite, ingestion, requêtes
+│   │   ├── auth.rs          # jetons HMAC, argon2, anti-force brute
+│   │   ├── classify.rs      # devine le type d'appareil
+│   │   └── config.rs        # variables d'environnement
+│   └── tests/               # tests d'intégration + fixtures XML nmap
+├── frontend/                # Vite + TypeScript + Cytoscape
+│   └── src/
+│       ├── graph/           # carte : style, disposition, effets
+│       ├── views/           # barre du haut, tableau, fiche, journal, réglages…
+│       ├── styles/          # tokens.css (généré), composants, mise en page
+│       └── util/            # DOM, formats, thème
+├── deploy/pi/               # install.sh, update.sh, uninstall.sh, service systemd
+├── design/                  # tokens.json (source des couleurs) et captures
+├── docs/                    # guide utilisateur détaillé
+└── .github/workflows/       # CI et publication automatique
+```
+
+---
+
+## 🧪 Développement
+
+**Mode démo** (aucun scan réel, ni nmap ni Docker nécessaires) :
 
 ```bash
 cd frontend && npm ci && npm run build
 ```
 
 ```bash
-cd ../backend && DEMO=true cargo run
+cd backend && DEMO=true DATA_DIR=./demo-data cargo run
 ```
 
-Puis ouvrez http://localhost:8080. Pour travailler sur l'interface avec rechargement à chaud :
-`npm run dev` dans `frontend/` (http://localhost:5173).
+Puis ouvrez http://localhost:8080.
 
-**Publier une nouvelle version** :
+**Interface avec rechargement à chaud** (le serveur Vite redirige `/api` vers le port 8080) :
 
-1. Changer `version` dans `backend/Cargo.toml` (par exemple `0.2.0`).
-2. Committer et pousser sur `main`.
+```bash
+cd frontend && npm run dev
+```
 
-GitHub Actions voit qu'aucune release `v0.2.0` n'existe : il compile l'interface puis les
-programmes pour Raspberry Pi (arm64) et Linux (x86_64), crée le tag et publie la release. Les Pi
-la récupèrent avec `sudo constellation-update`.
+→ http://localhost:5173
 
-**Documents de référence** :
+**Vérifications avant un commit** :
 
-- [`SPEC.md`](SPEC.md) : le cahier des charges complet ;
-- [`DECISIONS.md`](DECISIONS.md) : les choix techniques et leurs raisons ;
-- [`CLAUDE.md`](CLAUDE.md) : les conventions et commandes du projet.
+```bash
+cd backend && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
+```
 
-**Technologies** : Rust (axum, tokio, rusqlite), nmap, TypeScript sans framework, Vite,
-Cytoscape.js, icônes Lucide.
+```bash
+cd frontend && npm run typecheck
+```
 
-</details>
+**Compiler pour le Raspberry Pi** depuis un PC (binaire statique arm64) :
+
+```bash
+cargo zigbuild --release --target aarch64-unknown-linux-musl
+```
+
+---
+
+## 🚀 CI/CD et publication
+
+Deux workflows GitHub Actions :
+
+- **`ci.yml`**, à chaque push sur `main` et chaque pull request : build du frontend,
+  `cargo fmt`, `clippy` et les tests.
+- **`release.yml`**, à chaque push sur `main` : lit la `version` de `backend/Cargo.toml`. Si la
+  release `v<version>` n'existe pas encore, il compile l'interface, puis les binaires **arm64**
+  et **x86_64** (statiques, musl), crée le tag et publie la release avec :
+  - `constellation-pi-arm64.tar.gz`
+  - `constellation-linux-amd64.tar.gz`
+  - `SHA256SUMS`
+
+👉 **Publier une version** : changer `version` dans `backend/Cargo.toml`, committer, pousser.
+Les Pi la récupèrent ensuite avec `sudo constellation-update`.
+
+---
+
+## 📡 API
+
+Toutes les routes sont sous `/api` et répondent en JSON. En dehors des routes publiques, elles
+demandent l'en-tête `Authorization: Bearer <jeton>`.
+
+- `GET    /api/state` : tout l'état (réseaux, appareils, interfaces, ports, derniers scans)
+- `GET    /api/devices/{id}` : un appareil en détail
+- `DELETE /api/devices/{id}` : oublier un appareil
+- `POST   /api/scans` : lancer un scan, `{ "type": "fast" | "deep" | "docker" | "all", "targets"?: [...] }`
+- `GET    /api/scans` : historique des scans
+- `GET    /api/logs?after_id=&limit=&level=` : le journal
+- `GET    /api/settings`, `PUT /api/settings`, `POST /api/settings/reset` : les réglages
+- `GET    /api/export?format=json|csv` : export de l'inventaire
+- `GET    /api/events` : flux SSE (`state`, `log`, `scan`, et `ping` toutes les 15 s). Il
+  accepte `?token=`, car `EventSource` ne sait pas envoyer d'en-tête.
+
+### Exemples
+
+**Vérifier que le service répond**
+
+```bash
+curl http://localhost:8080/api/health
+```
+
+```json
+{ "demo": false, "status": "ok", "version": "0.1.0" }
+```
+
+**Se connecter et garder le jeton**
+
+```bash
+TOKEN=$(curl -s -X POST http://localhost:8080/api/auth/login \
+  -H 'Content-Type: application/json' \
+  -d '{"username":"admin","password":"votre-mot-de-passe"}' | jq -r .token)
+```
+
+**Lancer une découverte rapide**
+
+```bash
+curl -X POST http://localhost:8080/api/scans \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"type":"fast"}'
+```
+
+**Scanner en profondeur deux appareils précis**
+
+```bash
+curl -X POST http://localhost:8080/api/scans \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"type":"deep","targets":["192.168.1.20","192.168.1.42"]}'
+```
+
+**Exporter l'inventaire en CSV**
+
+```bash
+curl -H "Authorization: Bearer $TOKEN" "http://localhost:8080/api/export?format=csv" -o inventaire.csv
+```
+
+**Suivre les événements en direct**
+
+```bash
+curl -N "http://localhost:8080/api/events?token=$TOKEN"
+```
+
+---
+
+## 🌍 Adresses utiles
+
+| Quoi | Adresse |
+|---|---|
+| Interface (Pi) | `http://<ip-du-pi>:8080` |
+| Interface (dev, Vite) | http://localhost:5173 |
+| Santé du service | `http://<ip-du-pi>:8080/api/health` |
+| Dernière version | https://github.com/raptor12-sudo/constellation-/releases/latest |
+
+---
+
+## ✅ Fonctionnalités
+
+- [x] Découverte rapide des appareils (ping + ARP) sur plusieurs sous-réseaux
+- [x] Détection automatique des sous-réseaux locaux
+- [x] Scan approfondi : ports, services, versions, système d'exploitation
+- [x] Classification automatique (passerelle, NAS, imprimante, caméra, TV…)
+- [x] Appareils à plusieurs interfaces
+- [x] Carte interactive (zoom, recherche, filtres, disposition mémorisée)
+- [x] Tableau triable, filtrable, exportable en CSV / JSON
+- [x] Fiche détaillée de chaque appareil
+- [x] Temps réel par SSE, notification des nouveaux appareils
+- [x] Journal en direct avec niveaux
+- [x] Réglages et planification modifiables à chaud
+- [x] Authentification avec protection anti-force brute
+- [x] Thèmes clair et sombre, version mobile
+- [x] Paquet Raspberry Pi, service systemd, mise à jour en une commande
+- [x] Releases automatiques arm64 et x86_64 avec empreintes SHA-256
+- [ ] Scanner Docker réel (conteneurs, réseaux, événements)
+- [ ] Image Docker et `docker compose`
+- [ ] Regroupement des appareils hors ligne sur la carte
+- [ ] Passe d'accessibilité complète
+
+---
+
+## 📌 Astuces de dev
+
+- `DEMO=true` suffit pour travailler sur l'interface : pas besoin de nmap ni d'un vrai réseau.
+- Les couleurs viennent de `design/tokens.json` ; `tokens.css` est **généré** au build, ne le
+  modifiez pas à la main.
+- La disposition de la carte est mémorisée dans le navigateur ; le bouton ↻ la recalcule.
+- Raccourcis clavier : `/` pour chercher, `Échap` pour fermer.
+- Sans les droits root, nmap ne voit ni les MAC ni le système : le service tourne en root
+  (c'est ce que fait le paquet Pi).
+
+---
+
+## 👨‍💻 Auteur
+
+Développé par [**raptor12-sudo**](https://github.com/raptor12-sudo).
+
+---
+
+## 📝 Licence
+
+Licence à préciser.
+
+---
+
+## 📚 Documentation
+
+- 📖 [`docs/FONCTIONNALITES.md`](docs/FONCTIONNALITES.md) : le guide complet, expliqué simplement
+- 📐 [`SPEC.md`](SPEC.md) : le cahier des charges
+- 🧭 [`DECISIONS.md`](DECISIONS.md) : les choix techniques et leurs raisons
+- 🤖 [`CLAUDE.md`](CLAUDE.md) : conventions et commandes du projet
+
+---
+
+## 🤝 Contribuer
+
+Les idées, les retours et les pull requests sont les bienvenus !
+
+1. Forkez le dépôt et créez une branche.
+2. Gardez `cargo fmt`, `cargo clippy -D warnings`, `cargo test` et `npm run typecheck` au vert.
+3. Textes de l'interface en **français**, code et commentaires en **anglais**.
+4. Ouvrez une pull request en expliquant le *pourquoi* du changement.
