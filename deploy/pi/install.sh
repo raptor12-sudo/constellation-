@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+# Installs Constellation as a systemd service on Raspberry Pi OS / Debian (arm64).
+# Usage: sudo ./install.sh        (run from the extracted folder)
+set -euo pipefail
+
+if [ "$(id -u)" -ne 0 ]; then echo "Lancez ce script avec sudo." >&2; exit 1; fi
+if [ "$(uname -m)" != "aarch64" ]; then
+  echo "Ce binaire est pour arm64 (aarch64). Système détecté : $(uname -m)." >&2
+  echo "Sur Raspberry Pi OS 32 bits, installez la version 64 bits." >&2
+  exit 1
+fi
+cd "$(dirname "$0")"
+
+echo "→ Dépendances (nmap, iproute2)"
+if ! command -v nmap >/dev/null || ! command -v ip >/dev/null; then
+  apt-get update -qq
+  apt-get install -y -qq nmap iproute2
+fi
+
+echo "→ Binaire : /usr/local/bin/constellation"
+install -m 0755 constellation /usr/local/bin/constellation
+
+echo "→ Données : /var/lib/constellation"
+install -d -m 0700 /var/lib/constellation
+
+if [ ! -f /etc/constellation.env ]; then
+  echo "→ Configuration : /etc/constellation.env (nouveau mot de passe généré)"
+  PASS="$(tr -dc 'A-Za-z0-9' </dev/urandom | head -c 20)"
+  umask 077
+  cat > /etc/constellation.env <<CONF
+# Constellation — configuration (lue au démarrage du service).
+PORT=8080
+DATA_DIR=/var/lib/constellation
+AUTH_USERNAME=admin
+AUTH_PASSWORD=${PASS}
+# Sous-réseaux à scanner, séparés par des virgules (vide = détection automatique).
+SCAN_SUBNETS=
+# Mettre DEMO=true pour un réseau simulé (aucun scan réel).
+DEMO=false
+LOG_LEVEL=info
+CONF
+  NEW_PASS="$PASS"
+else
+  echo "→ Configuration existante conservée : /etc/constellation.env"
+  NEW_PASS=""
+fi
+
+echo "→ Service systemd"
+install -m 0644 constellation.service /etc/systemd/system/constellation.service
+systemctl daemon-reload
+systemctl enable --now constellation
+systemctl restart constellation
+sleep 2
+systemctl --no-pager --lines=0 status constellation || true
+
+IP="$(hostname -I 2>/dev/null | awk '{print $1}')"
+echo
+echo "Constellation est lancé : http://${IP:-<ip-du-pi>}:8080"
+if [ -n "$NEW_PASS" ]; then
+  echo "Identifiant : admin"
+  echo "Mot de passe : $NEW_PASS   (modifiable dans /etc/constellation.env)"
+fi
+echo "Journal du service : journalctl -u constellation -f"

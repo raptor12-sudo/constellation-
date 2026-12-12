@@ -1,0 +1,26 @@
+[Unit]
+Description=Constellation - network and Docker discovery dashboard
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+EnvironmentFile=/etc/constellation.env
+ExecStart=/usr/local/bin/constellation
+Restart=on-failure
+RestartSec=5
+# nmap needs root for ARP discovery, SYN scans and OS detection; the rest is sandboxed.
+User=root
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/constellation
+ProtectKernelModules=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryMax=256M
+
+[Install]
+WantedBy=multi-user.target

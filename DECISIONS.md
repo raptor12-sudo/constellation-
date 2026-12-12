@@ -177,3 +177,15 @@ Log of structural choices and deviations from `SPEC.md`. Newest at the bottom of
 - Hub labels: Cytoscape allows only one font per label, so the CIDR sits on a second line in
   Inter (not JetBrains Mono).
 - "+N hors ligne" grouping (> 40 leaves) postponed to phase 6, as planned.
+
+## Raspberry Pi deployment ahead of phase 5 (2026-12-12)
+- At the user's request ("le lancer sur mon raspberry pi"), there is a native install with no
+  Docker image: a static binary `aarch64-unknown-linux-musl` (cross-compiled with
+  `cargo-zigbuild`, 4.8 MB, frontend embedded), plus `deploy/pi/install.sh` and a systemd unit.
+- The service runs as **root** because nmap needs it for ARP discovery, SYN scans and OS
+  detection. It is limited by the systemd sandbox (`ProtectSystem=strict`, `ProtectHome`,
+  `NoNewPrivileges`, writes only to `/var/lib/constellation`, `MemoryMax=256M`).
+- Auth is **on by default**: `install.sh` generates a random password in
+  `/etc/constellation.env` (0600) and prints it once.
+- The Docker scanner is still a stub (phase 4): the Docker scan shows as "ignoré".
+- The phase 5 Docker image (multi-arch, compose) stays planned.
