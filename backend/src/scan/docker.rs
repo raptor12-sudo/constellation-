@@ -6,8 +6,11 @@ use std::collections::HashMap;
 
 use bollard::{
     ClientVersion, Docker,
-    models::{ContainerSummary, Network},
-    query_parameters::{ListContainersOptionsBuilder, ListNetworksOptions},
+    models::{ContainerInspectResponse, ContainerSummary, ImageInspect, Network},
+    query_parameters::{
+        InspectContainerOptions, InspectImageOptions, ListContainersOptionsBuilder,
+        ListNetworksOptions,
+    },
 };
 use serde_json::json;
 
@@ -74,6 +77,34 @@ pub async fn scan(cfg: &Config) -> Result<DockerResult, DockerError> {
         .await
         .map_err(|e| anyhow::anyhow!("docker ps: {e}"))?;
 
+    let mut containers: Vec<ContainerObs> =
+        containers.into_iter().filter_map(map_container).collect();
+    // Deep analysis: one inspect per container, one per distinct image. A failure only drops
+    // the details of that container, never the whole scan.
+    let mut images: HashMap<String, Option<ImageInspect>> = HashMap::new();
+    for c in &mut containers {
+        let Ok(ins) = docker
+            .inspect_container(&c.id, None::<InspectContainerOptions>)
+            .await
+        else {
+            continue;
+        };
+        let image_ref = ins.image.clone().unwrap_or_else(|| c.image.clone());
+        if !images.contains_key(&image_ref) {
+            let img = docker
+                .inspect_image(&image_ref, None::<InspectImageOptions>)
+                .await
+                .ok();
+            images.insert(image_ref.clone(), img);
+        }
+        let img = images.get(&image_ref).and_then(Option::as_ref);
+        if let Some(i) = img {
+            c.os = non_empty(i.os.clone());
+            c.arch = non_empty(i.architecture.clone());
+        }
+        c.details = analyze(&ins, img);
+    }
+
     Ok(DockerResult {
         info: json!({
             "name": info.name,
@@ -85,7 +116,7 @@ pub async fn scan(cfg: &Config) -> Result<DockerResult, DockerError> {
             "server_version": info.server_version,
         }),
         networks: networks.into_iter().filter_map(map_network).collect(),
-        containers: containers.into_iter().filter_map(map_container).collect(),
+        containers,
     })
 }
 
@@ -176,6 +207,96 @@ fn map_container(c: ContainerSummary) -> Option<ContainerObs> {
         compose_project: label("com.docker.compose.project"),
         compose_service: label("com.docker.compose.service"),
         published,
+        details: serde_json::Value::Null,
+    })
+}
+
+/// Capabilities that give a container near-host power.
+const SENSITIVE_CAPS: &[&str] = &[
+    "SYS_ADMIN",
+    "NET_ADMIN",
+    "SYS_PTRACE",
+    "SYS_MODULE",
+    "DAC_READ_SEARCH",
+    "ALL",
+];
+
+/// Builds the analysis stored in the device meta: runtime, limits, mounts and risk codes.
+/// Environment variables are never read (they often hold secrets).
+fn analyze(ins: &ContainerInspectResponse, img: Option<&ImageInspect>) -> serde_json::Value {
+    let hc = ins.host_config.clone().unwrap_or_default();
+    let state = ins.state.clone().unwrap_or_default();
+    let user = ins
+        .config
+        .as_ref()
+        .and_then(|c| non_empty(c.user.clone()))
+        .unwrap_or_else(|| "root".into());
+    let mounts: Vec<serde_json::Value> = ins
+        .mounts
+        .clone()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|m| {
+            json!({
+                "type": m.typ.map(|t| t.to_string()),
+                "source": if m.name.is_some() { m.name } else { m.source },
+                "destination": m.destination,
+                "rw": m.rw.unwrap_or(false),
+            })
+        })
+        .collect();
+    let cap_add = hc.cap_add.clone().unwrap_or_default();
+    let privileged = hc.privileged.unwrap_or(false);
+    let mut risks = Vec::new();
+    if privileged {
+        risks.push("privileged");
+    }
+    if mounts.iter().any(|m| {
+        m["source"]
+            .as_str()
+            .is_some_and(|s| s.ends_with("docker.sock"))
+    }) {
+        risks.push("docker_socket");
+    }
+    if mounts
+        .iter()
+        .any(|m| m["source"].as_str() == Some("/") && m["rw"] == true)
+    {
+        risks.push("host_root_rw");
+    }
+    if hc.network_mode.as_deref() == Some("host") {
+        risks.push("host_network");
+    }
+    if hc.pid_mode.as_deref() == Some("host") {
+        risks.push("host_pid");
+    }
+    if user == "root" || user == "0" || user.starts_with("0:") {
+        risks.push("root_user");
+    }
+    if cap_add
+        .iter()
+        .any(|c| SENSITIVE_CAPS.contains(&c.trim_start_matches("CAP_")))
+    {
+        risks.push("sensitive_caps");
+    }
+    let running = state.running.unwrap_or(false);
+    json!({
+        "started_at": if running { non_empty(state.started_at.clone()) } else { None },
+        "finished_at": if running { None } else { non_empty(state.finished_at.clone()) },
+        "exit_code": if running { None } else { state.exit_code },
+        "oom_killed": state.oom_killed.unwrap_or(false),
+        "restart_count": ins.restart_count.unwrap_or(0),
+        "restart_policy": hc.restart_policy.and_then(|p| p.name).map(|n| n.to_string()),
+        "user": user,
+        "privileged": privileged,
+        "read_only": hc.readonly_rootfs.unwrap_or(false),
+        "cap_add": cap_add,
+        "memory_limit": hc.memory.filter(|m| *m > 0),
+        "cpu_limit": hc.nano_cpus.filter(|n| *n > 0).map(|n| n as f64 / 1e9),
+        "mounts": mounts,
+        "image_size": img.and_then(|i| i.size),
+        "image_created": img.and_then(|i| serde_json::to_value(&i.created).ok()),
+        "risks": risks,
     })
 }
 
@@ -234,6 +355,41 @@ mod tests {
         let d = map_network(n).unwrap();
         assert_eq!(d.cidr.as_deref(), Some("172.17.0.0/16"));
         assert_eq!(d.gateway.as_deref(), Some("172.17.0.1"));
+    }
+
+    #[test]
+    fn flags_risky_containers() {
+        let ins: ContainerInspectResponse = serde_json::from_value(json!({
+            "State": {"Running": true, "StartedAt": "2026-12-12T10:00:00Z"},
+            "RestartCount": 2,
+            "Config": {"User": ""},
+            "HostConfig": {
+                "Privileged": true, "NetworkMode": "host", "CapAdd": ["NET_ADMIN"],
+                "Memory": 268435456, "RestartPolicy": {"Name": "unless-stopped"}
+            },
+            "Mounts": [{"Type": "bind", "Source": "/var/run/docker.sock",
+                        "Destination": "/var/run/docker.sock", "RW": true}]
+        }))
+        .unwrap();
+        let a = analyze(&ins, None);
+        let risks: Vec<&str> = a["risks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+        for r in [
+            "privileged",
+            "docker_socket",
+            "host_network",
+            "root_user",
+            "sensitive_caps",
+        ] {
+            assert!(risks.contains(&r), "missing {r}");
+        }
+        assert_eq!(a["memory_limit"], 268435456);
+        assert_eq!(a["restart_policy"], "unless-stopped");
+        assert_eq!(a["user"], "root");
     }
 
     #[tokio::test]

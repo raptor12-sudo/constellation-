@@ -18,6 +18,65 @@ export function statusBadge(d: Device): HTMLElement {
   return h(`span.badge.${cls}`, {}, h(`span.dot.${isUnhealthy(d) ? 'error' : isOnline(d) ? 'online' : ''}`), statusLabel(d));
 }
 
+const RISKS: Record<string, string> = {
+  privileged: 'Mode privilégié',
+  docker_socket: 'Accès au socket Docker',
+  host_root_rw: 'Racine de l’hôte en écriture',
+  host_network: 'Réseau de l’hôte',
+  host_pid: 'Processus de l’hôte visibles',
+  root_user: 'Tourne en root',
+  sensitive_caps: 'Capacités sensibles',
+};
+
+function bytes(n: unknown): string | null {
+  if (typeof n !== 'number' || n <= 0) return null;
+  const u = ['o', 'Ko', 'Mo', 'Go', 'To'];
+  let v = n;
+  let i = 0;
+  while (v >= 1024 && i < u.length - 1) (v /= 1024), i++;
+  return `${v.toFixed(v < 10 && i ? 1 : 0)} ${u[i]}`;
+}
+
+/** "Analyse Docker" section built from `meta.analysis` (docker inspect). */
+function dockerAnalysis(a: Record<string, unknown>): HTMLElement {
+  const iso = (v: unknown) => (typeof v === 'string' && !v.startsWith('0001') ? Date.parse(v) / 1000 : null);
+  const started = iso(a.started_at);
+  const finished = iso(a.finished_at);
+  const risks = Array.isArray(a.risks) ? (a.risks as string[]) : [];
+  const mounts = Array.isArray(a.mounts) ? (a.mounts as Record<string, unknown>[]) : [];
+  const caps = Array.isArray(a.cap_add) ? (a.cap_add as string[]) : [];
+  const limits = [bytes(a.memory_limit) && `mémoire ${bytes(a.memory_limit)}`, typeof a.cpu_limit === 'number' && `${a.cpu_limit} CPU`].filter(Boolean).join(' · ');
+  return h(
+    'section.section',
+    {},
+    h('h3', {}, h('span', {}, 'Analyse Docker')),
+    kv([
+      ['Démarré', started ? `${timeAgo(started)} · ${dateTime(started)}` : null],
+      ['Arrêté', finished ? `${dateTime(finished)}${typeof a.exit_code === 'number' ? ` (code ${a.exit_code})` : ''}` : null],
+      ['Redémarrages', typeof a.restart_count === 'number' ? String(a.restart_count) : null],
+      ['Politique', typeof a.restart_policy === 'string' && a.restart_policy ? a.restart_policy : null],
+      ['Utilisateur', typeof a.user === 'string' ? h('span.mono', {}, a.user) : null],
+      ['Limites', limits || 'aucune'],
+      ['Système de fichiers', a.read_only ? 'lecture seule' : 'modifiable'],
+      ['Capacités ajoutées', caps.length ? h('span.mono', {}, caps.join(', ')) : null],
+      ['Taille de l’image', bytes(a.image_size)],
+      ['Mémoire saturée', a.oom_killed ? h('span.badge.err', {}, 'tué (OOM)') : null],
+    ]),
+    mounts.length
+      ? h(
+          'div.ports',
+          {},
+          mounts.map((m) =>
+            h('div.port', { title: String(m.type ?? '') }, h('b', {}, String(m.destination ?? '')), h('span', {}, `${String(m.source ?? '—')}${m.rw ? '' : ' (lecture seule)'}`)),
+          ),
+        )
+      : null,
+    risks.length
+      ? h('div', { style: 'display:flex;flex-wrap:wrap;gap:6px;margin-top:8px' }, risks.map((r) => h(`span.badge.${r === 'root_user' ? 'warn' : 'err'}`, {}, RISKS[r] ?? r)))
+      : h('p.hint', {}, 'Aucun point d’attention détecté.'),
+  );
+}
+
 function kv(rows: [string, Node | string | null | undefined][]): HTMLElement {
   const dl = h('dl.kv');
   for (const [k, v] of rows) {
@@ -155,6 +214,7 @@ export function renderDetails(d: Device | undefined, onClose: () => void): HTMLE
             ],
       ),
     ),
+    d.kind === 'container' && meta.analysis && typeof meta.analysis === 'object' ? dockerAnalysis(meta.analysis as Record<string, unknown>) : null,
     h(
       'section.section',
       {},
