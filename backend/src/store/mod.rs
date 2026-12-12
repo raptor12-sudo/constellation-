@@ -36,20 +36,25 @@ pub struct Store {
 impl Store {
     pub fn open(path: &Path) -> anyhow::Result<Self> {
         if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir).with_context(|| format!("cannot create {}", dir.display()))?;
+            std::fs::create_dir_all(dir)
+                .with_context(|| format!("cannot create {}", dir.display()))?;
         }
-        let mut conn =
-            Connection::open(path).with_context(|| format!("cannot open database {}", path.display()))?;
+        let mut conn = Connection::open(path)
+            .with_context(|| format!("cannot open database {}", path.display()))?;
         schema::configure(&conn, true)?;
         schema::migrate(&mut conn)?;
-        Ok(Self { conn: Arc::new(Mutex::new(conn)) })
+        Ok(Self {
+            conn: Arc::new(Mutex::new(conn)),
+        })
     }
 
     pub fn open_in_memory() -> anyhow::Result<Self> {
         let mut conn = Connection::open_in_memory()?;
         schema::configure(&conn, false)?;
         schema::migrate(&mut conn)?;
-        Ok(Self { conn: Arc::new(Mutex::new(conn)) })
+        Ok(Self {
+            conn: Arc::new(Mutex::new(conn)),
+        })
     }
 
     /// Runs `f` on the connection in the blocking thread pool.
@@ -60,7 +65,9 @@ impl Store {
     {
         let conn = self.conn.clone();
         let r = tokio::task::spawn_blocking(move || {
-            let mut guard = conn.lock().map_err(|_| anyhow::anyhow!("database mutex poisoned"))?;
+            let mut guard = conn
+                .lock()
+                .map_err(|_| anyhow::anyhow!("database mutex poisoned"))?;
             f(&mut guard)
         })
         .await??;
@@ -68,8 +75,14 @@ impl Store {
     }
 
     /// Synchronous access, for startup code and tests.
-    pub fn with<R>(&self, f: impl FnOnce(&mut Connection) -> anyhow::Result<R>) -> anyhow::Result<R> {
-        let mut guard = self.conn.lock().map_err(|_| anyhow::anyhow!("database mutex poisoned"))?;
+    pub fn with<R>(
+        &self,
+        f: impl FnOnce(&mut Connection) -> anyhow::Result<R>,
+    ) -> anyhow::Result<R> {
+        let mut guard = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow::anyhow!("database mutex poisoned"))?;
         f(&mut guard)
     }
 
@@ -82,7 +95,10 @@ impl Store {
             _ => tracing::info!(source, "{message}"),
         }
         let (level, source) = (level.to_string(), source.to_string());
-        match self.call(move |c| query::insert_log(c, now(), &level, &source, &message)).await {
+        match self
+            .call(move |c| query::insert_log(c, now(), &level, &source, &message))
+            .await
+        {
             Ok(line) => bus.publish(BusEvent::Log(line)),
             Err(e) => tracing::error!("cannot write journal: {e}"),
         }

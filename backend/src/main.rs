@@ -1,71 +1,117 @@
-//! Constellation — self-hosted network & Docker discovery dashboard.
-//!
-//! Phase 0 skeleton: serves `/api/health` and the embedded frontend.
+//! Constellation binary: configuration, startup, scheduler, graceful shutdown.
 
-use axum::{
-    Json, Router,
-    http::{StatusCode, Uri, header},
-    response::{IntoResponse, Response},
-    routing::get,
+use std::{net::SocketAddr, time::Duration};
+
+use anyhow::Context;
+use constellation::{
+    api,
+    auth::Auth,
+    build_state,
+    config::Config,
+    scan::{nmap, scheduler},
+    store::Store,
 };
-use rust_embed::RustEmbed;
-use serde_json::json;
-
-/// Frontend build output, embedded at compile time.
-/// `allow_missing` lets the backend compile before the frontend has been built.
-#[derive(RustEmbed)]
-#[folder = "../frontend/dist/"]
-#[allow_missing = true]
-struct Assets;
-
-const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_env("LOG_LEVEL")
-                .unwrap_or_else(|_| "info".into()),
+                .unwrap_or_else(|_| "info,tower_http=warn".into()),
         )
         .init();
 
-    let port: u16 = std::env::var("PORT")
-        .ok()
-        .and_then(|p| p.parse().ok())
-        .unwrap_or(8080);
-    let bind = std::env::var("BIND_ADDR").unwrap_or_else(|_| "0.0.0.0".into());
+    let cfg = Config::from_env()?;
+    if let Some(args) = &cfg.deep_args {
+        nmap::check_custom_args(args).map_err(|a| {
+            anyhow::anyhow!("DEEPSCAN_ARGS: option {a:?} not allowed (file access)")
+        })?;
+    }
+    // Demo data never mixes with a real inventory.
+    let db = cfg.data_dir.join(if cfg.demo {
+        "constellation-demo.db"
+    } else {
+        "constellation.db"
+    });
+    let store = Store::open(&db)?;
+    let auth = Auth::from_config(&cfg)?;
+    let addr = SocketAddr::new(cfg.bind_addr, cfg.port);
+    let demo = cfg.demo;
+    let pacing = if demo {
+        Duration::from_millis(1200)
+    } else {
+        Duration::ZERO
+    };
+    let state = build_state(cfg, store.clone(), auth, pacing)?;
 
-    let app = Router::new()
-        .route("/api/health", get(health))
-        .fallback(static_handler);
+    let mode = if demo { " (mode démo)" } else { "" };
+    state
+        .store
+        .log(
+            &state.bus,
+            "info",
+            "system",
+            format!("Constellation v{}{mode} démarré", api::VERSION),
+        )
+        .await;
+    if !state.auth.enabled() {
+        state
+            .store
+            .log(
+                &state.bus,
+                "warn",
+                "auth",
+                "Authentification désactivée : l'interface est accessible à tout le réseau (définir AUTH_PASSWORD)",
+            )
+            .await;
+    }
 
-    let listener = tokio::net::TcpListener::bind((bind.as_str(), port)).await?;
+    let deep_delay = if demo {
+        Duration::from_secs(10)
+    } else {
+        Duration::from_secs(60)
+    };
+    let sched = tokio::spawn(scheduler::run(
+        state.runner.clone(),
+        state.settings.clone(),
+        state.settings_changed.clone(),
+        deep_delay,
+    ));
+
+    let runner = state.runner.clone();
+    let app = api::router(state);
+    let listener = tokio::net::TcpListener::bind(addr)
+        .await
+        .with_context(|| format!("cannot bind {addr}"))?;
     tracing::info!("listening on http://{}", listener.local_addr()?);
-    axum::serve(listener, app)
-        .with_graceful_shutdown(async {
-            let _ = tokio::signal::ctrl_c().await;
-        })
-        .await?;
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown_signal())
+    .await?;
+
+    tracing::info!("shutting down");
+    sched.abort();
+    runner.shutdown();
+    store.checkpoint();
     Ok(())
 }
 
-async fn health() -> impl IntoResponse {
-    Json(json!({ "status": "ok", "version": VERSION, "demo": false }))
-}
-
-/// Serves embedded files, falling back to `index.html` for SPA routes.
-async fn static_handler(uri: Uri) -> Response {
-    let path = uri.path().trim_start_matches('/');
-    if path.starts_with("api/") {
-        return StatusCode::NOT_FOUND.into_response();
-    }
-    let path = if path.is_empty() { "index.html" } else { path };
-    match Assets::get(path).or_else(|| Assets::get("index.html")) {
-        Some(file) => (
-            [(header::CONTENT_TYPE, file.metadata.mimetype().to_string())],
-            file.data.into_owned(),
-        )
-            .into_response(),
-        None => (StatusCode::NOT_FOUND, "frontend not built").into_response(),
-    }
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+    #[cfg(unix)]
+    let term = async {
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(mut s) => {
+                s.recv().await;
+            }
+            Err(_) => std::future::pending::<()>().await,
+        }
+    };
+    #[cfg(not(unix))]
+    let term = std::future::pending::<()>();
+    tokio::select! { _ = ctrl_c => {}, _ = term => {} }
 }

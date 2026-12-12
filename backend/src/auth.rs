@@ -72,16 +72,32 @@ impl Auth {
         } else {
             load_or_create_secret(&cfg.data_dir.join(".secret"))?
         };
-        Ok(Self::new(password, cfg.auth_username.clone(), secret, cfg.auth_ttl_seconds as i64))
+        Ok(Self::new(
+            password,
+            cfg.auth_username.clone(),
+            secret,
+            cfg.auth_ttl_seconds as i64,
+        ))
     }
 
     fn new(password: Option<Password>, username: String, secret: Vec<u8>, ttl: i64) -> Self {
-        Self { password, username, secret, ttl, limiter: Mutex::new(HashMap::new()) }
+        Self {
+            password,
+            username,
+            secret,
+            ttl,
+            limiter: Mutex::new(HashMap::new()),
+        }
     }
 
     /// Test/demo helper: plain password auth with a fixed secret.
     pub fn with_plain_password(username: &str, password: &str, secret: &[u8], ttl: i64) -> Self {
-        Self::new(Some(Password::Plain(password.into())), username.into(), secret.to_vec(), ttl)
+        Self::new(
+            Some(Password::Plain(password.into())),
+            username.into(),
+            secret.to_vec(),
+            ttl,
+        )
     }
 
     pub fn disabled() -> Self {
@@ -94,13 +110,20 @@ impl Auth {
 
     /// Constant-time credential check.
     pub fn check_credentials(&self, username: &str, password: &str) -> bool {
-        let Some(expected) = &self.password else { return false };
+        let Some(expected) = &self.password else {
+            return false;
+        };
         // Hash both sides so lengths never leak through the comparison.
-        let user_ok = Sha256::digest(username.as_bytes()).ct_eq(&Sha256::digest(self.username.as_bytes()));
+        let user_ok =
+            Sha256::digest(username.as_bytes()).ct_eq(&Sha256::digest(self.username.as_bytes()));
         let pass_ok = match expected {
-            Password::Plain(p) => Sha256::digest(password.as_bytes()).ct_eq(&Sha256::digest(p.as_bytes())),
+            Password::Plain(p) => {
+                Sha256::digest(password.as_bytes()).ct_eq(&Sha256::digest(p.as_bytes()))
+            }
             Password::Argon2(h) => {
-                let ok = Argon2::default().verify_password(password.as_bytes(), h.as_str()).is_ok();
+                let ok = Argon2::default()
+                    .verify_password(password.as_bytes(), h.as_str())
+                    .is_ok();
                 subtle::Choice::from(ok as u8)
             }
         };
@@ -120,7 +143,11 @@ impl Auth {
     /// Issues a token for `username`, valid `ttl` seconds after `now`.
     pub fn issue(&self, username: &str, now: i64) -> (String, i64) {
         let exp = now + self.ttl;
-        let claims = serde_json::to_vec(&Claims { u: username.into(), exp }).unwrap_or_default();
+        let claims = serde_json::to_vec(&Claims {
+            u: username.into(),
+            exp,
+        })
+        .unwrap_or_default();
         let payload = B64.encode(claims);
         let sig = B64.encode(self.sign(&payload));
         (format!("{payload}.{sig}"), exp)
@@ -142,20 +169,35 @@ impl Auth {
 
     /// Returns `true` if this IP is currently locked out.
     pub fn is_blocked(&self, ip: IpAddr, now: Instant) -> bool {
-        let Ok(map) = self.limiter.lock() else { return false };
-        map.get(&ip).and_then(|a| a.blocked_until).is_some_and(|t| now < t)
+        let Ok(map) = self.limiter.lock() else {
+            return false;
+        };
+        map.get(&ip)
+            .and_then(|a| a.blocked_until)
+            .is_some_and(|t| now < t)
     }
 
     /// Records a failed login; returns `true` if the IP just got locked out.
     pub fn record_failure(&self, ip: IpAddr, now: Instant) -> bool {
-        let Ok(mut map) = self.limiter.lock() else { return false };
+        let Ok(mut map) = self.limiter.lock() else {
+            return false;
+        };
         // Opportunistic cleanup keeps the map small.
         map.retain(|_, a| {
-            now.duration_since(a.window_start) < FAILURE_WINDOW || a.blocked_until.is_some_and(|t| now < t)
+            now.duration_since(a.window_start) < FAILURE_WINDOW
+                || a.blocked_until.is_some_and(|t| now < t)
         });
-        let a = map.entry(ip).or_insert(Attempts { window_start: now, failures: 0, blocked_until: None });
+        let a = map.entry(ip).or_insert(Attempts {
+            window_start: now,
+            failures: 0,
+            blocked_until: None,
+        });
         if now.duration_since(a.window_start) >= FAILURE_WINDOW {
-            *a = Attempts { window_start: now, failures: 0, blocked_until: None };
+            *a = Attempts {
+                window_start: now,
+                failures: 0,
+                blocked_until: None,
+            };
         }
         a.failures += 1;
         if a.failures >= MAX_FAILURES {
@@ -193,7 +235,12 @@ fn load_or_create_secret(path: &Path) -> anyhow::Result<Vec<u8>> {
 #[cfg(unix)]
 fn write_private(path: &Path, data: &[u8]) -> std::io::Result<()> {
     use std::{io::Write, os::unix::fs::OpenOptionsExt};
-    let mut f = std::fs::OpenOptions::new().create(true).write(true).truncate(true).mode(0o600).open(path)?;
+    let mut f = std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(path)?;
     f.write_all(data)
 }
 
@@ -237,15 +284,24 @@ mod tests {
         assert_eq!(a.verify(&format!("{forged}.{sig}"), 1001), None);
         assert_eq!(a.verify(&format!("{payload}.AAAA"), 1001), None);
         assert_eq!(a.verify("garbage", 1001), None);
-        let other = Auth::with_plain_password("admin", "s3cret", b"another-secret-another-secret-xx", 3600);
+        let other =
+            Auth::with_plain_password("admin", "s3cret", b"another-secret-another-secret-xx", 3600);
         assert_eq!(other.verify(&t, 1001), None);
     }
 
     #[test]
     fn argon2_hash() {
         use argon2::password_hash::PasswordHasher;
-        let hash = Argon2::default().hash_password(b"hunter42").unwrap().to_string();
-        let a = Auth::new(Some(Password::Argon2(hash)), "admin".into(), b"k".to_vec(), 60);
+        let hash = Argon2::default()
+            .hash_password(b"hunter42")
+            .unwrap()
+            .to_string();
+        let a = Auth::new(
+            Some(Password::Argon2(hash)),
+            "admin".into(),
+            b"k".to_vec(),
+            60,
+        );
         assert!(a.check_credentials("admin", "hunter42"));
         assert!(!a.check_credentials("admin", "hunter43"));
     }

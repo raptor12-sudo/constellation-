@@ -47,3 +47,91 @@ Log of structural choices and deviations from `SPEC.md`. Newest at the bottom of
   `latin` + `latin-ext` in phase 3 to cut ~100 kB from the embedded assets.
 - JS bundle is 566 kB raw / 173 kB gzip, almost all Cytoscape — acceptable (served compressed,
   embedded once). Vite's 500 kB warning will be silenced via `chunkSizeWarningLimit` in phase 3.
+
+## Phase 2 — Backend core (2026-12-12)
+
+### Test fixtures (real captures)
+- No physical LAN in the dev container: I built a **lab LAN out of Linux network namespaces**
+  (bridge `brlab` 10.10.20.0/24, veth pairs, real OUIs: Synology, Raspberry Pi, Espressif, Brother)
+  with real services (OpenSSH, HTTP, raw TCP 515/9100). The 3 nmap captures were produced
+  by nmap 7.94 against it, plus `192.0.2.0/24` (the container's network, RFC 5737 range):
+  - `nmap_sn_lan.xml`: `-sn` in root (ARP, MAC + vendor);
+  - `nmap_deep_root.xml`: `-sS -sV -O --osscan-guess --top-ports 200`;
+  - `nmap_deep_nonroot.xml`: `-sT -sV` run as `nobody` (neither MAC nor OS).
+  The addresses are already anonymous (lab or documentation ranges). No reverse DNS in the lab:
+  `hostname` is covered by an inline XML test.
+- `ip_addr.json` / `ip_route_default.json`: real `ip -j` output, with a `docker0` (excluded)
+  and a `/16` interface (reduced to /24) added to test the filtering rules.
+- `ip -j addr show` **without `-4`**: `-4` drops the `address` field (the MAC), which `self` needs.
+  IPv4 filtering is done on our side.
+
+### Architecture
+- **lib + bin**: `src/lib.rs` exposes the modules and `build_state()`, so `tests/api.rs`
+  tests the real router (`tower::ServiceExt::oneshot`).
+- **SQLite**: a single connection behind a `std::sync::Mutex`, always used inside
+  `spawn_blocking`. No pool: the write volume is tiny and this saves RAM.
+- **Demo data in a separate file** (`constellation-demo.db`): never mixed with a real inventory.
+- Logs are trimmed every 100 inserts (≤ 5 100 lines at worst), scans on every insert (500).
+- quick-xml 0.42: `QName` is now `&str` and `unescape_value` is deprecated in favour of
+  `normalized_value(XmlVersion)`. Elements inside `<hosthint>` are skipped
+  (otherwise they create phantom hosts).
+
+### API: additions and clarifications
+- `POST /api/settings/reset` (the "Réinitialiser aux valeurs d'environnement" button);
+  `GET /api/settings` also returns `detected_subnets` and `env_defaults`.
+- Intervals are in **seconds** in the API (the UI shows minutes). Non-zero minimum: 30 s,
+  maximum 7 days. `deep_top_ports`: 1–1000. CIDRs are stored canonicalized and deduplicated.
+- `GET /api/logs?level=warn` = **minimum** level (warn + error).
+- `type: all` creates **3 rows** (fast, docker, deep), runs them in sequence and returns the id
+  of the first. 409 if any of the three types is already running.
+- Scan statuses: `running | done | error | skipped | interrupted` (`interrupted` is set at
+  startup/shutdown for scans left running).
+- SSE: the first event is always `state {version}` (lets a reconnected client decide whether
+  to reload). If a client falls behind (lag), it receives `state`. `scan` events carry
+  `progress: [done, total]` during a deep scan.
+- `/api/events` is excluded from the 30 s timeout; compression skips `text/event-stream`
+  (tower-http's default predicate).
+- The query-string token is accepted **only** on `/api/events` (401 elsewhere).
+- Login rate limiting uses the TCP IP (`ConnectInfo`); `X-Forwarded-For` is deliberately
+  ignored (spoofable). Behind a reverse proxy all clients share one bucket: documented in phase 5.
+- `/api/*` routes not found return a JSON 404 (no SPA fallback).
+- `DELETE /api/devices/self` is refused (400).
+
+### Ingest rules: decisions not specified in SPEC §4
+- **MAC-less sighting** of an IP already held by a known device on the same network
+  (e.g. a non-root scan after a root scan): it updates that device instead of creating an
+  `ip:` duplicate.
+- **Deep scan**: it only enriches known devices (an unknown IP is ignored and counted). Ports are
+  **merged across the batches of the same run** (a device with several IPs is not overwritten
+  by its last batch). The run's summary is read back from the database. For a container,
+  nmap's OS never replaces the image's OS (`linux/arm64`).
+- **Subnet removed from the settings**: its network is deleted on the next fast scan (cascade),
+  then the hosts left without interfaces are deleted.
+- **Rule 6 in both directions**: the Docker scan also removes the host interfaces that nmap
+  had created for a container IP or MAC (when fast runs before docker).
+- **Stopped container**: we keep its interfaces with `ip = NULL` and `status = offline`, so the
+  map still knows which networks it belongs to.
+- `docker:none` is ignored. `docker:host` is created when a container uses `network_mode=host`.
+- **Display name**: short hostname (before the first `.`), otherwise the main IP. `self`: full hostname.
+- **Category**: `self` → `server`. Containers have no category (the frontend relies on `kind`).
+  There is no `switch` category in the spec: an Omada/TP-Link switch falls under `ap` via its OUI.
+- `last_seen` of an offline interface = the last time it was seen online (basis for the `STALE_DAYS` purge).
+
+### Scans
+- **Non-root detection**: effective UID read from `/proc/self/status` (avoids a `libc` dependency).
+- **`DEEPSCAN_ARGS`**: options that read or write files are refused at startup
+  (`-o*`, `-i*`, `--script*`, `--resume`, `--datadir`, `--excludefile`, …). `-oX -` and the
+  targets are always appended by the binary.
+- **Docker in phase 2**: stub that reports "unavailable" → scan status `skipped`, a single `warn`
+  in the journal; the scheduler then retries only every ≥ 10 min. Bollard arrives in phase 4.
+- A scan's type is freed **as soon as its row is finalized** (fixed race: a client that saw
+  `done` could get a 409 right afterwards).
+- **Demo**: simulated scans last 1.2 s (to make the progress bar visible); deep scan at startup
+  after **10 s** instead of 60 s. Deterministic PRNG (xorshift) so the tests can pin a seed.
+- `tower-http`: `cors` feature removed. In dev, Vite's proxy makes CORS unnecessary.
+
+### Measured
+- Debug build, real nmap on the lab LAN: RSS **15 MB** after fast + deep scans.
+  To be re-measured in release/musl in phase 5.
+- SIGTERM: graceful shutdown, nmap killed (`kill_on_drop`), WAL checkpoint → only the
+  `.db` file remains.

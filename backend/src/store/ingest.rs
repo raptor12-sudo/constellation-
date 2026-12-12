@@ -64,7 +64,10 @@ pub struct DeepSummary {
 
 impl DeepSummary {
     pub fn text(&self) -> String {
-        format!("{} appareil(s) analysé(s), {} port(s) ouvert(s)", self.devices, self.ports)
+        format!(
+            "{} appareil(s) analysé(s), {} port(s) ouvert(s)",
+            self.devices, self.ports
+        )
     }
 }
 
@@ -153,7 +156,9 @@ fn upsert_iface(tx: &Transaction, i: &IfaceIn, now: i64) -> rusqlite::Result<Opt
                 "UPDATE interfaces SET ipv6 = COALESCE(?2, ipv6), mac = COALESCE(?3, mac),
                    vendor = COALESCE(?4, vendor), iface = COALESCE(?5, iface),
                    gateway = COALESCE(?6, gateway), status = ?7, last_seen = ?8 WHERE id = ?1",
-                params![id, i.ipv6, i.mac, i.vendor, i.iface, i.gateway, i.status, now],
+                params![
+                    id, i.ipv6, i.mac, i.vendor, i.iface, i.gateway, i.status, now
+                ],
             )?;
         }
         None => {
@@ -167,7 +172,13 @@ fn upsert_iface(tx: &Transaction, i: &IfaceIn, now: i64) -> rusqlite::Result<Opt
     Ok(prev.map(|(_, s)| s))
 }
 
-fn upsert_host(tx: &Transaction, id: &str, hostname: Option<&str>, vendor: Option<&str>, now: i64) -> rusqlite::Result<()> {
+fn upsert_host(
+    tx: &Transaction,
+    id: &str,
+    hostname: Option<&str>,
+    vendor: Option<&str>,
+    now: i64,
+) -> rusqlite::Result<()> {
     tx.execute(
         "INSERT INTO devices (id, kind, hostname, vendor, status, first_seen, last_seen)
          VALUES (?1, 'host', ?2, ?3, 'online', ?4, ?4)
@@ -194,7 +205,15 @@ fn upsert_self(tx: &Transaction, hostname: Option<&str>, now: i64) -> rusqlite::
 
 /// Rule 1: moves os, ports, first_seen (and deep scan info) from `from` into `to`, then deletes `from`.
 fn merge_into(tx: &Transaction, from: &str, to: &str) -> rusqlite::Result<()> {
-    type Row = (Option<String>, Option<String>, Option<i64>, String, i64, Option<i64>, Option<String>);
+    type Row = (
+        Option<String>,
+        Option<String>,
+        Option<i64>,
+        String,
+        i64,
+        Option<i64>,
+        Option<String>,
+    );
     let row: Option<Row> = tx
         .query_row(
             "SELECT os, os_family, os_accuracy, ports, first_seen, deep_scanned, hostname FROM devices WHERE id = ?1",
@@ -202,7 +221,9 @@ fn merge_into(tx: &Transaction, from: &str, to: &str) -> rusqlite::Result<()> {
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)),
         )
         .optional()?;
-    let Some((os, fam, acc, ports, first_seen, deep, hostname)) = row else { return Ok(()) };
+    let Some((os, fam, acc, ports, first_seen, deep, hostname)) = row else {
+        return Ok(());
+    };
     tx.execute(
         "UPDATE devices SET
            os = COALESCE(os, ?1), os_family = COALESCE(os_family, ?2), os_accuracy = COALESCE(os_accuracy, ?3),
@@ -224,7 +245,12 @@ fn container_identities(tx: &Transaction) -> rusqlite::Result<(HashSet<String>, 
     )?;
     let mut ips = HashSet::new();
     let mut macs = HashSet::new();
-    for row in st.query_map([], |r| Ok((r.get::<_, Option<String>>(0)?, r.get::<_, Option<String>>(1)?)))? {
+    for row in st.query_map([], |r| {
+        Ok((
+            r.get::<_, Option<String>>(0)?,
+            r.get::<_, Option<String>>(1)?,
+        ))
+    })? {
         let (ip, mac) = row?;
         ips.extend(ip);
         macs.extend(mac);
@@ -280,7 +306,18 @@ fn short_hostname(h: &str) -> &str {
 
 /// Recomputes display name and category of every host.
 fn refresh_derived(tx: &Transaction) -> rusqlite::Result<()> {
-    type Row = (String, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, String, Option<String>, Option<String>, Option<String>);
+    type Row = (
+        String,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        String,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    );
     let rows: Vec<Row> = {
         let mut st = tx.prepare(
             "SELECT d.id, d.role, d.hostname, d.vendor, d.os, d.os_family, d.ports, d.name, d.category,
@@ -289,7 +326,18 @@ fn refresh_derived(tx: &Transaction) -> rusqlite::Result<()> {
              FROM devices d WHERE d.kind = 'host'",
         )?;
         st.query_map([], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?, r.get(9)?))
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+                r.get(6)?,
+                r.get(7)?,
+                r.get(8)?,
+                r.get(9)?,
+            ))
         })?
         .collect::<Result<_, _>>()?
     };
@@ -298,7 +346,10 @@ fn refresh_derived(tx: &Transaction) -> rusqlite::Result<()> {
             .map(|v| v.into_iter().map(|p| p.port).collect())
             .unwrap_or_default();
         let name = match role.as_deref() {
-            Some("self") => hostname.clone().or(ip.clone()).unwrap_or_else(|| "Cette machine".into()),
+            Some("self") => hostname
+                .clone()
+                .or(ip.clone())
+                .unwrap_or_else(|| "Cette machine".into()),
             _ => hostname
                 .as_deref()
                 .map(|h| short_hostname(h).to_string())
@@ -318,21 +369,32 @@ fn refresh_derived(tx: &Transaction) -> rusqlite::Result<()> {
             .as_str()
         };
         if old_name.as_deref() != Some(name.as_str()) || old_cat.as_deref() != Some(category) {
-            tx.execute("UPDATE devices SET name = ?2, category = ?3 WHERE id = ?1", params![id, name, category])?;
+            tx.execute(
+                "UPDATE devices SET name = ?2, category = ?3 WHERE id = ?1",
+                params![id, name, category],
+            )?;
         }
     }
     Ok(())
 }
 
 fn device_name(tx: &Transaction, id: &str) -> rusqlite::Result<String> {
-    tx.query_row("SELECT COALESCE(name, id) FROM devices WHERE id = ?1", [id], |r| r.get(0))
-        .optional()
-        .map(|o| o.unwrap_or_else(|| id.to_string()))
+    tx.query_row(
+        "SELECT COALESCE(name, id) FROM devices WHERE id = ?1",
+        [id],
+        |r| r.get(0),
+    )
+    .optional()
+    .map(|o| o.unwrap_or_else(|| id.to_string()))
 }
 
 /// Most specific subnet containing `ip`.
 fn best_subnet(subnets: &[Ipv4Net], ip: Ipv4Addr) -> Option<Ipv4Net> {
-    subnets.iter().filter(|n| n.contains(&ip)).max_by_key(|n| n.prefix_len()).copied()
+    subnets
+        .iter()
+        .filter(|n| n.contains(&ip))
+        .max_by_key(|n| n.prefix_len())
+        .copied()
 }
 
 // ---------------------------------------------------------------- fast
@@ -350,7 +412,12 @@ pub fn ingest_fast(
     // Networks being scanned; subnet networks no longer configured are dropped (cascade).
     let scanned: Vec<String> = r.subnets.iter().map(subnet_network_id).collect();
     for net in &r.subnets {
-        let name = r.local.ifaces.iter().find(|i| net.contains(&i.ip)).map(|i| i.name.clone());
+        let name = r
+            .local
+            .ifaces
+            .iter()
+            .find(|i| net.contains(&i.ip))
+            .map(|i| i.name.clone());
         let gateway = gw.filter(|g| net.contains(g)).map(|g| g.to_string());
         upsert_network(
             &tx,
@@ -378,7 +445,9 @@ pub fn ingest_fast(
     upsert_self(&tx, r.local.hostname.as_deref(), now)?;
     let mut self_keep: HashSet<(String, String)> = HashSet::new();
     for li in &r.local.ifaces {
-        let Some(net) = best_subnet(&r.subnets, li.ip) else { continue };
+        let Some(net) = best_subnet(&r.subnets, li.ip) else {
+            continue;
+        };
         let (net_id, ip) = (subnet_network_id(&net), li.ip.to_string());
         let gateway = gw.filter(|g| net.contains(g)).map(|g| g.to_string());
         upsert_iface(
@@ -412,9 +481,19 @@ pub fn ingest_fast(
             }
         }
     }
-    let self_ips: HashSet<Ipv4Addr> =
-        r.local.all_ips.iter().copied().chain(r.local.ifaces.iter().map(|i| i.ip)).collect();
-    let self_macs: HashSet<&str> = r.local.ifaces.iter().filter_map(|i| i.mac.as_deref()).collect();
+    let self_ips: HashSet<Ipv4Addr> = r
+        .local
+        .all_ips
+        .iter()
+        .copied()
+        .chain(r.local.ifaces.iter().map(|i| i.ip))
+        .collect();
+    let self_macs: HashSet<&str> = r
+        .local
+        .ifaces
+        .iter()
+        .filter_map(|i| i.mac.as_deref())
+        .collect();
 
     // Rule 6: the Docker scan is authoritative for containers.
     let (ctr_ips, ctr_macs) = container_identities(&tx)?;
@@ -432,7 +511,9 @@ pub fn ingest_fast(
         if ctr_ips.contains(&ip) || obs.mac.as_ref().is_some_and(|m| ctr_macs.contains(m)) {
             continue;
         }
-        let Some(net) = best_subnet(&r.subnets, obs.ip) else { continue };
+        let Some(net) = best_subnet(&r.subnets, obs.ip) else {
+            continue;
+        };
         let net_id = subnet_network_id(&net);
 
         let (dev_id, is_new) = match &obs.mac {
@@ -440,7 +521,13 @@ pub fn ingest_fast(
             Some(mac) => {
                 let id = format!("mac:{mac}");
                 let existed = device_exists(&tx, &id)?;
-                upsert_host(&tx, &id, obs.hostname.as_deref(), obs.vendor.as_deref(), now)?;
+                upsert_host(
+                    &tx,
+                    &id,
+                    obs.hostname.as_deref(),
+                    obs.vendor.as_deref(),
+                    now,
+                )?;
                 let ip_id = format!("ip:{ip}");
                 let merged = device_exists(&tx, &ip_id)?;
                 if merged {
@@ -461,7 +548,13 @@ pub fn ingest_fast(
                     .optional()?;
                 let id = known.unwrap_or_else(|| format!("ip:{ip}"));
                 let existed = device_exists(&tx, &id)?;
-                upsert_host(&tx, &id, obs.hostname.as_deref(), obs.vendor.as_deref(), now)?;
+                upsert_host(
+                    &tx,
+                    &id,
+                    obs.hostname.as_deref(),
+                    obs.vendor.as_deref(),
+                    now,
+                )?;
                 (id, !existed)
             }
         };
@@ -511,7 +604,10 @@ pub fn ingest_fast(
             .collect::<Result<_, _>>()?;
         for (id, dev, net, ip) in rows {
             if scanned.contains(&net) && !seen.contains(&(dev, net, ip.unwrap_or_default())) {
-                tx.execute("UPDATE interfaces SET status = 'offline' WHERE id = ?1", [id])?;
+                tx.execute(
+                    "UPDATE interfaces SET status = 'offline' WHERE id = ?1",
+                    [id],
+                )?;
             }
         }
     }
@@ -540,7 +636,12 @@ pub fn ingest_fast(
     for (id, ip) in new_ids {
         if device_exists(&tx, &id)? {
             let name = device_name(&tx, &id)?;
-            summary.new_devices.push(NewDevice { id, kind: "host".into(), name, ip: Some(ip) });
+            summary.new_devices.push(NewDevice {
+                id,
+                kind: "host".into(),
+                name,
+                ip: Some(ip),
+            });
         }
     }
     tx.commit()?;
@@ -549,7 +650,14 @@ pub fn ingest_fast(
 
 // ---------------------------------------------------------------- deep
 
-pub fn ingest_deep(conn: &mut rusqlite::Connection, r: &DeepResult, now: i64) -> anyhow::Result<DeepSummary> {
+/// `run_started`: start of the deep scan this batch belongs to. Ports found earlier in the
+/// same run (another IP of the same device, in another batch) are merged, not overwritten.
+pub fn ingest_deep(
+    conn: &mut rusqlite::Connection,
+    r: &DeepResult,
+    now: i64,
+    run_started: i64,
+) -> anyhow::Result<DeepSummary> {
     let tx = conn.transaction()?;
     struct Acc {
         kind: String,
@@ -565,9 +673,11 @@ pub fn ingest_deep(conn: &mut rusqlite::Connection, r: &DeepResult, now: i64) ->
         let ip = h.obs.ip.to_string();
         let by_mac: Option<(String, String)> = match &h.obs.mac {
             Some(mac) => tx
-                .query_row("SELECT id, kind FROM devices WHERE id = ?1", [format!("mac:{mac}")], |r| {
-                    Ok((r.get(0)?, r.get(1)?))
-                })
+                .query_row(
+                    "SELECT id, kind FROM devices WHERE id = ?1",
+                    [format!("mac:{mac}")],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
                 .optional()?,
             None => None,
         };
@@ -586,9 +696,19 @@ pub fn ingest_deep(conn: &mut rusqlite::Connection, r: &DeepResult, now: i64) ->
             summary.unknown += 1;
             continue;
         };
-        let e = acc.entry(id).or_insert(Acc { kind, ports: vec![], os: None, hostname: None, vendor: None });
+        let e = acc.entry(id).or_insert(Acc {
+            kind,
+            ports: vec![],
+            os: None,
+            hostname: None,
+            vendor: None,
+        });
         for p in &h.ports {
-            if !e.ports.iter().any(|q| q.port == p.port && q.proto == p.proto) {
+            if !e
+                .ports
+                .iter()
+                .any(|q| q.port == p.port && q.proto == p.proto)
+            {
                 e.ports.push(p.clone());
             }
         }
@@ -602,7 +722,26 @@ pub fn ingest_deep(conn: &mut rusqlite::Connection, r: &DeepResult, now: i64) ->
     }
 
     for (id, mut a) in acc {
-        a.ports.sort_by(|x, y| (x.port, &x.proto).cmp(&(y.port, &y.proto)));
+        let earlier: Option<String> = tx
+            .query_row(
+                "SELECT ports FROM devices WHERE id = ?1 AND deep_scanned >= ?2",
+                params![id, run_started],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(prev) = earlier.and_then(|p| serde_json::from_str::<Vec<Port>>(&p).ok()) {
+            for p in prev {
+                if !a
+                    .ports
+                    .iter()
+                    .any(|q| q.port == p.port && q.proto == p.proto)
+                {
+                    a.ports.push(p);
+                }
+            }
+        }
+        a.ports
+            .sort_by(|x, y| (x.port, &x.proto).cmp(&(y.port, &y.proto)));
         summary.devices += 1;
         summary.ports += a.ports.len();
         let ports = serde_json::to_string(&a.ports)?;
@@ -631,6 +770,23 @@ pub fn ingest_deep(conn: &mut rusqlite::Connection, r: &DeepResult, now: i64) ->
     Ok(summary)
 }
 
+/// Totals for a whole deep run (several batches), read back from the database.
+pub fn deep_run_summary(
+    conn: &rusqlite::Connection,
+    run_started: i64,
+) -> anyhow::Result<DeepSummary> {
+    let (devices, ports): (i64, i64) = conn.query_row(
+        "SELECT COUNT(*), COALESCE(SUM(json_array_length(ports)), 0) FROM devices WHERE deep_scanned >= ?1",
+        [run_started],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    Ok(DeepSummary {
+        devices: devices as usize,
+        ports: ports as usize,
+        unknown: 0,
+    })
+}
+
 // ---------------------------------------------------------------- docker
 
 pub fn ingest_docker(
@@ -644,14 +800,23 @@ pub fn ingest_docker(
 
     // Rule 4: self carries the Docker host info.
     let docker_name = r.info.get("name").and_then(Value::as_str);
-    upsert_self(&tx, local.and_then(|l| l.hostname.as_deref()).or(docker_name), now)?;
-    let meta: String = tx.query_row("SELECT meta FROM devices WHERE id = 'self'", [], |r| r.get(0))?;
+    upsert_self(
+        &tx,
+        local.and_then(|l| l.hostname.as_deref()).or(docker_name),
+        now,
+    )?;
+    let meta: String = tx.query_row("SELECT meta FROM devices WHERE id = 'self'", [], |r| {
+        r.get(0)
+    })?;
     let mut meta: Value = serde_json::from_str(&meta).unwrap_or_else(|_| json!({}));
     if !meta.is_object() {
         meta = json!({});
     }
     meta["docker"] = r.info.clone();
-    tx.execute("UPDATE devices SET meta = ?1 WHERE id = 'self'", [meta.to_string()])?;
+    tx.execute(
+        "UPDATE devices SET meta = ?1 WHERE id = 'self'",
+        [meta.to_string()],
+    )?;
 
     // Networks
     let mut keep_nets: HashSet<String> = HashSet::new();
@@ -670,9 +835,22 @@ pub fn ingest_docker(
         )?;
         keep_nets.insert(id);
     }
-    let needs_host = r.containers.iter().any(|c| c.network_mode.as_deref() == Some("host"));
+    let needs_host = r
+        .containers
+        .iter()
+        .any(|c| c.network_mode.as_deref() == Some("host"));
     if needs_host && !keep_nets.contains("docker:host") {
-        upsert_network(&tx, "docker:host", "docker", Some("host"), None, Some("host"), None, &json!({}), now)?;
+        upsert_network(
+            &tx,
+            "docker:host",
+            "docker",
+            Some("host"),
+            None,
+            Some("host"),
+            None,
+            &json!({}),
+            now,
+        )?;
         keep_nets.insert("docker:host".into());
     }
     {
@@ -727,7 +905,11 @@ pub fn ingest_docker(
             params![id, c.name, c.image, os, c.os, c.status, meta.to_string(), now],
         )?;
         tx.execute("DELETE FROM interfaces WHERE device_id = ?1", [&id])?;
-        let status = if c.status == "running" { "online" } else { "offline" };
+        let status = if c.status == "running" {
+            "online"
+        } else {
+            "offline"
+        };
         if c.network_mode.as_deref() == Some("host") {
             upsert_iface(
                 &tx,
@@ -748,7 +930,17 @@ pub fn ingest_docker(
             for n in c.networks.iter().filter(|n| n.network != "none") {
                 let net_id = docker_network_id(&n.network);
                 if !keep_nets.contains(&net_id) {
-                    upsert_network(&tx, &net_id, "docker", Some(&n.network), None, None, None, &json!({}), now)?;
+                    upsert_network(
+                        &tx,
+                        &net_id,
+                        "docker",
+                        Some(&n.network),
+                        None,
+                        None,
+                        None,
+                        &json!({}),
+                        now,
+                    )?;
                     keep_nets.insert(net_id.clone());
                 }
                 upsert_iface(
@@ -805,7 +997,8 @@ pub fn ingest_docker(
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
             .collect::<Result<_, _>>()?;
         for (id, ip, mac) in rows {
-            let is_ctr = ip.is_some_and(|ip| ctr_ips.contains(&ip)) || mac.is_some_and(|m| ctr_macs.contains(&m));
+            let is_ctr = ip.is_some_and(|ip| ctr_ips.contains(&ip))
+                || mac.is_some_and(|m| ctr_macs.contains(&m));
             if is_ctr {
                 tx.execute("DELETE FROM interfaces WHERE id = ?1", [id])?;
             }
@@ -822,7 +1015,10 @@ pub fn ingest_docker(
 mod tests {
     use super::*;
     use crate::{
-        scan::{ContainerNet, ContainerObs, DeepHost, DockerNetwork, HostObs, LocalIface, OsGuess, netinfo, nmap_xml},
+        scan::{
+            ContainerNet, ContainerObs, DeepHost, DockerNetwork, HostObs, LocalIface, OsGuess,
+            netinfo, nmap_xml,
+        },
         store::{query, schema},
     };
     use rusqlite::Connection;
@@ -855,11 +1051,20 @@ mod tests {
     }
 
     fn obs(ip: &str, mac: Option<&str>) -> HostObs {
-        HostObs { ip: ip.parse().unwrap(), mac: mac.map(String::from), vendor: None, hostname: None }
+        HostObs {
+            ip: ip.parse().unwrap(),
+            mac: mac.map(String::from),
+            vendor: None,
+            hostname: None,
+        }
     }
 
     fn fast(hosts: Vec<HostObs>) -> FastResult {
-        FastResult { subnets: vec![net("10.10.20.0/24")], hosts, local: local() }
+        FastResult {
+            subnets: vec![net("10.10.20.0/24")],
+            hosts,
+            local: local(),
+        }
     }
 
     fn dev(c: &Connection, id: &str) -> Option<query::DeviceDto> {
@@ -895,12 +1100,27 @@ mod tests {
         let gw = dev(&c, "mac:02:fc:00:00:00:05").unwrap();
         assert_eq!(gw.role.as_deref(), Some("gateway"));
         assert_eq!(gw.category.as_deref(), Some("router"));
-        assert_eq!(dev(&c, "mac:24:0a:c4:01:02:03").unwrap().category.as_deref(), Some("iot"));
-        assert_eq!(dev(&c, "mac:b8:27:eb:12:34:56").unwrap().category.as_deref(), Some("server"));
+        assert_eq!(
+            dev(&c, "mac:24:0a:c4:01:02:03")
+                .unwrap()
+                .category
+                .as_deref(),
+            Some("iot")
+        );
+        assert_eq!(
+            dev(&c, "mac:b8:27:eb:12:34:56")
+                .unwrap()
+                .category
+                .as_deref(),
+            Some("server")
+        );
 
-        let deep = nmap_xml::parse(include_str!("../../tests/fixtures/nmap_deep_root.xml")).unwrap();
-        let dr = DeepResult { hosts: deep.up_hosts().filter_map(|h| h.to_deep()).collect() };
-        let ds = ingest_deep(&mut c, &dr, 1100).unwrap();
+        let deep =
+            nmap_xml::parse(include_str!("../../tests/fixtures/nmap_deep_root.xml")).unwrap();
+        let dr = DeepResult {
+            hosts: deep.up_hosts().filter_map(|h| h.to_deep()).collect(),
+        };
+        let ds = ingest_deep(&mut c, &dr, 1100, 1100).unwrap();
         assert_eq!((ds.devices, ds.ports, ds.unknown), (4, 9, 0));
         let nas = dev(&c, "mac:00:11:32:aa:bb:01").unwrap();
         assert_eq!(nas.category.as_deref(), Some("nas"));
@@ -908,7 +1128,13 @@ mod tests {
         assert_eq!(nas.os_accuracy, Some(97));
         assert_eq!(nas.deep_scanned, Some(1100));
         assert_eq!(nas.ports.as_array().unwrap().len(), 3);
-        assert_eq!(dev(&c, "mac:00:1b:a9:77:88:99").unwrap().category.as_deref(), Some("printer"));
+        assert_eq!(
+            dev(&c, "mac:00:1b:a9:77:88:99")
+                .unwrap()
+                .category
+                .as_deref(),
+            Some("printer")
+        );
     }
 
     #[test]
@@ -920,13 +1146,29 @@ mod tests {
         let dr = DeepResult {
             hosts: vec![DeepHost {
                 obs: obs("10.10.20.10", None),
-                ports: vec![Port { port: 22, proto: "tcp".into(), service: Some("ssh".into()), product: None, version: None }],
-                os: Some(OsGuess { name: "Linux 6.1".into(), family: Some("Linux".into()), accuracy: Some(95) }),
+                ports: vec![Port {
+                    port: 22,
+                    proto: "tcp".into(),
+                    service: Some("ssh".into()),
+                    product: None,
+                    version: None,
+                }],
+                os: Some(OsGuess {
+                    name: "Linux 6.1".into(),
+                    family: Some("Linux".into()),
+                    accuracy: Some(95),
+                }),
             }],
         };
-        ingest_deep(&mut c, &dr, 1100).unwrap();
+        ingest_deep(&mut c, &dr, 1100, 1100).unwrap();
         // Root discovery now reports the MAC.
-        let s = ingest_fast(&mut c, &fast(vec![obs("10.10.20.10", Some("aa:bb:cc:00:00:10"))]), 2000, 7).unwrap();
+        let s = ingest_fast(
+            &mut c,
+            &fast(vec![obs("10.10.20.10", Some("aa:bb:cc:00:00:10"))]),
+            2000,
+            7,
+        )
+        .unwrap();
         assert!(s.new_devices.is_empty(), "a merge is not a new device");
         assert!(dev(&c, "ip:10.10.20.10").is_none());
         let d = dev(&c, "mac:aa:bb:cc:00:00:10").unwrap();
@@ -940,18 +1182,39 @@ mod tests {
     #[test]
     fn macless_sighting_keeps_known_device() {
         let mut c = db();
-        ingest_fast(&mut c, &fast(vec![obs("10.10.20.10", Some("aa:bb:cc:00:00:10"))]), 1000, 7).unwrap();
+        ingest_fast(
+            &mut c,
+            &fast(vec![obs("10.10.20.10", Some("aa:bb:cc:00:00:10"))]),
+            1000,
+            7,
+        )
+        .unwrap();
         ingest_fast(&mut c, &fast(vec![obs("10.10.20.10", None)]), 1300, 7).unwrap();
         assert!(dev(&c, "ip:10.10.20.10").is_none());
-        assert_eq!(count(&c, "SELECT COUNT(*) FROM devices WHERE kind = 'host'"), 2); // + self
+        assert_eq!(
+            count(&c, "SELECT COUNT(*) FROM devices WHERE kind = 'host'"),
+            2
+        ); // + self
         assert_eq!(dev(&c, "mac:aa:bb:cc:00:00:10").unwrap().status, "online");
     }
 
     #[test]
     fn dhcp_lease_change_replaces_interface() {
         let mut c = db();
-        ingest_fast(&mut c, &fast(vec![obs("10.10.20.50", Some("aa:bb:cc:00:00:50"))]), 1000, 7).unwrap();
-        ingest_fast(&mut c, &fast(vec![obs("10.10.20.51", Some("aa:bb:cc:00:00:50"))]), 1300, 7).unwrap();
+        ingest_fast(
+            &mut c,
+            &fast(vec![obs("10.10.20.50", Some("aa:bb:cc:00:00:50"))]),
+            1000,
+            7,
+        )
+        .unwrap();
+        ingest_fast(
+            &mut c,
+            &fast(vec![obs("10.10.20.51", Some("aa:bb:cc:00:00:50"))]),
+            1300,
+            7,
+        )
+        .unwrap();
         let d = dev(&c, "mac:aa:bb:cc:00:00:50").unwrap();
         assert_eq!(d.interfaces.len(), 1);
         assert_eq!(d.interfaces[0].ip.as_deref(), Some("10.10.20.51"));
@@ -969,7 +1232,10 @@ mod tests {
         let d = dev(&c, "mac:aa:bb:cc:00:00:21").unwrap();
         assert_eq!(d.status, "offline");
         assert_eq!(d.interfaces[0].status, "offline");
-        assert_eq!(d.interfaces[0].last_seen, 1000, "last_seen keeps the last sighting");
+        assert_eq!(
+            d.interfaces[0].last_seen, 1000,
+            "last_seen keeps the last sighting"
+        );
         let s = ingest_fast(&mut c, &fast(vec![a.clone(), b]), 1600, 7).unwrap();
         assert_eq!((s.came_online, s.went_offline), (1, 0));
         // Gone for longer than STALE_DAYS.
@@ -985,7 +1251,10 @@ mod tests {
         let mut c = db();
         let s = ingest_fast(
             &mut c,
-            &fast(vec![obs("10.10.20.5", None), obs("10.10.20.1", Some("00:0d:b9:00:00:01"))]),
+            &fast(vec![
+                obs("10.10.20.5", None),
+                obs("10.10.20.1", Some("00:0d:b9:00:00:01")),
+            ]),
             1000,
             7,
         )
@@ -1005,13 +1274,28 @@ mod tests {
     #[test]
     fn removed_subnet_drops_its_hosts() {
         let mut c = db();
-        let mut fr = fast(vec![obs("10.10.20.20", Some("aa:bb:cc:00:00:20")), obs("10.10.40.7", None)]);
+        let mut fr = fast(vec![
+            obs("10.10.20.20", Some("aa:bb:cc:00:00:20")),
+            obs("10.10.40.7", None),
+        ]);
         fr.subnets.push(net("10.10.40.0/24"));
         ingest_fast(&mut c, &fr, 1000, 7).unwrap();
         assert!(dev(&c, "ip:10.10.40.7").is_some());
-        ingest_fast(&mut c, &fast(vec![obs("10.10.20.20", Some("aa:bb:cc:00:00:20"))]), 1300, 7).unwrap();
+        ingest_fast(
+            &mut c,
+            &fast(vec![obs("10.10.20.20", Some("aa:bb:cc:00:00:20"))]),
+            1300,
+            7,
+        )
+        .unwrap();
         assert!(dev(&c, "ip:10.10.40.7").is_none());
-        assert_eq!(count(&c, "SELECT COUNT(*) FROM networks WHERE id = 'subnet:10.10.40.0/24'"), 0);
+        assert_eq!(
+            count(
+                &c,
+                "SELECT COUNT(*) FROM networks WHERE id = 'subnet:10.10.40.0/24'"
+            ),
+            0
+        );
     }
 
     fn container(name: &str, id: &str, nets: &[(&str, &str, &str)]) -> ContainerObs {
@@ -1043,13 +1327,24 @@ mod tests {
     }
 
     fn dnet(name: &str, cidr: &str) -> DockerNetwork {
-        DockerNetwork { name: name.into(), driver: Some("bridge".into()), cidr: Some(cidr.into()), gateway: None, internal: false }
+        DockerNetwork {
+            name: name.into(),
+            driver: Some("bridge".into()),
+            cidr: Some(cidr.into()),
+            gateway: None,
+            internal: false,
+        }
     }
 
     fn docker_result(containers: Vec<ContainerObs>) -> DockerResult {
         DockerResult {
             info: json!({ "name": "pi5", "server_version": "29.1" }),
-            networks: vec![dnet("bridge", "172.17.0.0/16"), dnet("proxy", "172.20.0.0/16"), dnet("monitoring", "172.21.0.0/16"), dnet("none", "")],
+            networks: vec![
+                dnet("bridge", "172.17.0.0/16"),
+                dnet("proxy", "172.20.0.0/16"),
+                dnet("monitoring", "172.21.0.0/16"),
+                dnet("none", ""),
+            ],
             containers,
         }
     }
@@ -1060,10 +1355,17 @@ mod tests {
         let r = docker_result(vec![container(
             "grafana",
             "abc",
-            &[("bridge", "172.17.0.3", "02:42:ac:11:00:03"), ("proxy", "172.20.0.3", "02:42:ac:14:00:03"), ("monitoring", "172.21.0.3", "02:42:ac:15:00:03")],
+            &[
+                ("bridge", "172.17.0.3", "02:42:ac:11:00:03"),
+                ("proxy", "172.20.0.3", "02:42:ac:14:00:03"),
+                ("monitoring", "172.21.0.3", "02:42:ac:15:00:03"),
+            ],
         )]);
         let s = ingest_docker(&mut c, &r, Some(&local()), 1000).unwrap();
-        assert_eq!((s.containers, s.running, s.networks, s.new_devices.len()), (1, 1, 3, 1));
+        assert_eq!(
+            (s.containers, s.running, s.networks, s.new_devices.len()),
+            (1, 1, 3, 1)
+        );
         let g = dev(&c, "ctr:grafana").unwrap();
         assert_eq!(g.interfaces.len(), 3);
         let macs: HashSet<_> = g.interfaces.iter().filter_map(|i| i.mac.clone()).collect();
@@ -1072,17 +1374,32 @@ mod tests {
         assert_eq!(g.meta["compose_project"], "homelab");
         let me = dev(&c, "self").unwrap();
         assert_eq!(me.meta["docker"]["server_version"], "29.1");
-        assert_eq!(count(&c, "SELECT COUNT(*) FROM networks WHERE id = 'docker:none'"), 0);
+        assert_eq!(
+            count(&c, "SELECT COUNT(*) FROM networks WHERE id = 'docker:none'"),
+            0
+        );
     }
 
     #[test]
     fn recreated_container_keeps_history_and_removed_ones_go() {
         let mut c = db();
-        let a = container("caddy", "id1", &[("proxy", "172.20.0.2", "02:42:ac:14:00:02")]);
-        let b = container("adguard", "id2", &[("bridge", "172.17.0.2", "02:42:ac:11:00:02")]);
+        let a = container(
+            "caddy",
+            "id1",
+            &[("proxy", "172.20.0.2", "02:42:ac:14:00:02")],
+        );
+        let b = container(
+            "adguard",
+            "id2",
+            &[("bridge", "172.17.0.2", "02:42:ac:11:00:02")],
+        );
         ingest_docker(&mut c, &docker_result(vec![a, b]), None, 1000).unwrap();
         // compose down/up: new Docker ID and IP, same name; adguard removed.
-        let a2 = container("caddy", "id9", &[("proxy", "172.20.0.9", "02:42:ac:14:00:09")]);
+        let a2 = container(
+            "caddy",
+            "id9",
+            &[("proxy", "172.20.0.9", "02:42:ac:14:00:09")],
+        );
         let s = ingest_docker(&mut c, &docker_result(vec![a2]), None, 2000).unwrap();
         assert_eq!((s.removed, s.new_devices.len()), (1, 0));
         let d = dev(&c, "ctr:caddy").unwrap();
@@ -1122,33 +1439,114 @@ mod tests {
         ingest_fast(&mut c, &fr, 1000, 7).unwrap();
         assert!(dev(&c, "mac:02:42:ac:14:00:03").is_some());
         // ...the Docker scan wins and removes it...
-        ingest_docker(&mut c, &docker_result(vec![container("grafana", "g", &[("proxy", "172.20.0.3", "02:42:ac:14:00:03")])]), None, 1100).unwrap();
+        ingest_docker(
+            &mut c,
+            &docker_result(vec![container(
+                "grafana",
+                "g",
+                &[("proxy", "172.20.0.3", "02:42:ac:14:00:03")],
+            )]),
+            None,
+            1100,
+        )
+        .unwrap();
         assert!(dev(&c, "mac:02:42:ac:14:00:03").is_none());
         // ...and later fast scans ignore it.
         let s = ingest_fast(&mut c, &fr, 1200, 7).unwrap();
         assert!(s.new_devices.is_empty());
         assert!(dev(&c, "mac:02:42:ac:14:00:03").is_none());
-        assert_eq!(count(&c, "SELECT COUNT(*) FROM devices WHERE kind = 'host'"), 1); // self only
+        assert_eq!(
+            count(&c, "SELECT COUNT(*) FROM devices WHERE kind = 'host'"),
+            1
+        ); // self only
     }
 
     #[test]
     fn deep_on_container_keeps_image_os() {
         let mut c = db();
-        ingest_docker(&mut c, &docker_result(vec![container("caddy", "c", &[("proxy", "172.20.0.2", "02:42:ac:14:00:02")])]), None, 1000).unwrap();
+        ingest_docker(
+            &mut c,
+            &docker_result(vec![container(
+                "caddy",
+                "c",
+                &[("proxy", "172.20.0.2", "02:42:ac:14:00:02")],
+            )]),
+            None,
+            1000,
+        )
+        .unwrap();
         let dr = DeepResult {
             hosts: vec![DeepHost {
                 obs: obs("172.20.0.2", None),
-                ports: vec![Port { port: 443, proto: "tcp".into(), service: Some("https".into()), product: None, version: None }],
-                os: Some(OsGuess { name: "Linux 5.x".into(), family: Some("Linux".into()), accuracy: Some(90) }),
+                ports: vec![Port {
+                    port: 443,
+                    proto: "tcp".into(),
+                    service: Some("https".into()),
+                    product: None,
+                    version: None,
+                }],
+                os: Some(OsGuess {
+                    name: "Linux 5.x".into(),
+                    family: Some("Linux".into()),
+                    accuracy: Some(90),
+                }),
             }],
         };
-        let s = ingest_deep(&mut c, &dr, 1100).unwrap();
+        let s = ingest_deep(&mut c, &dr, 1100, 1100).unwrap();
         assert_eq!(s.ports, 1);
         let d = dev(&c, "ctr:caddy").unwrap();
         assert_eq!(d.os.as_deref(), Some("linux/arm64"));
         assert_eq!(d.ports.as_array().unwrap().len(), 1);
+        // Another IP of the same container in a later batch of the same run: merged.
+        let dr2 = DeepResult {
+            hosts: vec![DeepHost {
+                obs: obs("172.20.0.2", None),
+                ports: vec![Port {
+                    port: 80,
+                    proto: "tcp".into(),
+                    service: Some("http".into()),
+                    product: None,
+                    version: None,
+                }],
+                os: None,
+            }],
+        };
+        ingest_deep(&mut c, &dr2, 1105, 1100).unwrap();
+        assert_eq!(
+            dev(&c, "ctr:caddy")
+                .unwrap()
+                .ports
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+        assert_eq!(deep_run_summary(&c, 1100).unwrap().ports, 2);
+        // A new run starts from scratch.
+        ingest_deep(&mut c, &dr2, 5000, 5000).unwrap();
+        assert_eq!(
+            dev(&c, "ctr:caddy")
+                .unwrap()
+                .ports
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
         // A host unknown to the inventory is not created by a deep scan.
-        let s = ingest_deep(&mut c, &DeepResult { hosts: vec![DeepHost { obs: obs("10.9.9.9", None), ports: vec![], os: None }] }, 1200).unwrap();
+        let s = ingest_deep(
+            &mut c,
+            &DeepResult {
+                hosts: vec![DeepHost {
+                    obs: obs("10.9.9.9", None),
+                    ports: vec![],
+                    os: None,
+                }],
+            },
+            1200,
+            1200,
+        )
+        .unwrap();
         assert_eq!(s.unknown, 1);
     }
 }

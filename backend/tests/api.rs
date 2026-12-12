@@ -1,0 +1,536 @@
+//! HTTP integration tests, driven by the demo scanner (SPEC §13).
+
+use std::{collections::HashMap, time::Duration};
+
+use axum::{
+    Router,
+    body::{Body, to_bytes},
+    http::{Request, StatusCode, header},
+};
+use constellation::{api, auth::Auth, build_state, config::Config, store::Store};
+use serde_json::{Value, json};
+use tower::ServiceExt;
+
+fn config(extra: &[(&str, &str)]) -> Config {
+    let mut m: HashMap<String, String> = [("DEMO", "true"), ("DATA_DIR", "/nonexistent")]
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+    m.extend(extra.iter().map(|(k, v)| (k.to_string(), v.to_string())));
+    Config::from_lookup(|k| m.get(k).cloned()).unwrap()
+}
+
+fn app_with(auth: Auth, pacing: Duration) -> Router {
+    let store = Store::open_in_memory().unwrap();
+    api::router(build_state(config(&[]), store, auth, pacing).unwrap())
+}
+
+fn app() -> Router {
+    app_with(Auth::disabled(), Duration::ZERO)
+}
+
+async fn call(
+    app: &Router,
+    method: &str,
+    uri: &str,
+    body: Option<Value>,
+    token: Option<&str>,
+) -> (StatusCode, Value) {
+    let mut req = Request::builder().method(method).uri(uri);
+    if let Some(t) = token {
+        req = req.header(header::AUTHORIZATION, format!("Bearer {t}"));
+    }
+    let req = match body {
+        Some(b) => req
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(b.to_string())),
+        None => req.body(Body::empty()),
+    }
+    .unwrap();
+    let res = app.clone().oneshot(req).await.unwrap();
+    let status = res.status();
+    let bytes = to_bytes(res.into_body(), 4 << 20).await.unwrap();
+    let v = serde_json::from_slice(&bytes)
+        .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&bytes).into()));
+    (status, v)
+}
+
+async fn wait_idle(app: &Router, token: Option<&str>) {
+    for _ in 0..200 {
+        let (_, s) = call(app, "GET", "/api/scans?limit=10", None, token).await;
+        if s.as_array()
+            .is_some_and(|a| a.iter().all(|r| r["status"] != "running"))
+        {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("scans did not finish");
+}
+
+#[tokio::test]
+async fn health_is_public() {
+    let (st, v) = call(&app(), "GET", "/api/health", None, None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(v["status"], "ok");
+    assert_eq!(v["demo"], true);
+}
+
+#[tokio::test]
+async fn demo_full_scan_populates_state() {
+    let app = app();
+    let (st, v) = call(
+        &app,
+        "POST",
+        "/api/scans",
+        Some(json!({ "type": "all" })),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::ACCEPTED);
+    assert!(v["scan_id"].as_i64().is_some());
+    wait_idle(&app, None).await;
+
+    let (st, s) = call(&app, "GET", "/api/state", None, None).await;
+    assert_eq!(st, StatusCode::OK);
+    let devices = s["devices"].as_array().unwrap();
+    let hosts: Vec<&Value> = devices.iter().filter(|d| d["kind"] == "host").collect();
+    let ctrs: Vec<&Value> = devices
+        .iter()
+        .filter(|d| d["kind"] == "container")
+        .collect();
+    assert_eq!(hosts.len(), 14, "13 demo devices + self");
+    assert_eq!(ctrs.len(), 8);
+    assert_eq!(s["stats"]["hosts"], 14);
+    assert_eq!(s["stats"]["containers"], 8);
+    assert!(s["stats"]["open_ports"].as_u64().unwrap() > 30);
+
+    // Networks: the LAN and the Docker networks.
+    let nets: Vec<&str> = s["networks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| n["id"].as_str().unwrap())
+        .collect();
+    for n in [
+        "subnet:10.10.20.0/24",
+        "docker:bridge",
+        "docker:proxy",
+        "docker:monitoring",
+        "docker:host",
+    ] {
+        assert!(nets.contains(&n), "{n} missing");
+    }
+
+    // A container on 3 networks has 3 interfaces with distinct IPs and MACs.
+    let omada = ctrs
+        .iter()
+        .find(|d| d["id"] == "ctr:omada-controller")
+        .unwrap();
+    let ifs = omada["interfaces"].as_array().unwrap();
+    assert_eq!(ifs.len(), 3);
+    let macs: std::collections::HashSet<&str> =
+        ifs.iter().filter_map(|i| i["mac"].as_str()).collect();
+    assert_eq!(macs.len(), 3);
+
+    // Roles, categories, OS and ports from the deep scan.
+    let gw = hosts.iter().find(|d| d["role"] == "gateway").unwrap();
+    assert_eq!(gw["category"], "router");
+    let me = hosts.iter().find(|d| d["id"] == "self").unwrap();
+    assert_eq!(me["meta"]["docker"]["server_version"], "29.1.2");
+    let nas = hosts.iter().find(|d| d["name"] == "nas").unwrap();
+    assert_eq!(nas["category"], "nas");
+    assert_eq!(nas["ports"].as_array().unwrap().len(), 6);
+    assert!(nas["os"].as_str().unwrap().contains("Linux"));
+
+    // Last scans are reported.
+    for t in ["fast", "deep", "docker"] {
+        assert_eq!(s["scans"]["last"][t]["status"], "done", "{t}");
+    }
+    assert!(s["version"].as_u64().unwrap() > 1);
+
+    // Device detail and journal.
+    let (st, d) = call(&app, "GET", "/api/devices/ctr:grafana", None, None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(d["interfaces"].as_array().unwrap().len(), 2);
+    let (_, logs) = call(&app, "GET", "/api/logs?limit=500", None, None).await;
+    assert!(
+        logs.as_array()
+            .unwrap()
+            .iter()
+            .any(|l| l["message"].as_str().unwrap().contains("Nouvel appareil"))
+    );
+}
+
+#[tokio::test]
+async fn concurrent_scan_of_same_type_conflicts() {
+    let app = app_with(Auth::disabled(), Duration::from_millis(300));
+    let (st, _) = call(
+        &app,
+        "POST",
+        "/api/scans",
+        Some(json!({ "type": "fast" })),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::ACCEPTED);
+    let (st, v) = call(
+        &app,
+        "POST",
+        "/api/scans",
+        Some(json!({ "type": "fast" })),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::CONFLICT);
+    assert!(v["error"].as_str().unwrap().contains("déjà en cours"));
+    // `all` includes fast, so it conflicts too; docker alone does not.
+    let (st, _) = call(
+        &app,
+        "POST",
+        "/api/scans",
+        Some(json!({ "type": "all" })),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::CONFLICT);
+    let (st, _) = call(
+        &app,
+        "POST",
+        "/api/scans",
+        Some(json!({ "type": "docker" })),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::ACCEPTED);
+    wait_idle(&app, None).await;
+    let (st, _) = call(
+        &app,
+        "POST",
+        "/api/scans",
+        Some(json!({ "type": "fast" })),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::ACCEPTED);
+}
+
+#[tokio::test]
+async fn scan_request_validation() {
+    let app = app();
+    let bad = [
+        json!({ "type": "deep", "targets": ["10.0.0.1; rm -rf /"] }),
+        json!({ "type": "deep", "targets": ["10.0.0.0/24"] }),
+        json!({ "type": "deep", "targets": [] }),
+        json!({ "type": "fast", "targets": ["10.0.0.1"] }),
+    ];
+    for b in bad {
+        let (st, _) = call(&app, "POST", "/api/scans", Some(b.clone()), None).await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "{b}");
+    }
+    let (st, _) = call(
+        &app,
+        "POST",
+        "/api/scans",
+        Some(json!({ "type": "nope" })),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+    let (st, _) = call(
+        &app,
+        "POST",
+        "/api/scans",
+        Some(json!({ "type": "deep", "targets": ["10.10.20.10"] })),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::ACCEPTED);
+}
+
+#[tokio::test]
+async fn settings_validation_persistence_and_reset() {
+    let app = app();
+    let (_, s) = call(&app, "GET", "/api/settings", None, None).await;
+    assert_eq!(s["intervals"]["fast"], 300);
+    assert_eq!(s["detected_subnets"][0], "10.10.20.0/24");
+
+    let mut body = json!({
+        "subnets": ["10.10.20.7/24", "10.10.40.0/24"],
+        "intervals": { "fast": 120, "deep": 0, "docker": 60 },
+        "enabled": { "fast": true, "deep": false, "docker": true },
+        "deep_top_ports": 100,
+        "deep_containers": false
+    });
+    let (st, v) = call(&app, "PUT", "/api/settings", Some(body.clone()), None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(v["subnets"], json!(["10.10.20.0/24", "10.10.40.0/24"]));
+    let (_, s) = call(&app, "GET", "/api/state", None, None).await;
+    assert_eq!(s["settings"]["intervals"]["fast"], 120);
+
+    for (field, value) in [
+        ("subnets", json!(["10.0.0.0/8"])),
+        ("subnets", json!(["pas-un-cidr"])),
+        (
+            "subnets",
+            json!(
+                (0..17)
+                    .map(|i| format!("10.0.{i}.0/24"))
+                    .collect::<Vec<_>>()
+            ),
+        ),
+        ("deep_top_ports", json!(0)),
+    ] {
+        let mut b = body.clone();
+        b[field] = value;
+        let (st, v) = call(&app, "PUT", "/api/settings", Some(b), None).await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "{v}");
+    }
+    body["intervals"]["fast"] = json!(5);
+    let (st, _) = call(&app, "PUT", "/api/settings", Some(body), None).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    let (st, v) = call(&app, "POST", "/api/settings/reset", None, None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(v["subnets"], json!([]));
+    assert_eq!(v["intervals"]["fast"], 300);
+}
+
+#[tokio::test]
+async fn export_delete_and_logs() {
+    let app = app();
+    call(
+        &app,
+        "POST",
+        "/api/scans",
+        Some(json!({ "type": "all" })),
+        None,
+    )
+    .await;
+    wait_idle(&app, None).await;
+
+    let (st, rows) = call(&app, "GET", "/api/export?format=json", None, None).await;
+    assert_eq!(st, StatusCode::OK);
+    let (_, s) = call(&app, "GET", "/api/state", None, None).await;
+    assert_eq!(
+        rows.as_array().unwrap().len() as u64,
+        s["stats"]["interfaces"].as_u64().unwrap()
+    );
+    let (st, csv) = call(&app, "GET", "/api/export?format=csv", None, None).await;
+    assert_eq!(st, StatusCode::OK);
+    let csv = csv.as_str().unwrap();
+    assert!(csv.starts_with("device_id,kind,name"));
+    assert_eq!(csv.lines().count() - 1, rows.as_array().unwrap().len());
+    let (st, _) = call(&app, "GET", "/api/export?format=xml", None, None).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    let (st, _) = call(&app, "DELETE", "/api/devices/ctr:portainer", None, None).await;
+    assert_eq!(st, StatusCode::NO_CONTENT);
+    let (st, _) = call(&app, "GET", "/api/devices/ctr:portainer", None, None).await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+    let (st, _) = call(&app, "DELETE", "/api/devices/self", None, None).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    let (_, all) = call(&app, "GET", "/api/logs?limit=1000", None, None).await;
+    let all = all.as_array().unwrap();
+    assert!(
+        all.iter()
+            .any(|l| l["message"] == "Appareil oublié : portainer")
+    );
+    let last_id = all.last().unwrap()["id"].as_i64().unwrap();
+    let (_, after) = call(
+        &app,
+        "GET",
+        &format!("/api/logs?after_id={last_id}"),
+        None,
+        None,
+    )
+    .await;
+    assert!(after.as_array().unwrap().is_empty());
+    let (st, _) = call(&app, "GET", "/api/logs?level=debug", None, None).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let (_, warns) = call(&app, "GET", "/api/logs?level=warn", None, None).await;
+    assert!(
+        warns
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|l| l["level"] != "info")
+    );
+
+    let (st, _) = call(&app, "GET", "/api/nope", None, None).await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn authentication_flow() {
+    let app = app_with(
+        Auth::with_plain_password(
+            "admin",
+            "hunter42",
+            b"test-secret-test-secret-test-sec",
+            3600,
+        ),
+        Duration::ZERO,
+    );
+
+    let (st, v) = call(&app, "GET", "/api/auth/config", None, None).await;
+    assert_eq!((st, v["enabled"].as_bool()), (StatusCode::OK, Some(true)));
+    assert_eq!(
+        call(&app, "GET", "/api/health", None, None).await.0,
+        StatusCode::OK
+    );
+    for uri in [
+        "/api/state",
+        "/api/auth/me",
+        "/api/logs",
+        "/api/settings",
+        "/api/export",
+        "/api/events",
+    ] {
+        assert_eq!(
+            call(&app, "GET", uri, None, None).await.0,
+            StatusCode::UNAUTHORIZED,
+            "{uri}"
+        );
+    }
+    assert_eq!(
+        call(&app, "GET", "/api/state", None, Some("forged.token"))
+            .await
+            .0,
+        StatusCode::UNAUTHORIZED
+    );
+
+    let (st, _) = call(
+        &app,
+        "POST",
+        "/api/auth/login",
+        Some(json!({ "username": "admin", "password": "nope" })),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+    let (st, v) = call(
+        &app,
+        "POST",
+        "/api/auth/login",
+        Some(json!({ "username": "admin", "password": "hunter42" })),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let token = v["token"].as_str().unwrap().to_string();
+    assert!(v["expires_at"].as_i64().unwrap() > 0);
+
+    let (st, me) = call(&app, "GET", "/api/auth/me", None, Some(&token)).await;
+    assert_eq!(
+        (st, me["username"].as_str()),
+        (StatusCode::OK, Some("admin"))
+    );
+    assert_eq!(
+        call(&app, "GET", "/api/state", None, Some(&token)).await.0,
+        StatusCode::OK
+    );
+
+    // The query-string token is only accepted by the SSE endpoint.
+    assert_eq!(
+        call(
+            &app,
+            "GET",
+            &format!("/api/state?token={token}"),
+            None,
+            None
+        )
+        .await
+        .0,
+        StatusCode::UNAUTHORIZED
+    );
+    let res = app
+        .clone()
+        .oneshot(
+            Request::get(format!("/api/events?token={token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(res.headers()[header::CONTENT_TYPE], "text/event-stream");
+}
+
+#[tokio::test]
+async fn brute_force_is_rate_limited() {
+    let app = app_with(
+        Auth::with_plain_password(
+            "admin",
+            "hunter42",
+            b"test-secret-test-secret-test-sec",
+            3600,
+        ),
+        Duration::ZERO,
+    );
+    let bad = json!({ "username": "admin", "password": "x" });
+    for _ in 0..4 {
+        assert_eq!(
+            call(&app, "POST", "/api/auth/login", Some(bad.clone()), None)
+                .await
+                .0,
+            StatusCode::UNAUTHORIZED
+        );
+    }
+    assert_eq!(
+        call(&app, "POST", "/api/auth/login", Some(bad), None)
+            .await
+            .0,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    // Even the right password is refused while locked out.
+    let good = json!({ "username": "admin", "password": "hunter42" });
+    assert_eq!(
+        call(&app, "POST", "/api/auth/login", Some(good), None)
+            .await
+            .0,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+}
+
+#[tokio::test]
+async fn sse_sends_current_state_version_first() {
+    use futures_util::StreamExt;
+    let app = app();
+    let res = app
+        .clone()
+        .oneshot(Request::get("/api/events").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let mut body = res.into_body().into_data_stream();
+    let first = tokio::time::timeout(Duration::from_secs(2), body.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let text = String::from_utf8_lossy(&first);
+    assert!(
+        text.starts_with("event: state\ndata: {\"version\":"),
+        "{text}"
+    );
+
+    // A scan produces scan + log events on the stream.
+    call(
+        &app,
+        "POST",
+        "/api/scans",
+        Some(json!({ "type": "docker" })),
+        None,
+    )
+    .await;
+    let mut seen = String::new();
+    while !(seen.contains("event: scan") && seen.contains("event: log")) {
+        let chunk = tokio::time::timeout(Duration::from_secs(2), body.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        seen.push_str(&String::from_utf8_lossy(&chunk));
+    }
+}

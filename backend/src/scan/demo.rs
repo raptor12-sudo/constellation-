@@ -1,1 +1,648 @@
-//! Scanner component (demo). Implemented in phase 2/4.
+//! Simulated network for `DEMO=true`: no nmap, no Docker. Produces the same result
+//! structures as the real scanners so the whole ingest pipeline is exercised.
+
+use std::net::Ipv4Addr;
+
+use ipnet::Ipv4Net;
+use serde_json::json;
+
+use super::{
+    ContainerNet, ContainerObs, DeepHost, DeepResult, DockerNetwork, DockerResult, FastResult,
+    HostObs, LocalIface, LocalInfo, OsGuess, Port,
+};
+
+/// Tiny deterministic PRNG (xorshift64*), so tests can pin a seed.
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        let mut x = self.0;
+        x ^= x >> 12;
+        x ^= x << 25;
+        x ^= x >> 27;
+        self.0 = x;
+        x.wrapping_mul(0x2545_F491_4F6C_DD1D)
+    }
+    /// True with probability `p` (0..=1).
+    fn chance(&mut self, p: f64) -> bool {
+        (self.next() % 10_000) as f64 / 10_000.0 < p
+    }
+    fn pick(&mut self, n: usize) -> usize {
+        (self.next() % n.max(1) as u64) as usize
+    }
+}
+
+#[derive(Clone)]
+struct DemoHost {
+    ip: u8,
+    mac: &'static str,
+    vendor: &'static str,
+    hostname: &'static str,
+    ports: &'static [(u16, &'static str, &'static str)],
+    os: Option<(&'static str, &'static str, i64)>,
+    flaky: bool,
+    online: bool,
+}
+
+#[derive(Clone)]
+struct DemoCtr {
+    name: &'static str,
+    image: &'static str,
+    nets: &'static [(&'static str, u8)],
+    ports: &'static [(u16, &'static str, &'static str)],
+    published: &'static [&'static str],
+    host_mode: bool,
+    running: bool,
+    health: Option<&'static str>,
+}
+
+pub const SUBNET: &str = "10.10.20.0/24";
+const SELF_IP: Ipv4Addr = Ipv4Addr::new(10, 10, 20, 5);
+
+macro_rules! host {
+    ($ip:expr, $mac:expr, $vendor:expr, $host:expr, [$($p:expr),*], $os:expr, $flaky:expr) => {
+        DemoHost { ip: $ip, mac: $mac, vendor: $vendor, hostname: $host, ports: &[$($p),*], os: $os, flaky: $flaky, online: true }
+    };
+}
+
+fn base_hosts() -> Vec<DemoHost> {
+    vec![
+        host!(
+            1,
+            "00:0d:b9:5a:10:01",
+            "Deciso B.V.",
+            "opnsense.home.lan",
+            [
+                (22, "ssh", "OpenSSH"),
+                (53, "domain", "Unbound"),
+                (80, "http", "lighttpd"),
+                (443, "https", "lighttpd")
+            ],
+            Some(("FreeBSD 13.2 - 14.0", "FreeBSD", 96)),
+            false
+        ),
+        host!(
+            2,
+            "50:3d:d1:20:00:02",
+            "TP-Link Corporation Limited",
+            "sw-omada-core",
+            [(22, "ssh", "Dropbear sshd"), (443, "https", "Omada")],
+            Some(("Linux 4.4", "Linux", 92)),
+            false
+        ),
+        host!(
+            3,
+            "50:3d:d1:20:00:03",
+            "TP-Link Corporation Limited",
+            "eap-salon",
+            [(22, "ssh", "Dropbear sshd"), (443, "https", "Omada EAP")],
+            Some(("Linux 3.10 - 4.11", "Linux", 90)),
+            false
+        ),
+        host!(
+            10,
+            "00:11:32:aa:bb:10",
+            "Synology Incorporated",
+            "nas.home.lan",
+            [
+                (22, "ssh", "OpenSSH"),
+                (80, "http", "nginx"),
+                (443, "https", "nginx"),
+                (445, "microsoft-ds", "Samba smbd"),
+                (5000, "http", "Synology DSM"),
+                (5001, "https", "Synology DSM")
+            ],
+            Some(("Linux 4.4", "Linux", 97)),
+            false
+        ),
+        host!(
+            20,
+            "00:1b:a9:77:88:20",
+            "Brother Industries",
+            "brother-hl-l2350",
+            [
+                (80, "http", "Debut embedded httpd"),
+                (443, "https", "Debut embedded httpd"),
+                (515, "printer", ""),
+                (631, "ipp", "CUPS"),
+                (9100, "jetdirect", "")
+            ],
+            Some(("Brother HL printer", "embedded", 93)),
+            false
+        ),
+        host!(
+            30,
+            "a4:83:e7:30:00:30",
+            "Apple",
+            "iphone-awa",
+            [(62078, "iphone-sync", "")],
+            Some(("Apple iOS 17", "iOS", 91)),
+            true
+        ),
+        host!(
+            31,
+            "8c:79:f5:31:00:31",
+            "Samsung Electronics",
+            "galaxy-s24",
+            [],
+            Some(("Android 14", "Android", 88)),
+            true
+        ),
+        host!(
+            32,
+            "64:cc:2e:32:00:32",
+            "Xiaomi Communications",
+            "redmi-note-13",
+            [],
+            Some(("Android 13", "Android", 85)),
+            true
+        ),
+        host!(
+            40,
+            "d4:81:d7:40:00:40",
+            "Dell Inc.",
+            "pc-bureau",
+            [
+                (135, "msrpc", "Microsoft Windows RPC"),
+                (139, "netbios-ssn", ""),
+                (445, "microsoft-ds", ""),
+                (3389, "ms-wbt-server", "Microsoft Terminal Services")
+            ],
+            Some(("Microsoft Windows 11 22H2", "Windows", 96)),
+            true
+        ),
+        host!(
+            41,
+            "3c:22:fb:41:00:41",
+            "Apple",
+            "macbook-air",
+            [(22, "ssh", "OpenSSH"), (5000, "rtsp", "AirTunes")],
+            Some(("Apple macOS 14 (Sonoma)", "Mac OS X", 94)),
+            true
+        ),
+        host!(
+            50,
+            "d8:3a:dd:50:00:50",
+            "Raspberry Pi Trading Ltd",
+            "pihole",
+            [
+                (22, "ssh", "OpenSSH"),
+                (53, "domain", "dnsmasq"),
+                (80, "http", "lighttpd")
+            ],
+            Some(("Linux 6.1", "Linux", 97)),
+            false
+        ),
+        host!(
+            60,
+            "24:0a:c4:60:00:60",
+            "Espressif Inc.",
+            "esp-salon-temp",
+            [(80, "http", "ESPHome")],
+            Some(("lwIP", "embedded", 80)),
+            false
+        ),
+        host!(
+            61,
+            "24:0a:c4:61:00:61",
+            "Espressif Inc.",
+            "esp-arrosage",
+            [(80, "http", "ESPHome")],
+            Some(("lwIP", "embedded", 80)),
+            true
+        ),
+    ]
+}
+
+fn pool_hosts() -> Vec<DemoHost> {
+    vec![
+        host!(
+            70,
+            "f4:f5:d8:70:00:70",
+            "Google",
+            "chromecast-salon",
+            [(8008, "http", ""), (8009, "ajp13", "")],
+            Some(("Linux 4.9", "Linux", 89)),
+            false
+        ),
+        host!(
+            71,
+            "fc:03:9f:71:00:71",
+            "Samsung Electronics",
+            "tv-samsung",
+            [(1900, "upnp", ""), (8001, "http", ""), (8009, "ajp13", "")],
+            Some(("Tizen 7", "Linux", 84)),
+            false
+        ),
+        host!(
+            72,
+            "44:17:93:72:00:72",
+            "Shelly",
+            "shelly-plug-bureau",
+            [(80, "http", "Shelly")],
+            None,
+            false
+        ),
+        host!(
+            73,
+            "bc:ba:c2:73:00:73",
+            "Hikvision",
+            "cam-entree",
+            [(80, "http", "Hikvision"), (554, "rtsp", "Hikvision RTSP")],
+            Some(("Linux 3.0", "Linux", 90)),
+            false
+        ),
+        host!(
+            74,
+            "a4:83:e7:74:00:74",
+            "Apple",
+            "ipad-maison",
+            [],
+            Some(("Apple iPadOS 17", "iOS", 88)),
+            true
+        ),
+    ]
+}
+
+fn containers() -> Vec<DemoCtr> {
+    let c = |name, image, nets, ports, published, host_mode| DemoCtr {
+        name,
+        image,
+        nets,
+        ports,
+        published,
+        host_mode,
+        running: true,
+        health: None,
+    };
+    vec![
+        c(
+            "caddy",
+            "caddy:2.10",
+            &[("proxy", 2), ("bridge", 2)][..],
+            &[(80, "http", "Caddy"), (443, "https", "Caddy")][..],
+            &["0.0.0.0:80->80/tcp", "0.0.0.0:443->443/tcp"][..],
+            false,
+        ),
+        c(
+            "adguard",
+            "adguard/adguardhome:v0.107",
+            &[("bridge", 3), ("proxy", 3)][..],
+            &[
+                (53, "domain", "AdGuard Home"),
+                (3000, "http", "AdGuard Home"),
+            ][..],
+            &["0.0.0.0:53->53/udp"][..],
+            false,
+        ),
+        c(
+            "portainer",
+            "portainer/portainer-ce:2.27",
+            &[("bridge", 4)][..],
+            &[(9443, "https", "Portainer")][..],
+            &["0.0.0.0:9443->9443/tcp"][..],
+            false,
+        ),
+        c(
+            "grafana",
+            "grafana/grafana:12.3",
+            &[("proxy", 5), ("monitoring", 5)][..],
+            &[(3000, "http", "Grafana")][..],
+            &[][..],
+            false,
+        ),
+        c(
+            "prometheus",
+            "prom/prometheus:v3.8",
+            &[("monitoring", 6), ("proxy", 6)][..],
+            &[(9090, "http", "Prometheus")][..],
+            &[][..],
+            false,
+        ),
+        c(
+            "node-exporter",
+            "prom/node-exporter:v1.10",
+            &[("monitoring", 7)][..],
+            &[(9100, "http", "Node Exporter")][..],
+            &[][..],
+            false,
+        ),
+        c(
+            "homeassistant",
+            "ghcr.io/home-assistant/home-assistant:2026.12",
+            &[][..],
+            &[(8123, "http", "Home Assistant")][..],
+            &[][..],
+            true,
+        ),
+        c(
+            "omada-controller",
+            "mbentley/omada-controller:5.15",
+            &[("bridge", 9), ("proxy", 9), ("monitoring", 9)][..],
+            &[
+                (8043, "https", "Omada Controller"),
+                (8088, "http", "Omada Controller"),
+            ][..],
+            &["0.0.0.0:8043->8043/tcp"][..],
+            false,
+        ),
+    ]
+}
+
+const DOCKER_NETS: &[(&str, [u8; 2])] = &[
+    ("bridge", [172, 17]),
+    ("proxy", [172, 20]),
+    ("monitoring", [172, 21]),
+];
+
+fn ctr_ip(net: &str, host: u8) -> Option<Ipv4Addr> {
+    DOCKER_NETS
+        .iter()
+        .find(|(n, _)| *n == net)
+        .map(|(_, p)| Ipv4Addr::new(p[0], p[1], 0, host))
+}
+
+fn ports(ps: &[(u16, &str, &str)]) -> Vec<Port> {
+    ps.iter()
+        .map(|(port, svc, product)| Port {
+            port: *port,
+            proto: if *port == 53 {
+                "udp".into()
+            } else {
+                "tcp".into()
+            },
+            service: Some(svc.to_string()),
+            product: (!product.is_empty()).then(|| product.to_string()),
+            version: None,
+        })
+        .collect()
+}
+
+pub struct DemoNet {
+    rng: Rng,
+    hosts: Vec<DemoHost>,
+    pool: Vec<DemoHost>,
+    containers: Vec<DemoCtr>,
+    ticks: u64,
+}
+
+impl DemoNet {
+    pub fn new(seed: u64) -> Self {
+        Self {
+            rng: Rng(seed | 1),
+            hosts: base_hosts(),
+            pool: pool_hosts(),
+            containers: containers(),
+            ticks: 0,
+        }
+    }
+
+    pub fn local(&self) -> LocalInfo {
+        LocalInfo {
+            hostname: Some("constellation-pi".into()),
+            ifaces: vec![LocalIface {
+                name: "eth0".into(),
+                ip: SELF_IP,
+                prefix: 24,
+                mac: Some("d8:3a:dd:00:00:05".into()),
+            }],
+            all_ips: vec![
+                SELF_IP,
+                Ipv4Addr::new(172, 17, 0, 1),
+                Ipv4Addr::new(172, 20, 0, 1),
+                Ipv4Addr::new(172, 21, 0, 1),
+            ],
+            gateway: Some(Ipv4Addr::new(10, 10, 20, 1)),
+        }
+    }
+
+    pub fn subnet() -> Ipv4Net {
+        Ipv4Net::new(Ipv4Addr::new(10, 10, 20, 0), 24).unwrap_or_default()
+    }
+
+    /// Discovery: a few flaky devices change state, a new one shows up now and then.
+    pub fn fast(&mut self) -> FastResult {
+        self.ticks += 1;
+        if self.ticks > 1 {
+            for i in 0..self.hosts.len() {
+                if self.hosts[i].flaky && self.rng.chance(0.2) {
+                    self.hosts[i].online = !self.hosts[i].online;
+                }
+            }
+            if !self.pool.is_empty() && self.rng.chance(0.3) {
+                let i = self.rng.pick(self.pool.len());
+                self.hosts.push(self.pool.remove(i));
+            }
+        }
+        let hosts = self
+            .hosts
+            .iter()
+            .filter(|h| h.online)
+            .map(|h| HostObs {
+                ip: Ipv4Addr::new(10, 10, 20, h.ip),
+                mac: Some(h.mac.to_string()),
+                vendor: Some(h.vendor.to_string()),
+                hostname: Some(h.hostname.to_string()),
+            })
+            .chain(std::iter::once(HostObs {
+                ip: SELF_IP,
+                mac: None,
+                vendor: None,
+                hostname: None,
+            }))
+            .collect();
+        FastResult {
+            subnets: vec![Self::subnet()],
+            hosts,
+            local: self.local(),
+        }
+    }
+
+    /// Ports and OS for the requested targets that are currently reachable.
+    pub fn deep(&self, targets: &[Ipv4Addr]) -> DeepResult {
+        let mut out = Vec::new();
+        for t in targets {
+            if let Some(h) = self
+                .hosts
+                .iter()
+                .find(|h| h.online && Ipv4Addr::new(10, 10, 20, h.ip) == *t)
+            {
+                out.push(DeepHost {
+                    obs: HostObs {
+                        ip: *t,
+                        mac: Some(h.mac.into()),
+                        vendor: Some(h.vendor.into()),
+                        hostname: Some(h.hostname.into()),
+                    },
+                    ports: ports(h.ports),
+                    os: h.os.map(|(n, f, a)| OsGuess {
+                        name: n.into(),
+                        family: Some(f.into()),
+                        accuracy: Some(a),
+                    }),
+                });
+                continue;
+            }
+            let ctr = self
+                .containers
+                .iter()
+                .find(|c| c.running && c.nets.iter().any(|(n, hst)| ctr_ip(n, *hst) == Some(*t)));
+            if let Some(c) = ctr {
+                out.push(DeepHost {
+                    obs: HostObs {
+                        ip: *t,
+                        mac: None,
+                        vendor: None,
+                        hostname: None,
+                    },
+                    ports: ports(c.ports),
+                    os: None,
+                });
+            }
+        }
+        DeepResult { hosts: out }
+    }
+
+    /// Docker: portainer gets stopped/started, Home Assistant flips health.
+    pub fn docker(&mut self) -> DockerResult {
+        for c in &mut self.containers {
+            if c.name == "portainer" && self.rng.chance(0.15) {
+                c.running = !c.running;
+            }
+            if c.name == "homeassistant" {
+                c.health = Some(if self.rng.chance(0.2) {
+                    "unhealthy"
+                } else {
+                    "healthy"
+                });
+            }
+        }
+        let networks = DOCKER_NETS
+            .iter()
+            .map(|(n, p)| DockerNetwork {
+                name: n.to_string(),
+                driver: Some("bridge".into()),
+                cidr: Some(format!("{}.{}.0.0/16", p[0], p[1])),
+                gateway: Some(format!("{}.{}.0.1", p[0], p[1])),
+                internal: *n == "monitoring",
+            })
+            .chain([
+                DockerNetwork {
+                    name: "host".into(),
+                    driver: Some("host".into()),
+                    cidr: None,
+                    gateway: None,
+                    internal: false,
+                },
+                DockerNetwork {
+                    name: "none".into(),
+                    driver: Some("null".into()),
+                    cidr: None,
+                    gateway: None,
+                    internal: false,
+                },
+            ])
+            .collect();
+        let containers = self
+            .containers
+            .iter()
+            .enumerate()
+            .map(|(i, c)| ContainerObs {
+                name: c.name.into(),
+                id: format!("{:012x}", 0x00c0_ffee_0000_u64 + i as u64),
+                image: c.image.into(),
+                status: if c.running {
+                    "running".into()
+                } else {
+                    "exited".into()
+                },
+                health: c.health.map(String::from),
+                network_mode: Some(if c.host_mode {
+                    "host".into()
+                } else {
+                    "constellation_default".into()
+                }),
+                networks: c
+                    .nets
+                    .iter()
+                    .filter_map(|(n, h)| {
+                        let ip = ctr_ip(n, *h)?;
+                        let o = ip.octets();
+                        Some(ContainerNet {
+                            network: n.to_string(),
+                            ip: c.running.then(|| ip.to_string()),
+                            ipv6: None,
+                            mac: c.running.then(|| {
+                                format!("02:42:{:02x}:{:02x}:{:02x}:{:02x}", o[0], o[1], o[2], o[3])
+                            }),
+                            gateway: Some(format!("{}.{}.0.1", o[0], o[1])),
+                            aliases: vec![c.name.into()],
+                        })
+                    })
+                    .collect(),
+                os: Some("linux".into()),
+                arch: Some("arm64".into()),
+                base_image: None,
+                compose_project: Some("homelab".into()),
+                compose_service: Some(c.name.into()),
+                published: c.published.iter().map(|s| s.to_string()).collect(),
+            })
+            .collect();
+        DockerResult {
+            info: json!({
+                "name": "constellation-pi",
+                "operating_system": "Debian GNU/Linux 12 (bookworm)",
+                "kernel_version": "6.6.62+rpt-rpi-2712",
+                "architecture": "aarch64",
+                "ncpu": 4,
+                "mem_total": 8_455_716_864_u64,
+                "server_version": "29.1.2",
+            }),
+            networks,
+            containers,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shape_matches_spec() {
+        let mut d = DemoNet::new(42);
+        let f = d.fast();
+        assert_eq!(f.subnets[0].to_string(), SUBNET);
+        assert_eq!(f.hosts.len(), 14); // 13 devices + self
+        let dk = d.docker();
+        assert_eq!(dk.containers.len(), 8);
+        let multi = dk
+            .containers
+            .iter()
+            .filter(|c| c.networks.len() >= 2)
+            .count();
+        assert!(multi >= 4);
+        assert!(dk.containers.iter().any(|c| c.networks.len() == 3));
+        let deep = d.deep(&[
+            Ipv4Addr::new(10, 10, 20, 10),
+            Ipv4Addr::new(172, 20, 0, 2),
+            Ipv4Addr::new(10, 10, 20, 99),
+        ]);
+        assert_eq!(deep.hosts.len(), 2);
+        assert_eq!(deep.hosts[0].ports.len(), 6);
+    }
+
+    #[test]
+    fn evolves_over_time() {
+        let mut d = DemoNet::new(7);
+        let first = d.fast().hosts.len();
+        let mut changed = false;
+        for _ in 0..30 {
+            if d.fast().hosts.len() != first {
+                changed = true;
+            }
+        }
+        assert!(changed);
+        assert!(d.pool.len() < pool_hosts().len(), "new devices appear");
+    }
+}

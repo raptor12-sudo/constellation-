@@ -1,4 +1,4 @@
-//! HTTP API: router assembly. Implemented in phase 2.
+//! HTTP API (SPEC §6) and the embedded frontend.
 
 pub mod auth;
 pub mod events;
@@ -6,3 +6,121 @@ pub mod logs;
 pub mod scans;
 pub mod settings;
 pub mod state;
+
+use std::{sync::Arc, time::Duration};
+
+use axum::{
+    Router,
+    http::{StatusCode, Uri, header},
+    middleware,
+    response::{IntoResponse, Response},
+    routing::{get, post},
+};
+use rust_embed::RustEmbed;
+use tokio::sync::{Notify, RwLock};
+use tower_http::{compression::CompressionLayer, timeout::TimeoutLayer, trace::TraceLayer};
+
+use crate::{
+    auth::Auth,
+    config::{Config, Settings},
+    events::EventBus,
+    scan::runner::Runner,
+    store::Store,
+};
+
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+#[derive(Clone)]
+pub struct AppState {
+    pub cfg: Arc<Config>,
+    pub store: Store,
+    pub bus: EventBus,
+    pub auth: Arc<Auth>,
+    pub runner: Arc<Runner>,
+    pub settings: Arc<RwLock<Settings>>,
+    pub settings_changed: Arc<Notify>,
+}
+
+/// Frontend build output, embedded at compile time.
+/// `allow_missing` lets the backend compile before the frontend has been built.
+#[derive(RustEmbed)]
+#[folder = "../frontend/dist/"]
+#[allow_missing = true]
+struct Assets;
+
+pub fn router(state: AppState) -> Router {
+    let protected = Router::new()
+        .route("/api/auth/me", get(auth::me))
+        .route("/api/state", get(state::get_state))
+        .route(
+            "/api/devices/{id}",
+            get(state::get_device).delete(state::delete_device),
+        )
+        .route("/api/scans", post(scans::start).get(scans::list))
+        .route("/api/logs", get(logs::list))
+        .route("/api/settings", get(settings::get).put(settings::put))
+        .route("/api/settings/reset", post(settings::reset))
+        .route("/api/export", get(state::export))
+        .layer(TimeoutLayer::with_status_code(
+            StatusCode::REQUEST_TIMEOUT,
+            Duration::from_secs(30),
+        ));
+
+    // SSE must not be subject to the request timeout.
+    let streaming = Router::new().route("/api/events", get(events::sse));
+
+    let authed = protected
+        .merge(streaming)
+        .route_layer(middleware::from_fn_with_state(
+            state.clone(),
+            auth::require_auth,
+        ));
+
+    let public = Router::new()
+        .route("/api/health", get(state::health))
+        .route("/api/auth/config", get(auth::config))
+        .route("/api/auth/login", post(auth::login));
+
+    Router::new()
+        .merge(public)
+        .merge(authed)
+        .fallback(static_handler)
+        .layer(CompressionLayer::new())
+        .layer(TraceLayer::new_for_http())
+        .with_state(state)
+}
+
+/// Serves embedded files, falling back to `index.html` for SPA routes.
+async fn static_handler(uri: Uri) -> Response {
+    let path = uri.path().trim_start_matches('/');
+    if path.starts_with("api/") || path == "api" {
+        return (
+            StatusCode::NOT_FOUND,
+            axum::Json(serde_json::json!({ "error": "not found" })),
+        )
+            .into_response();
+    }
+    let (file, is_index) = match Assets::get(if path.is_empty() { "index.html" } else { path }) {
+        Some(f) => (Some(f), path.is_empty() || path == "index.html"),
+        None => (Assets::get("index.html"), true),
+    };
+    match file {
+        Some(f) => {
+            // Hashed assets are immutable; index.html must always be revalidated.
+            let cache = if is_index {
+                "no-cache"
+            } else {
+                "public, max-age=31536000, immutable"
+            };
+            (
+                [
+                    (header::CONTENT_TYPE, f.metadata.mimetype().to_string()),
+                    (header::CACHE_CONTROL, cache.to_string()),
+                ],
+                f.data.into_owned(),
+            )
+                .into_response()
+        }
+        None => (StatusCode::NOT_FOUND, "frontend not built").into_response(),
+    }
+}

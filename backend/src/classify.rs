@@ -49,7 +49,17 @@ fn has(hay: Option<&str>, needles: &[&str]) -> bool {
     .unwrap_or(false)
 }
 
-const TV_VENDORS: &[&str] = &["samsung", "lg electronics", "sony", "philips", "tcl", "hisense", "roku", "vizio", "sharp"];
+const TV_VENDORS: &[&str] = &[
+    "samsung",
+    "lg electronics",
+    "sony",
+    "philips",
+    "tcl",
+    "hisense",
+    "roku",
+    "vizio",
+    "sharp",
+];
 
 /// Ordered heuristic: role, then ports, then vendor (OUI), then OS.
 pub fn classify(i: &Input) -> Category {
@@ -114,23 +124,44 @@ pub fn classify(i: &Input) -> Category {
 mod tests {
     use super::*;
 
-    fn c(role: Option<&str>, ports: &[u16], vendor: Option<&str>, os: Option<&str>) -> &'static str {
-        classify(&Input { role, ports, vendor, os, os_family: None }).as_str()
+    fn c(
+        role: Option<&str>,
+        ports: &[u16],
+        vendor: Option<&str>,
+        os: Option<&str>,
+    ) -> &'static str {
+        classify(&Input {
+            role,
+            ports,
+            vendor,
+            os,
+            os_family: None,
+        })
+        .as_str()
     }
 
     #[test]
     fn role_wins() {
-        assert_eq!(c(Some("gateway"), &[9100], Some("Synology"), None), "router");
+        assert_eq!(
+            c(Some("gateway"), &[9100], Some("Synology"), None),
+            "router"
+        );
     }
 
     #[test]
     fn ports() {
         assert_eq!(c(None, &[631], None, None), "printer");
-        assert_eq!(c(None, &[80, 9100], Some("Brother industries"), None), "printer");
+        assert_eq!(
+            c(None, &[80, 9100], Some("Brother industries"), None),
+            "printer"
+        );
         assert_eq!(c(None, &[554], None, None), "camera");
         assert_eq!(c(None, &[8009], Some("Samsung Electronics"), None), "tv");
         assert_eq!(c(None, &[8009], Some("Google"), None), "unknown");
-        assert_eq!(c(None, &[5000, 5001], Some("Synology Incorporated"), None), "nas");
+        assert_eq!(
+            c(None, &[5000, 5001], Some("Synology Incorporated"), None),
+            "nas"
+        );
         assert_eq!(c(None, &[22, 80, 443], None, Some("Linux 5.4")), "server");
         assert_eq!(c(None, &[22, 80], None, Some("Linux 5.4")), "unknown");
     }
@@ -139,12 +170,21 @@ mod tests {
     fn vendors() {
         assert_eq!(c(None, &[], Some("Ubiquiti Inc"), None), "ap");
         assert_eq!(c(None, &[], Some("TP-LINK TECHNOLOGIES"), None), "ap");
-        assert_eq!(c(None, &[], Some("Routerboard.com (MikroTik)"), None), "router");
-        assert_eq!(c(None, &[], Some("Raspberry Pi Foundation"), None), "server");
+        assert_eq!(
+            c(None, &[], Some("Routerboard.com (MikroTik)"), None),
+            "router"
+        );
+        assert_eq!(
+            c(None, &[], Some("Raspberry Pi Foundation"), None),
+            "server"
+        );
         assert_eq!(c(None, &[], Some("Espressif Inc."), None), "iot");
         assert_eq!(c(None, &[], Some("Shelly"), None), "iot");
         assert_eq!(c(None, &[], Some("Apple"), None), "phone");
-        assert_eq!(c(None, &[], Some("Apple"), Some("Apple macOS 14")), "computer");
+        assert_eq!(
+            c(None, &[], Some("Apple"), Some("Apple macOS 14")),
+            "computer"
+        );
         assert_eq!(c(None, &[], Some("Xiaomi Communications"), None), "phone");
     }
 
@@ -154,7 +194,14 @@ mod tests {
         assert_eq!(c(None, &[], None, Some("Android 14")), "phone");
         assert_eq!(c(None, &[], Some("Unknown Corp"), None), "unknown");
         assert_eq!(
-            classify(&Input { role: None, ports: &[], vendor: None, os: None, os_family: Some("iOS") }).as_str(),
+            classify(&Input {
+                role: None,
+                ports: &[],
+                vendor: None,
+                os: None,
+                os_family: Some("iOS")
+            })
+            .as_str(),
             "phone"
         );
     }

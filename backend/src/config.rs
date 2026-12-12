@@ -34,10 +34,20 @@ impl Config {
 
     /// Builds the config from an arbitrary key lookup (used by tests).
     pub fn from_lookup(get: impl Fn(&str) -> Option<String>) -> anyhow::Result<Self> {
-        let get = |k: &str| get(k).map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
-        fn num<T: std::str::FromStr>(v: Option<String>, key: &str, default: T) -> anyhow::Result<T> {
+        let get = |k: &str| {
+            get(k)
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty())
+        };
+        fn num<T: std::str::FromStr>(
+            v: Option<String>,
+            key: &str,
+            default: T,
+        ) -> anyhow::Result<T> {
             match v {
-                Some(s) => s.parse().map_err(|_| anyhow::anyhow!("invalid value for {key}: {s:?}")),
+                Some(s) => s
+                    .parse()
+                    .map_err(|_| anyhow::anyhow!("invalid value for {key}: {s:?}")),
                 None => Ok(default),
             }
         }
@@ -66,7 +76,11 @@ impl Config {
                 deep: num(get("DEEPSCAN_INTERVAL"), "DEEPSCAN_INTERVAL", 3600)?,
                 docker: num(get("DOCKERSCAN_INTERVAL"), "DOCKERSCAN_INTERVAL", 60)?,
             },
-            enabled: Triple { fast: true, deep: true, docker: true },
+            enabled: Triple {
+                fast: true,
+                deep: true,
+                docker: true,
+            },
             deep_top_ports: num(get("DEEPSCAN_TOP_PORTS"), "DEEPSCAN_TOP_PORTS", 200)?,
             deep_containers: boolean(get("DEEPSCAN_CONTAINERS"), "DEEPSCAN_CONTAINERS", true)?,
         };
@@ -178,7 +192,9 @@ pub fn parse_subnet(s: &str) -> Result<Ipv4Net, String> {
         .parse()
         .map_err(|_| format!("CIDR invalide : {s:?}"))?;
     if net.prefix_len() < MIN_SUBNET_PREFIX {
-        return Err(format!("{s} : préfixe trop large (minimum /{MIN_SUBNET_PREFIX})"));
+        return Err(format!(
+            "{s} : préfixe trop large (minimum /{MIN_SUBNET_PREFIX})"
+        ));
     }
     Ok(net.trunc())
 }
@@ -189,8 +205,10 @@ mod tests {
     use std::collections::HashMap;
 
     fn cfg(pairs: &[(&str, &str)]) -> anyhow::Result<Config> {
-        let m: HashMap<String, String> =
-            pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        let m: HashMap<String, String> = pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
         Config::from_lookup(|k| m.get(k).cloned())
     }
 
@@ -199,7 +217,14 @@ mod tests {
         let c = cfg(&[]).unwrap();
         assert_eq!(c.port, 8080);
         assert!(!c.auth_enabled());
-        assert_eq!(c.env_settings.intervals, Triple { fast: 300, deep: 3600, docker: 60 });
+        assert_eq!(
+            c.env_settings.intervals,
+            Triple {
+                fast: 300,
+                deep: 3600,
+                docker: 60
+            }
+        );
         assert_eq!(c.env_settings.deep_top_ports, 200);
         assert!(c.exclude_ifaces.contains(&"br-".to_string()));
         assert!(!c.demo);

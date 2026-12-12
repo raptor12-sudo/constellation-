@@ -80,7 +80,9 @@ impl LocalInfo {
     pub fn primary_ip(&self) -> Option<Ipv4Addr> {
         let on_gw = self.gateway.and_then(|gw| {
             self.ifaces.iter().find(|i| {
-                Ipv4Net::new(i.ip, i.prefix).map(|n| n.contains(&gw)).unwrap_or(false)
+                Ipv4Net::new(i.ip, i.prefix)
+                    .map(|n| n.contains(&gw))
+                    .unwrap_or(false)
             })
         });
         on_gw.or_else(|| self.ifaces.first()).map(|i| i.ip)
@@ -166,7 +168,11 @@ pub struct DockerResult {
 /// Normalizes a MAC address to lowercase `aa:bb:cc:dd:ee:ff`; `None` if invalid.
 pub fn normalize_mac(s: &str) -> Option<String> {
     let parts: Vec<&str> = s.trim().split([':', '-']).collect();
-    if parts.len() != 6 || parts.iter().any(|p| p.len() != 2 || u8::from_str_radix(p, 16).is_err()) {
+    if parts.len() != 6
+        || parts
+            .iter()
+            .any(|p| p.len() != 2 || u8::from_str_radix(p, 16).is_err())
+    {
         return None;
     }
     let mac = parts.join(":").to_ascii_lowercase();
@@ -179,8 +185,14 @@ mod tests {
 
     #[test]
     fn mac_normalization() {
-        assert_eq!(normalize_mac("00:1B:A9:77:88:99").as_deref(), Some("00:1b:a9:77:88:99"));
-        assert_eq!(normalize_mac("00-1b-a9-77-88-99").as_deref(), Some("00:1b:a9:77:88:99"));
+        assert_eq!(
+            normalize_mac("00:1B:A9:77:88:99").as_deref(),
+            Some("00:1b:a9:77:88:99")
+        );
+        assert_eq!(
+            normalize_mac("00-1b-a9-77-88-99").as_deref(),
+            Some("00:1b:a9:77:88:99")
+        );
         assert_eq!(normalize_mac("00:00:00:00:00:00"), None);
         assert_eq!(normalize_mac("zz:1b:a9:77:88:99"), None);
         assert_eq!(normalize_mac(""), None);
@@ -190,8 +202,18 @@ mod tests {
     fn primary_ip_prefers_gateway_subnet() {
         let li = LocalInfo {
             ifaces: vec![
-                LocalIface { name: "a".into(), ip: "10.0.0.2".parse().unwrap(), prefix: 24, mac: None },
-                LocalIface { name: "b".into(), ip: "10.0.1.2".parse().unwrap(), prefix: 24, mac: None },
+                LocalIface {
+                    name: "a".into(),
+                    ip: "10.0.0.2".parse().unwrap(),
+                    prefix: 24,
+                    mac: None,
+                },
+                LocalIface {
+                    name: "b".into(),
+                    ip: "10.0.1.2".parse().unwrap(),
+                    prefix: 24,
+                    mac: None,
+                },
             ],
             gateway: Some("10.0.1.1".parse().unwrap()),
             ..Default::default()

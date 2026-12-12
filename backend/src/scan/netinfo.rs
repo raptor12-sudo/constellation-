@@ -47,7 +47,8 @@ pub fn analyze(
     exclude: &[String],
     min_auto_prefix: u8,
 ) -> anyhow::Result<NetDetect> {
-    let links: Vec<IpLink> = serde_json::from_str(addr_json).context("invalid `ip -j addr` output")?;
+    let links: Vec<IpLink> =
+        serde_json::from_str(addr_json).context("invalid `ip -j addr` output")?;
     let routes: Vec<Route> = if route_json.trim().is_empty() {
         Vec::new()
     } else {
@@ -55,16 +56,21 @@ pub fn analyze(
     };
 
     let mut out = NetDetect::default();
-    out.local.gateway = routes.iter().find_map(|r| r.gateway.as_deref()?.parse().ok());
+    out.local.gateway = routes
+        .iter()
+        .find_map(|r| r.gateway.as_deref()?.parse().ok());
 
     for link in &links {
         let loopback = link.flags.iter().any(|f| f == "LOOPBACK");
         let up = link.flags.iter().any(|f| f == "UP");
-        let excluded = exclude.iter().any(|p| !p.is_empty() && link.ifname.starts_with(p.as_str()));
+        let excluded = exclude
+            .iter()
+            .any(|p| !p.is_empty() && link.ifname.starts_with(p.as_str()));
         for a in link.addr_info.iter().filter(|a| a.family == "inet") {
-            let (Some(ip), Some(prefix)) =
-                (a.local.as_deref().and_then(|s| s.parse::<Ipv4Addr>().ok()), a.prefixlen)
-            else {
+            let (Some(ip), Some(prefix)) = (
+                a.local.as_deref().and_then(|s| s.parse::<Ipv4Addr>().ok()),
+                a.prefixlen,
+            ) else {
                 continue;
             };
             if loopback || ip.is_loopback() {
@@ -108,7 +114,11 @@ async fn run_ip(args: &[&str]) -> anyhow::Result<String> {
         .await
         .context("cannot run `ip` (is iproute2 installed?)")?;
     if !out.status.success() {
-        anyhow::bail!("`ip {}` failed: {}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim());
+        anyhow::bail!(
+            "`ip {}` failed: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
     }
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
@@ -116,7 +126,9 @@ async fn run_ip(args: &[&str]) -> anyhow::Result<String> {
 /// Reads the live network configuration of the machine.
 pub async fn gather(exclude: &[String], min_auto_prefix: u8) -> anyhow::Result<NetDetect> {
     let addr = run_ip(&["-j", "addr", "show"]).await?;
-    let route = run_ip(&["-j", "route", "show", "default"]).await.unwrap_or_default();
+    let route = run_ip(&["-j", "route", "show", "default"])
+        .await
+        .unwrap_or_default();
     let mut d = analyze(&addr, &route, exclude, min_auto_prefix)?;
     d.local.hostname = std::fs::read_to_string("/proc/sys/kernel/hostname")
         .ok()
@@ -133,7 +145,10 @@ mod tests {
     const ROUTE: &str = include_str!("../../tests/fixtures/ip_route_default.json");
 
     fn exclude() -> Vec<String> {
-        "lo,docker,br-,veth,virbr,tailscale,wt,wg,zt".split(',').map(String::from).collect()
+        "lo,docker,br-,veth,virbr,tailscale,wt,wg,zt"
+            .split(',')
+            .map(String::from)
+            .collect()
     }
 
     #[test]
@@ -143,7 +158,10 @@ mod tests {
         assert_eq!(names, vec!["eth0", "brlab", "wide0"]);
         assert_eq!(d.local.gateway, Some("192.0.2.1".parse().unwrap()));
         let subnets: Vec<String> = d.auto_subnets.iter().map(|n| n.to_string()).collect();
-        assert_eq!(subnets, vec!["192.0.2.0/24", "10.10.20.0/24", "172.30.5.0/24"]);
+        assert_eq!(
+            subnets,
+            vec!["192.0.2.0/24", "10.10.20.0/24", "172.30.5.0/24"]
+        );
         // The /16 got reduced with a warning.
         assert_eq!(d.warnings.len(), 1);
         assert!(d.warnings[0].contains("172.30.0.0/16"));
@@ -157,7 +175,11 @@ mod tests {
     #[test]
     fn wide_prefix_kept_when_allowed() {
         let d = analyze(ADDR, ROUTE, &exclude(), 16).unwrap();
-        assert!(d.auto_subnets.iter().any(|n| n.to_string() == "172.30.0.0/16"));
+        assert!(
+            d.auto_subnets
+                .iter()
+                .any(|n| n.to_string() == "172.30.0.0/16")
+        );
         assert!(d.warnings.is_empty());
     }
 

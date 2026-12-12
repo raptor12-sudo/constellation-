@@ -32,7 +32,11 @@ impl NmapHost {
     }
 
     pub fn to_deep(&self) -> Option<DeepHost> {
-        Some(DeepHost { obs: self.to_obs()?, ports: self.ports.clone(), os: self.os.clone() })
+        Some(DeepHost {
+            obs: self.to_obs()?,
+            ports: self.ports.clone(),
+            os: self.os.clone(),
+        })
     }
 }
 
@@ -53,7 +57,11 @@ fn attr(e: &BytesStart, key: &str) -> Option<String> {
     e.attributes()
         .flatten()
         .find(|a| a.key.as_ref() == key)
-        .and_then(|a| a.normalized_value(XmlVersion::Implicit1_0).ok().map(|v| v.trim().to_string()))
+        .and_then(|a| {
+            a.normalized_value(XmlVersion::Implicit1_0)
+                .ok()
+                .map(|v| v.trim().to_string())
+        })
         .filter(|v| !v.is_empty())
 }
 
@@ -93,11 +101,9 @@ pub fn parse(xml: &str) -> anyhow::Result<NmapRun> {
                         }
                     }
                     "port" => finish_port(&mut host, port.take()),
-                    "osmatch" => {
-                        if in_first_osmatch {
-                            in_first_osmatch = false;
-                            saw_osmatch = true;
-                        }
+                    "osmatch" if in_first_osmatch => {
+                        in_first_osmatch = false;
+                        saw_osmatch = true;
                     }
                     _ => {}
                 }
@@ -187,13 +193,9 @@ pub fn parse(xml: &str) -> anyhow::Result<NmapRun> {
                             }
                         }
                     }
-                    "osclass" => {
-                        if in_first_osmatch {
-                            if let Some(os) = h.os.as_mut() {
-                                if os.family.is_none() {
-                                    os.family = attr(e, "osfamily");
-                                }
-                            }
+                    "osclass" if in_first_osmatch => {
+                        if let Some(os) = h.os.as_mut().filter(|o| o.family.is_none()) {
+                            os.family = attr(e, "osfamily");
                         }
                     }
                     _ => {}
@@ -205,7 +207,9 @@ pub fn parse(xml: &str) -> anyhow::Result<NmapRun> {
 }
 
 fn finish_port(host: &mut Option<NmapHost>, pb: Option<PortBuilder>) {
-    let (Some(h), Some(pb)) = (host.as_mut(), pb) else { return };
+    let (Some(h), Some(pb)) = (host.as_mut(), pb) else {
+        return;
+    };
     let Some(port) = pb.port else { return };
     if pb.open {
         h.ports.push(Port {
@@ -258,7 +262,13 @@ mod tests {
         assert_eq!(ports, vec![22, 5000, 5001]);
         assert_eq!(nas.ports[0].service.as_deref(), Some("ssh"));
         assert_eq!(nas.ports[0].product.as_deref(), Some("OpenSSH"));
-        assert!(nas.ports[0].version.as_deref().unwrap().starts_with("9.6p1"));
+        assert!(
+            nas.ports[0]
+                .version
+                .as_deref()
+                .unwrap()
+                .starts_with("9.6p1")
+        );
         let os = nas.os.as_ref().unwrap();
         assert_eq!(os.name, "Linux 5.3 - 5.4");
         assert_eq!(os.accuracy, Some(97));
@@ -284,7 +294,10 @@ mod tests {
         let total: usize = run.hosts.iter().map(|h| h.ports.len()).sum();
         assert_eq!(total, 8);
         let pi = find(&run, "10.10.20.11");
-        assert_eq!(pi.ports.iter().map(|p| p.port).collect::<Vec<_>>(), vec![22, 80]);
+        assert_eq!(
+            pi.ports.iter().map(|p| p.port).collect::<Vec<_>>(),
+            vec![22, 80]
+        );
     }
 
     #[test]

@@ -1,1 +1,162 @@
-//! `/api` handlers (state). Implemented in phase 2.
+//! Health, state snapshot, devices and export.
+
+use axum::{
+    Json,
+    extract::{Path, Query, State},
+    http::{StatusCode, header},
+    response::{IntoResponse, Response},
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use super::{AppState, VERSION};
+use crate::{
+    config::Settings,
+    error::{AppError, AppResult},
+    store::query::{self, DeviceDto, NetworkDto, ScanRow, Stats},
+};
+
+pub async fn health(State(st): State<AppState>) -> Json<Value> {
+    Json(json!({ "status": "ok", "version": VERSION, "demo": st.cfg.demo }))
+}
+
+#[derive(Serialize)]
+pub struct LastScans {
+    pub fast: Option<ScanRow>,
+    pub deep: Option<ScanRow>,
+    pub docker: Option<ScanRow>,
+}
+
+#[derive(Serialize)]
+pub struct ScansState {
+    pub running: Vec<ScanRow>,
+    pub last: LastScans,
+}
+
+#[derive(Serialize)]
+pub struct StateResponse {
+    pub version: u64,
+    pub demo: bool,
+    pub devices: Vec<DeviceDto>,
+    pub networks: Vec<NetworkDto>,
+    pub stats: Stats,
+    pub scans: ScansState,
+    pub settings: Settings,
+}
+
+pub async fn get_state(State(st): State<AppState>) -> AppResult<Json<StateResponse>> {
+    // Read the version first: a change during the query will trigger another reload.
+    let version = st.bus.version();
+    let settings = st.settings.read().await.clone();
+    let (devices, networks, running, last) = st
+        .store
+        .call(|c| {
+            let devices = query::load_devices(c)?;
+            let networks = query::load_networks(c)?;
+            let running = query::running_scans(c)?;
+            let last = LastScans {
+                fast: query::last_finished_scan(c, "fast")?,
+                deep: query::last_finished_scan(c, "deep")?,
+                docker: query::last_finished_scan(c, "docker")?,
+            };
+            Ok((devices, networks, running, last))
+        })
+        .await?;
+    let stats = query::stats(&devices, &networks);
+    Ok(Json(StateResponse {
+        version,
+        demo: st.cfg.demo,
+        devices,
+        networks,
+        stats,
+        scans: ScansState { running, last },
+        settings,
+    }))
+}
+
+pub async fn get_device(
+    State(st): State<AppState>,
+    Path(id): Path<String>,
+) -> AppResult<Json<DeviceDto>> {
+    st.store
+        .call(move |c| query::get_device(c, &id))
+        .await?
+        .map(Json)
+        .ok_or(AppError::NotFound)
+}
+
+pub async fn delete_device(
+    State(st): State<AppState>,
+    Path(id): Path<String>,
+) -> AppResult<StatusCode> {
+    if id == "self" {
+        return Err(AppError::BadRequest(
+            "la machine qui scanne ne peut pas être oubliée".into(),
+        ));
+    }
+    let id2 = id.clone();
+    let dev = st
+        .store
+        .call(move |c| query::get_device(c, &id2))
+        .await?
+        .ok_or(AppError::NotFound)?;
+    let id2 = id.clone();
+    st.store
+        .call(move |c| query::delete_device(c, &id2))
+        .await?;
+    let name = dev.name.unwrap_or(id);
+    st.store
+        .log(
+            &st.bus,
+            "info",
+            "system",
+            format!("Appareil oublié : {name}"),
+        )
+        .await;
+    st.bus.state_changed();
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+pub struct ExportQuery {
+    pub format: Option<String>,
+}
+
+pub async fn export(
+    State(st): State<AppState>,
+    Query(q): Query<ExportQuery>,
+) -> AppResult<Response> {
+    let format = q.format.unwrap_or_else(|| "json".into());
+    if format != "json" && format != "csv" {
+        return Err(AppError::BadRequest("format : json ou csv".into()));
+    }
+    let rows = st
+        .store
+        .call(|c| {
+            let d = query::load_devices(c)?;
+            let n = query::load_networks(c)?;
+            Ok(query::export_rows(&d, &n))
+        })
+        .await?;
+    if format == "csv" {
+        return Ok((
+            [
+                (header::CONTENT_TYPE, "text/csv; charset=utf-8"),
+                (
+                    header::CONTENT_DISPOSITION,
+                    "attachment; filename=\"constellation-inventaire.csv\"",
+                ),
+            ],
+            query::to_csv(&rows),
+        )
+            .into_response());
+    }
+    Ok((
+        [(
+            header::CONTENT_DISPOSITION,
+            "attachment; filename=\"constellation-inventaire.json\"",
+        )],
+        Json(rows),
+    )
+        .into_response())
+}

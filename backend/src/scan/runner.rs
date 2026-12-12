@@ -1,1 +1,504 @@
-//! Scanner component (runner). Implemented in phase 2/4.
+//! Executes scans: one row in `scans` per scan, journal lines, bus events.
+//! A single nmap process runs at a time; a scan type already running yields 409.
+
+use std::{
+    collections::HashSet,
+    net::Ipv4Addr,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+use ipnet::Ipv4Net;
+use tokio::{sync::RwLock, task::JoinSet};
+
+use super::{
+    DeepResult, FastResult, LocalInfo, ScanType,
+    demo::DemoNet,
+    docker::{self, DockerError},
+    netinfo, nmap,
+};
+use crate::{
+    config::{Config, Settings},
+    error::{AppError, AppResult},
+    events::{BusEvent, EventBus, ScanEvent},
+    store::{
+        Store,
+        ingest::{self, DeepSummary},
+        now, query,
+    },
+};
+
+struct Outcome {
+    status: &'static str,
+    summary: String,
+}
+
+fn label(t: ScanType) -> &'static str {
+    match t {
+        ScanType::Fast => "découverte rapide",
+        ScanType::Deep => "approfondi",
+        ScanType::Docker => "Docker",
+        ScanType::All => "complet",
+    }
+}
+
+pub struct Runner {
+    store: Store,
+    bus: EventBus,
+    cfg: Arc<Config>,
+    settings: Arc<RwLock<Settings>>,
+    demo: Option<Mutex<DemoNet>>,
+    /// Artificial duration of simulated scans (demo realism; zero in tests).
+    pacing: Duration,
+    root: bool,
+    nmap_lock: tokio::sync::Mutex<()>,
+    running: Mutex<HashSet<ScanType>>,
+    tasks: Mutex<JoinSet<()>>,
+    local: Mutex<Option<LocalInfo>>,
+    detected: Mutex<Vec<Ipv4Net>>,
+    last_warnings: Mutex<Vec<String>>,
+    docker_unavailable: AtomicBool,
+    nonroot_warned: AtomicBool,
+}
+
+impl Runner {
+    pub fn new(
+        store: Store,
+        bus: EventBus,
+        cfg: Arc<Config>,
+        settings: Arc<RwLock<Settings>>,
+        pacing: Duration,
+    ) -> Arc<Self> {
+        let demo = cfg.demo.then(|| {
+            let seed = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_nanos() as u64)
+                .unwrap_or(42);
+            Mutex::new(DemoNet::new(seed))
+        });
+        let detected = if cfg.demo {
+            vec![DemoNet::subnet()]
+        } else {
+            Vec::new()
+        };
+        Arc::new(Self {
+            store,
+            bus,
+            settings,
+            demo,
+            pacing,
+            root: nmap::is_root(),
+            nmap_lock: tokio::sync::Mutex::new(()),
+            running: Mutex::new(HashSet::new()),
+            tasks: Mutex::new(JoinSet::new()),
+            local: Mutex::new(None),
+            detected: Mutex::new(detected),
+            last_warnings: Mutex::new(Vec::new()),
+            docker_unavailable: AtomicBool::new(false),
+            nonroot_warned: AtomicBool::new(false),
+            cfg,
+        })
+    }
+
+    pub fn is_demo(&self) -> bool {
+        self.demo.is_some()
+    }
+
+    /// Subnets found by the last auto-detection.
+    pub fn detected_subnets(&self) -> Vec<String> {
+        self.detected
+            .lock()
+            .map(|d| d.iter().map(ToString::to_string).collect())
+            .unwrap_or_default()
+    }
+
+    pub fn docker_unavailable(&self) -> bool {
+        self.docker_unavailable.load(Ordering::Relaxed)
+    }
+
+    fn release(&self, t: ScanType) {
+        if let Ok(mut r) = self.running.lock() {
+            r.remove(&t);
+        }
+    }
+
+    /// Starts a scan in the background and returns the id of its (first) `scans` row.
+    pub async fn start(
+        self: &Arc<Self>,
+        ty: ScanType,
+        trigger: &str,
+        targets: Option<Vec<Ipv4Addr>>,
+    ) -> AppResult<i64> {
+        let parts: Vec<ScanType> = match ty {
+            ScanType::All => vec![ScanType::Fast, ScanType::Docker, ScanType::Deep],
+            t => vec![t],
+        };
+        {
+            let mut r = self
+                .running
+                .lock()
+                .map_err(|_| anyhow::anyhow!("runner state poisoned"))?;
+            if parts.iter().any(|p| r.contains(p)) {
+                return Err(AppError::Conflict(
+                    "un scan de ce type est déjà en cours".into(),
+                ));
+            }
+            r.extend(parts.iter().copied());
+        }
+        let first = parts[0];
+        let trig = trigger.to_string();
+        let t2 = trig.clone();
+        let id = match self
+            .store
+            .call(move |c| query::insert_scan(c, first.as_str(), &t2, now()))
+            .await
+        {
+            Ok(id) => id,
+            Err(e) => {
+                parts.iter().for_each(|p| self.release(*p));
+                return Err(e);
+            }
+        };
+        let me = self.clone();
+        let task = async move {
+            let mut pending = Some(id);
+            for p in parts {
+                let scan_id = match pending.take() {
+                    Some(i) => i,
+                    None => {
+                        let t = trig.clone();
+                        match me
+                            .store
+                            .call(move |c| query::insert_scan(c, p.as_str(), &t, now()))
+                            .await
+                        {
+                            Ok(i) => i,
+                            Err(e) => {
+                                tracing::error!("cannot record scan: {e}");
+                                me.release(p);
+                                continue;
+                            }
+                        }
+                    }
+                };
+                me.execute(p, scan_id, targets.clone()).await;
+            }
+        };
+        if let Ok(mut tasks) = self.tasks.lock() {
+            while tasks.try_join_next().is_some() {}
+            tasks.spawn(task);
+        }
+        Ok(id)
+    }
+
+    /// Aborts running scans (nmap children are killed on drop).
+    pub fn shutdown(&self) {
+        if let Ok(mut tasks) = self.tasks.lock() {
+            tasks.abort_all();
+        }
+        let _ = self.store.with(|c| query::interrupt_stale_scans(c, now()));
+    }
+
+    async fn execute(&self, ty: ScanType, id: i64, targets: Option<Vec<Ipv4Addr>>) {
+        let src = ty.as_str();
+        self.bus.publish(BusEvent::Scan(ScanEvent {
+            id,
+            kind: src.into(),
+            status: "running".into(),
+            progress: None,
+        }));
+        self.store
+            .log(
+                &self.bus,
+                "info",
+                src,
+                format!("Scan {} démarré", label(ty)),
+            )
+            .await;
+
+        let res = match ty {
+            ScanType::Fast => self.run_fast().await,
+            ScanType::Deep => self.run_deep(id, targets).await,
+            ScanType::Docker => self.run_docker().await,
+            ScanType::All => Ok(Outcome {
+                status: "done",
+                summary: String::new(),
+            }),
+        };
+        let (status, summary, error) = match res {
+            Ok(o) => (o.status, Some(o.summary), None),
+            Err(e) => ("error", None, Some(format!("{e:#}"))),
+        };
+        let (s2, e2) = (summary.clone(), error.clone());
+        if let Err(e) = self
+            .store
+            .call(move |c| query::finish_scan(c, id, status, s2.as_deref(), e2.as_deref(), now()))
+            .await
+        {
+            tracing::error!("cannot finish scan {id}: {e}");
+        }
+        // Free the type as soon as the row says it is over, so a client polling
+        // `/api/scans` never sees "done" and then gets a 409.
+        self.release(ty);
+        match (&summary, &error) {
+            (_, Some(e)) => {
+                self.store
+                    .log(
+                        &self.bus,
+                        "error",
+                        src,
+                        format!("Scan {} en échec : {e}", label(ty)),
+                    )
+                    .await
+            }
+            (Some(s), _) if status == "skipped" => {
+                self.store
+                    .log(
+                        &self.bus,
+                        "info",
+                        src,
+                        format!("Scan {} ignoré : {s}", label(ty)),
+                    )
+                    .await
+            }
+            (Some(s), _) => {
+                self.store
+                    .log(
+                        &self.bus,
+                        "info",
+                        src,
+                        format!("Scan {} terminé : {s}", label(ty)),
+                    )
+                    .await
+            }
+            _ => {}
+        }
+        self.bus.publish(BusEvent::Scan(ScanEvent {
+            id,
+            kind: src.into(),
+            status: status.into(),
+            progress: None,
+        }));
+        self.bus.state_changed();
+    }
+
+    async fn pace(&self) {
+        if !self.pacing.is_zero() {
+            tokio::time::sleep(self.pacing).await;
+        }
+    }
+
+    fn with_demo<R>(&self, f: impl FnOnce(&mut DemoNet) -> R) -> Option<anyhow::Result<R>> {
+        let demo = self.demo.as_ref()?;
+        Some(
+            demo.lock()
+                .map(|mut d| f(&mut d))
+                .map_err(|_| anyhow::anyhow!("demo state poisoned")),
+        )
+    }
+
+    async fn run_fast(&self) -> anyhow::Result<Outcome> {
+        let fr: FastResult = if self.demo.is_some() {
+            self.pace().await;
+            self.with_demo(DemoNet::fast)
+                .unwrap_or_else(|| Ok(FastResult::default()))?
+        } else {
+            let nd = netinfo::gather(&self.cfg.exclude_ifaces, self.cfg.min_auto_prefix).await?;
+            let fresh: Vec<String> = {
+                let mut last = self
+                    .last_warnings
+                    .lock()
+                    .map_err(|_| anyhow::anyhow!("poisoned"))?;
+                let fresh = nd
+                    .warnings
+                    .iter()
+                    .filter(|w| !last.contains(w))
+                    .cloned()
+                    .collect();
+                *last = nd.warnings.clone();
+                fresh
+            };
+            for w in fresh {
+                self.store.log(&self.bus, "warn", "fast", w).await;
+            }
+            if let Ok(mut d) = self.detected.lock() {
+                *d = nd.auto_subnets.clone();
+            }
+            let settings = self.settings.read().await.clone();
+            let subnets = if settings.subnets.is_empty() {
+                nd.auto_subnets.clone()
+            } else {
+                settings.validate().map_err(|e| anyhow::anyhow!(e))?
+            };
+            if subnets.is_empty() {
+                anyhow::bail!("aucun sous-réseau à scanner (définir SCAN_SUBNETS ou les réglages)");
+            }
+            let run = {
+                let _guard = self.nmap_lock.lock().await;
+                nmap::run(&nmap::fast_args(&subnets)).await?
+            };
+            FastResult {
+                subnets,
+                hosts: run.up_hosts().filter_map(|h| h.to_obs()).collect(),
+                local: nd.local,
+            }
+        };
+        if let Ok(mut l) = self.local.lock() {
+            *l = Some(fr.local.clone());
+        }
+        let stale = self.cfg.stale_days;
+        let sum = self
+            .store
+            .call(move |c| ingest::ingest_fast(c, &fr, now(), stale))
+            .await?;
+        for d in &sum.new_devices {
+            let ip = d.ip.as_deref().unwrap_or("?");
+            self.store
+                .log(
+                    &self.bus,
+                    "info",
+                    "fast",
+                    format!("Nouvel appareil : {} ({ip})", d.name),
+                )
+                .await;
+        }
+        Ok(Outcome {
+            status: "done",
+            summary: sum.text(),
+        })
+    }
+
+    async fn run_deep(&self, id: i64, targets: Option<Vec<Ipv4Addr>>) -> anyhow::Result<Outcome> {
+        let settings = self.settings.read().await.clone();
+        let targets = match targets {
+            Some(t) => t,
+            None => {
+                let with_ctr = settings.deep_containers;
+                self.store
+                    .call(move |c| query::deep_targets(c, with_ctr))
+                    .await?
+            }
+        };
+        if targets.is_empty() {
+            return Ok(Outcome {
+                status: "done",
+                summary: "aucune cible en ligne".into(),
+            });
+        }
+        if self.demo.is_none()
+            && !self.root
+            && self.cfg.deep_args.is_none()
+            && !self.nonroot_warned.swap(true, Ordering::Relaxed)
+        {
+            self.store
+                .log(
+                    &self.bus,
+                    "warn",
+                    "deep",
+                    "Processus non root : scan approfondi en mode -sT, sans détection d'OS",
+                )
+                .await;
+        }
+        let total = targets.len();
+        let mut done = 0;
+        let run_started = now();
+        let mut unknown = 0;
+        for batch in targets.chunks(nmap::DEEP_BATCH) {
+            let dr: DeepResult = if self.demo.is_some() {
+                self.pace().await;
+                self.with_demo(|d| d.deep(batch))
+                    .unwrap_or_else(|| Ok(DeepResult::default()))?
+            } else {
+                let args = nmap::deep_args(
+                    batch,
+                    settings.deep_top_ports,
+                    self.root,
+                    self.cfg.deep_args.as_deref(),
+                );
+                let run = {
+                    let _guard = self.nmap_lock.lock().await;
+                    nmap::run(&args).await?
+                };
+                DeepResult {
+                    hosts: run.up_hosts().filter_map(|h| h.to_deep()).collect(),
+                }
+            };
+            let bs = self
+                .store
+                .call(move |c| ingest::ingest_deep(c, &dr, now(), run_started))
+                .await?;
+            unknown += bs.unknown;
+            done += batch.len();
+            self.bus.publish(BusEvent::Scan(ScanEvent {
+                id,
+                kind: "deep".into(),
+                status: "running".into(),
+                progress: Some([done, total]),
+            }));
+            self.bus.state_changed();
+        }
+        let mut sum: DeepSummary = self
+            .store
+            .call(move |c| ingest::deep_run_summary(c, run_started))
+            .await?;
+        sum.unknown = unknown;
+        Ok(Outcome {
+            status: "done",
+            summary: sum.text(),
+        })
+    }
+
+    async fn run_docker(&self) -> anyhow::Result<Outcome> {
+        let dr = if self.demo.is_some() {
+            self.pace().await;
+            self.with_demo(DemoNet::docker)
+                .unwrap_or_else(|| Ok(Default::default()))?
+        } else {
+            match docker::scan(&self.cfg).await {
+                Ok(r) => {
+                    self.docker_unavailable.store(false, Ordering::Relaxed);
+                    r
+                }
+                Err(DockerError::Unavailable(msg)) => {
+                    if !self.docker_unavailable.swap(true, Ordering::Relaxed) {
+                        self.store
+                            .log(
+                                &self.bus,
+                                "warn",
+                                "docker",
+                                format!("Docker indisponible ({msg}) : scan Docker désactivé"),
+                            )
+                            .await;
+                    }
+                    return Ok(Outcome {
+                        status: "skipped",
+                        summary: "Docker indisponible".into(),
+                    });
+                }
+                Err(DockerError::Other(e)) => return Err(e),
+            }
+        };
+        let local = self.local.lock().ok().and_then(|l| l.clone());
+        let sum = self
+            .store
+            .call(move |c| ingest::ingest_docker(c, &dr, local.as_ref(), now()))
+            .await?;
+        for d in &sum.new_devices {
+            self.store
+                .log(
+                    &self.bus,
+                    "info",
+                    "docker",
+                    format!("Nouveau conteneur : {}", d.name),
+                )
+                .await;
+        }
+        Ok(Outcome {
+            status: "done",
+            summary: sum.text(),
+        })
+    }
+}

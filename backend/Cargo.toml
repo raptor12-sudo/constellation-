@@ -11,7 +11,7 @@ publish = false
 tokio = { version = "1.54", features = ["rt-multi-thread", "macros", "process", "time", "sync", "signal", "io-util"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio", "matched-path", "original-uri", "tracing"] }
 tower = { version = "0.5", default-features = false }
-tower-http = { version = "0.7", features = ["compression-gzip", "compression-br", "trace", "cors", "timeout"] }
+tower-http = { version = "0.7", features = ["compression-gzip", "compression-br", "trace", "timeout"] }
 bollard = { version = "0.22", default-features = false, features = ["http", "pipe"] }
 rusqlite = { version = "0.44", features = ["bundled"] }
 quick-xml = "0.42"

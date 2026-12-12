@@ -23,6 +23,9 @@ pub struct ScanEvent {
     #[serde(rename = "type")]
     pub kind: String,
     pub status: String,
+    /// `[done, total]` targets, for deep scans in progress.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub progress: Option<[usize; 2]>,
 }
 
 #[derive(Debug, Clone)]
@@ -48,7 +51,10 @@ impl Default for EventBus {
 impl EventBus {
     pub fn new() -> Self {
         let (tx, _) = broadcast::channel(256);
-        Self { tx, version: Arc::new(AtomicU64::new(1)) }
+        Self {
+            tx,
+            version: Arc::new(AtomicU64::new(1)),
+        }
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<BusEvent> {

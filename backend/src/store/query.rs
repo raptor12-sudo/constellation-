@@ -13,7 +13,13 @@ pub const MAX_SCANS: i64 = 500;
 
 // ---------------------------------------------------------------- journal
 
-pub fn insert_log(c: &Connection, ts: i64, level: &str, source: &str, msg: &str) -> anyhow::Result<LogLine> {
+pub fn insert_log(
+    c: &Connection,
+    ts: i64,
+    level: &str,
+    source: &str,
+    msg: &str,
+) -> anyhow::Result<LogLine> {
     c.execute(
         "INSERT INTO logs (ts, level, source, message) VALUES (?1, ?2, ?3, ?4)",
         params![ts, level, source, msg],
@@ -25,7 +31,13 @@ pub fn insert_log(c: &Connection, ts: i64, level: &str, source: &str, msg: &str)
             [MAX_LOGS],
         )?;
     }
-    Ok(LogLine { id, ts, level: level.into(), source: source.into(), message: msg.into() })
+    Ok(LogLine {
+        id,
+        ts,
+        level: level.into(),
+        source: source.into(),
+        message: msg.into(),
+    })
 }
 
 fn level_rank(l: &str) -> i64 {
@@ -48,7 +60,13 @@ pub fn list_logs(
     let min = min_level.map(level_rank).unwrap_or(0);
     let lvl = "CASE level WHEN 'error' THEN 2 WHEN 'warn' THEN 1 ELSE 0 END";
     let map = |r: &Row| -> rusqlite::Result<LogLine> {
-        Ok(LogLine { id: r.get(0)?, ts: r.get(1)?, level: r.get(2)?, source: r.get(3)?, message: r.get(4)? })
+        Ok(LogLine {
+            id: r.get(0)?,
+            ts: r.get(1)?,
+            level: r.get(2)?,
+            source: r.get(3)?,
+            message: r.get(4)?,
+        })
     };
     let mut out: Vec<LogLine> = match after_id {
         Some(after) => {
@@ -56,14 +74,17 @@ pub fn list_logs(
                 "SELECT id, ts, level, source, message FROM logs WHERE id > ?1 AND {lvl} >= ?2 ORDER BY id ASC LIMIT ?3"
             );
             let mut st = c.prepare(&sql)?;
-            st.query_map(params![after, min, limit], map)?.collect::<Result<_, _>>()?
+            st.query_map(params![after, min, limit], map)?
+                .collect::<Result<_, _>>()?
         }
         None => {
             let sql = format!(
                 "SELECT id, ts, level, source, message FROM logs WHERE {lvl} >= ?1 ORDER BY id DESC LIMIT ?2"
             );
             let mut st = c.prepare(&sql)?;
-            let mut v: Vec<LogLine> = st.query_map(params![min, limit], map)?.collect::<Result<_, _>>()?;
+            let mut v: Vec<LogLine> = st
+                .query_map(params![min, limit], map)?
+                .collect::<Result<_, _>>()?;
             v.reverse();
             v
         }
@@ -139,13 +160,19 @@ pub fn interrupt_stale_scans(c: &Connection, now: i64) -> anyhow::Result<usize> 
 }
 
 pub fn list_scans(c: &Connection, limit: i64) -> anyhow::Result<Vec<ScanRow>> {
-    let mut st = c.prepare(&format!("SELECT {SCAN_COLS} FROM scans ORDER BY id DESC LIMIT ?1"))?;
-    let rows = st.query_map([limit.clamp(1, MAX_SCANS)], scan_row)?.collect::<Result<_, _>>()?;
+    let mut st = c.prepare(&format!(
+        "SELECT {SCAN_COLS} FROM scans ORDER BY id DESC LIMIT ?1"
+    ))?;
+    let rows = st
+        .query_map([limit.clamp(1, MAX_SCANS)], scan_row)?
+        .collect::<Result<_, _>>()?;
     Ok(rows)
 }
 
 pub fn running_scans(c: &Connection) -> anyhow::Result<Vec<ScanRow>> {
-    let mut st = c.prepare(&format!("SELECT {SCAN_COLS} FROM scans WHERE status = 'running' ORDER BY id"))?;
+    let mut st = c.prepare(&format!(
+        "SELECT {SCAN_COLS} FROM scans WHERE status = 'running' ORDER BY id"
+    ))?;
     let rows = st.query_map([], scan_row)?.collect::<Result<_, _>>()?;
     Ok(rows)
 }
@@ -166,7 +193,11 @@ const SETTINGS_KEY: &str = "scan_settings";
 
 pub fn load_settings(c: &Connection) -> anyhow::Result<Option<Settings>> {
     let raw: Option<String> = c
-        .query_row("SELECT value FROM settings WHERE key = ?1", [SETTINGS_KEY], |r| r.get(0))
+        .query_row(
+            "SELECT value FROM settings WHERE key = ?1",
+            [SETTINGS_KEY],
+            |r| r.get(0),
+        )
         .optional()?;
     Ok(raw.and_then(|s| serde_json::from_str(&s).ok()))
 }
@@ -294,7 +325,8 @@ fn iface_row(r: &Row) -> rusqlite::Result<(String, InterfaceDto)> {
     ))
 }
 
-const IFACE_COLS: &str = "device_id, id, network_id, ip, ipv6, mac, vendor, iface, gateway, status, last_seen";
+const IFACE_COLS: &str =
+    "device_id, id, network_id, ip, ipv6, mac, vendor, iface, gateway, status, last_seen";
 
 /// Sorts IPv4 strings numerically (non-IPv4 last).
 pub fn ip_sort_key(ip: Option<&str>) -> (u8, u32) {
@@ -315,12 +347,21 @@ pub fn load_devices(c: &Connection) -> anyhow::Result<Vec<DeviceDto>> {
     }
     for d in &mut devices {
         if let Some(mut ifs) = by_dev.remove(&d.id) {
-            ifs.sort_by(|a, b| (&a.network_id, ip_sort_key(a.ip.as_deref())).cmp(&(&b.network_id, ip_sort_key(b.ip.as_deref()))));
+            ifs.sort_by(|a, b| {
+                (&a.network_id, ip_sort_key(a.ip.as_deref()))
+                    .cmp(&(&b.network_id, ip_sort_key(b.ip.as_deref())))
+            });
             d.interfaces = ifs;
         }
     }
     devices.sort_by(|a, b| {
-        let key = |d: &DeviceDto| (d.kind.clone(), ip_sort_key(d.interfaces.first().and_then(|i| i.ip.as_deref())), d.id.clone());
+        let key = |d: &DeviceDto| {
+            (
+                d.kind.clone(),
+                ip_sort_key(d.interfaces.first().and_then(|i| i.ip.as_deref())),
+                d.id.clone(),
+            )
+        };
         key(a).cmp(&key(b))
     });
     Ok(devices)
@@ -328,13 +369,22 @@ pub fn load_devices(c: &Connection) -> anyhow::Result<Vec<DeviceDto>> {
 
 pub fn get_device(c: &Connection, id: &str) -> anyhow::Result<Option<DeviceDto>> {
     let Some(mut d) = c
-        .query_row(&format!("SELECT {DEVICE_COLS} FROM devices WHERE id = ?1"), [id], device_row)
+        .query_row(
+            &format!("SELECT {DEVICE_COLS} FROM devices WHERE id = ?1"),
+            [id],
+            device_row,
+        )
         .optional()?
     else {
         return Ok(None);
     };
-    let mut st = c.prepare(&format!("SELECT {IFACE_COLS} FROM interfaces WHERE device_id = ?1 ORDER BY network_id, id"))?;
-    d.interfaces = st.query_map([id], iface_row)?.map(|r| r.map(|(_, i)| i)).collect::<Result<_, _>>()?;
+    let mut st = c.prepare(&format!(
+        "SELECT {IFACE_COLS} FROM interfaces WHERE device_id = ?1 ORDER BY network_id, id"
+    ))?;
+    d.interfaces = st
+        .query_map([id], iface_row)?
+        .map(|r| r.map(|(_, i)| i))
+        .collect::<Result<_, _>>()?;
     Ok(Some(d))
 }
 
@@ -364,7 +414,11 @@ pub fn load_networks(c: &Connection) -> anyhow::Result<Vec<NetworkDto>> {
 }
 
 pub fn stats(devices: &[DeviceDto], networks: &[NetworkDto]) -> Stats {
-    let mut s = Stats { devices: devices.len(), networks: networks.len(), ..Default::default() };
+    let mut s = Stats {
+        devices: devices.len(),
+        networks: networks.len(),
+        ..Default::default()
+    };
     for d in devices {
         s.interfaces += d.interfaces.len();
         s.open_ports += d.ports.as_array().map_or(0, Vec::len);
@@ -381,6 +435,24 @@ pub fn stats(devices: &[DeviceDto], networks: &[NetworkDto]) -> Stats {
         }
     }
     s
+}
+
+/// Online IPs to deep scan: hosts, plus containers when `with_containers`.
+pub fn deep_targets(
+    c: &Connection,
+    with_containers: bool,
+) -> anyhow::Result<Vec<std::net::Ipv4Addr>> {
+    let mut st = c.prepare(
+        "SELECT DISTINCT i.ip FROM interfaces i JOIN devices d ON d.id = i.device_id
+         WHERE i.status = 'online' AND i.ip IS NOT NULL AND i.network_id != 'docker:host'
+           AND (d.kind = 'host' OR ?1)",
+    )?;
+    let mut ips: Vec<std::net::Ipv4Addr> = st
+        .query_map([with_containers], |r| r.get::<_, String>(0))?
+        .filter_map(|r| r.ok()?.parse().ok())
+        .collect();
+    ips.sort();
+    Ok(ips)
 }
 
 // ---------------------------------------------------------------- export
@@ -405,7 +477,15 @@ pub struct ExportRow {
 pub fn export_rows(devices: &[DeviceDto], networks: &[NetworkDto]) -> Vec<ExportRow> {
     let net_name: HashMap<&str, String> = networks
         .iter()
-        .map(|n| (n.id.as_str(), n.name.clone().or_else(|| n.cidr.clone()).unwrap_or_else(|| n.id.clone())))
+        .map(|n| {
+            (
+                n.id.as_str(),
+                n.name
+                    .clone()
+                    .or_else(|| n.cidr.clone())
+                    .unwrap_or_else(|| n.id.clone()),
+            )
+        })
         .collect();
     let mut out = Vec::new();
     for d in devices {
@@ -414,7 +494,9 @@ pub fn export_rows(devices: &[DeviceDto], networks: &[NetworkDto]) -> Vec<Export
             .as_array()
             .map(|a| {
                 a.iter()
-                    .filter_map(|p| Some(format!("{}/{}", p.get("port")?, p.get("proto")?.as_str()?)))
+                    .filter_map(|p| {
+                        Some(format!("{}/{}", p.get("port")?, p.get("proto")?.as_str()?))
+                    })
                     .collect::<Vec<_>>()
                     .join(" ")
             })
@@ -424,11 +506,24 @@ pub fn export_rows(devices: &[DeviceDto], networks: &[NetworkDto]) -> Vec<Export
             kind: d.kind.clone(),
             name: d.name.clone().unwrap_or_default(),
             category: d.category.clone().unwrap_or_default(),
-            status: i.map(|i| i.status.clone()).unwrap_or_else(|| d.status.clone()),
-            network: i.map(|i| net_name.get(i.network_id.as_str()).cloned().unwrap_or_default()).unwrap_or_default(),
+            status: i
+                .map(|i| i.status.clone())
+                .unwrap_or_else(|| d.status.clone()),
+            network: i
+                .map(|i| {
+                    net_name
+                        .get(i.network_id.as_str())
+                        .cloned()
+                        .unwrap_or_default()
+                })
+                .unwrap_or_default(),
             ip: i.and_then(|i| i.ip.clone()).unwrap_or_default(),
             mac: i.and_then(|i| i.mac.clone()).unwrap_or_default(),
-            vendor_or_image: d.image.clone().or_else(|| d.vendor.clone()).unwrap_or_default(),
+            vendor_or_image: d
+                .image
+                .clone()
+                .or_else(|| d.vendor.clone())
+                .unwrap_or_default(),
             os: d.os.clone().unwrap_or_default(),
             ports: ports.clone(),
             last_seen: i.map(|i| i.last_seen).unwrap_or(d.last_seen),
@@ -444,7 +539,11 @@ pub fn export_rows(devices: &[DeviceDto], networks: &[NetworkDto]) -> Vec<Export
 
 fn csv_field(s: &str) -> String {
     // Neutralise spreadsheet formula injection, then quote.
-    let s = if s.starts_with(['=', '+', '-', '@']) { format!("'{s}") } else { s.to_string() };
+    let s = if s.starts_with(['=', '+', '-', '@']) {
+        format!("'{s}")
+    } else {
+        s.to_string()
+    };
     if s.contains([',', '"', '\n', '\r']) || s.starts_with('\'') {
         format!("\"{}\"", s.replace('"', "\"\""))
     } else {
@@ -453,11 +552,22 @@ fn csv_field(s: &str) -> String {
 }
 
 pub fn to_csv(rows: &[ExportRow]) -> String {
-    let mut out = String::from("device_id,kind,name,category,status,network,ip,mac,vendor_or_image,os,ports,last_seen\n");
+    let mut out = String::from(
+        "device_id,kind,name,category,status,network,ip,mac,vendor_or_image,os,ports,last_seen\n",
+    );
     for r in rows {
         let cols = [
-            &r.device_id, &r.kind, &r.name, &r.category, &r.status, &r.network, &r.ip, &r.mac,
-            &r.vendor_or_image, &r.os, &r.ports,
+            &r.device_id,
+            &r.kind,
+            &r.name,
+            &r.category,
+            &r.status,
+            &r.network,
+            &r.ip,
+            &r.mac,
+            &r.vendor_or_image,
+            &r.os,
+            &r.ports,
         ];
         let line: Vec<String> = cols.iter().map(|c| csv_field(c)).collect();
         out.push_str(&line.join(","));
@@ -484,11 +594,20 @@ mod tests {
     fn logs_paging_and_levels() {
         let c = db();
         for i in 0..10 {
-            let lvl = if i == 7 { "error" } else if i % 3 == 0 { "warn" } else { "info" };
+            let lvl = if i == 7 {
+                "error"
+            } else if i % 3 == 0 {
+                "warn"
+            } else {
+                "info"
+            };
             insert_log(&c, i, lvl, "system", &format!("m{i}")).unwrap();
         }
         let last3 = list_logs(&c, None, 3, None).unwrap();
-        assert_eq!(last3.iter().map(|l| l.message.as_str()).collect::<Vec<_>>(), vec!["m7", "m8", "m9"]);
+        assert_eq!(
+            last3.iter().map(|l| l.message.as_str()).collect::<Vec<_>>(),
+            vec!["m7", "m8", "m9"]
+        );
         let after = list_logs(&c, Some(8), 100, None).unwrap();
         assert_eq!(after.len(), 2);
         let warns = list_logs(&c, None, 100, Some("warn")).unwrap();
@@ -502,7 +621,9 @@ mod tests {
         for i in 0..(MAX_LOGS + 250) {
             insert_log(&c, i, "info", "system", "x").unwrap();
         }
-        let n: i64 = c.query_row("SELECT COUNT(*) FROM logs", [], |r| r.get(0)).unwrap();
+        let n: i64 = c
+            .query_row("SELECT COUNT(*) FROM logs", [], |r| r.get(0))
+            .unwrap();
         assert!(n <= MAX_LOGS + 100, "{n}");
     }
 
@@ -513,7 +634,14 @@ mod tests {
         assert_eq!(running_scans(&c).unwrap().len(), 1);
         finish_scan(&c, id, "done", Some("ok"), None, 12).unwrap();
         assert!(running_scans(&c).unwrap().is_empty());
-        assert_eq!(last_finished_scan(&c, "fast").unwrap().unwrap().summary.as_deref(), Some("ok"));
+        assert_eq!(
+            last_finished_scan(&c, "fast")
+                .unwrap()
+                .unwrap()
+                .summary
+                .as_deref(),
+            Some("ok")
+        );
         insert_scan(&c, "deep", "schedule", 13).unwrap();
         assert_eq!(interrupt_stale_scans(&c, 14).unwrap(), 1);
     }
