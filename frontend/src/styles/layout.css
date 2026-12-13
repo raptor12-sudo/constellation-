@@ -3,6 +3,7 @@
 .main {
   display: grid; height: 100%; min-width: 0; min-height: 0; position: relative;
   grid-template-rows: auto auto auto minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr);
   grid-template-areas: 'banner' 'topbar' 'toolbar' 'workspace' 'dock';
 }
 .banner { grid-area: banner; }

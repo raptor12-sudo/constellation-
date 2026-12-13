@@ -85,7 +85,25 @@ export interface Device {
   health: Health;
   services: WebService[];
   announcements: Announcement[];
+  /** Image update check (containers, when enabled on the server). */
+  update?: ImageCheck | null;
 }
+
+export interface ImageCheck {
+  status: 'up_to_date' | 'available' | 'unknown' | 'error';
+  local_digest: string | null;
+  remote_digest: string | null;
+  error: string | null;
+  checked: number;
+}
+
+/** Optional server features (`IMAGE_UPDATE_CHECK`, `DOCKER_ACTIONS`). */
+export interface Features {
+  image_update_check: boolean;
+  docker_actions: boolean;
+}
+
+export type ContainerAction = 'start' | 'stop' | 'restart' | 'update';
 
 /** A service the device announces on the LAN (mDNS / DNS-SD, SSDP / UPnP). */
 export interface Announcement {
@@ -196,6 +214,7 @@ export interface StateSnapshot {
   scans: { running: ScanRow[]; last: Partial<Record<ScanType, ScanRow>> };
   settings: Settings;
   alerts: AlertCounts;
+  features?: Features;
 }
 
 export interface LogLine {

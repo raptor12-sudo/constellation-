@@ -6,6 +6,7 @@ import { deviceName, ifaceVendor, ipKey, isOnline, netLabel, portsSummary, timeA
 import { composeGroups, groupOfDevice, type ComposeGroup } from '../util/groups';
 import { deviceIcon, groupBadge, imageCell, statusBadge } from './details';
 import { openContainerLogs } from './container-logs';
+import { checkImagesButton, updateBadge } from './container-actions';
 import { containerSearchText, dockerHostAddress, dockerHostName, hostMetaOf, linksOf, portLinks } from '../util/docker';
 import { certCountdown } from './device-extras';
 
@@ -62,6 +63,7 @@ function renderDocker(root: HTMLElement, onOpen: (id: string) => void): void {
     .filter((d) => !q || `${deviceName(d)} ${project(d)} ${containerSearchText(d)} ${d.status}`.toLowerCase().includes(q))
     .sort((a, b) => (multi ? dockerHostName(a).localeCompare(dockerHostName(b)) : 0) || project(a).localeCompare(project(b)) || deviceName(a).localeCompare(deviceName(b)));
   const running = all.filter(isOnline).length;
+  const updates = all.filter((d) => d.update?.status === 'available').length;
   const body = h(
     'tbody',
     {},
@@ -95,7 +97,7 @@ function renderDocker(root: HTMLElement, onOpen: (id: string) => void): void {
         ),
         multi ? h('td', {}, dockerHostName(d)) : null,
         h('td', {}, project(d) || '—'),
-        h('td', {}, imageCell(d.image)),
+        h('td', {}, h('div.cell-image', {}, imageCell(d.image), d.update?.status === 'available' || d.update?.status === 'error' ? updateBadge(d) : null)),
         h('td', {}, statusBadge(d)),
         h('td', {}, ports.length ? h('div.cell-links', {}, ...ports.map((p) => (p.url ? link(p.url, p.label) : h('span.access-link.static', { title: p.title }, h('span', {}, p.label))))) : '—'),
         h('td', {}, l.traefik?.length ? h('div.cell-links', {}, ...l.traefik.map((u) => link(u, u.replace(/^https?:\/\//, '')))) : '—'),
@@ -111,7 +113,13 @@ function renderDocker(root: HTMLElement, onOpen: (id: string) => void): void {
     ? null
     : h('div.empty', {}, icon(SearchX), h('div', {}, all.length ? 'Aucun résultat pour cette recherche.' : 'Aucun conteneur : Docker est-il accessible ?'));
   root.replaceChildren(
-    h('div.table-head-row', {}, modeSwitch(root, onOpen), h('span.hint', {}, `${running} en cours · ${all.length - running} arrêté${all.length - running > 1 ? 's' : ''}${multi ? ` · ${hostKeys.size} hôtes Docker` : ''}`)),
+    h(
+      'div.table-head-row',
+      {},
+      modeSwitch(root, onOpen),
+      h('span.hint', {}, `${running} en cours · ${all.length - running} arrêté${all.length - running > 1 ? 's' : ''}${multi ? ` · ${hostKeys.size} hôtes Docker` : ''}${updates ? ` · ${updates} mise${updates > 1 ? 's' : ''} à jour` : ''}`),
+      checkImagesButton(),
+    ),
     h(
       'div.table-wrap',
       {},

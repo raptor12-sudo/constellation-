@@ -415,3 +415,35 @@ outbound call.
   After a successful update the script prints every section newer than the installed version, up
   to the new one, and keeps the file in `/usr/local/share/doc/constellation/`.
 
+
+## Image update checks and container actions (dockpeek lot C, 2026-12-13)
+
+- **Opt-in outbound call** (`IMAGE_UPDATE_CHECK`, default false): the one exception to "no
+  outbound call at runtime", approved by the owner. Only a `HEAD` of
+  `/v2/<repo>/manifests/<tag>` is sent (with the anonymous bearer token the registry asks for);
+  a GET of the manifest is used only when a registry omits `Docker-Content-Digest`. No image
+  layer, no inventory data, no identifier. Off: nothing leaves the process.
+- **Comparison**: the registry digest of the tag (an index for multi-arch images) is compared with
+  the image's `RepoDigests` for that repository. No matching repo digest (built locally, pinned
+  by digest, loaded from a tarball) gives "unknown", never a guessed "update available".
+- **Storage**: schema v6 `image_checks(host_key, image)`, one row per image and Docker host (two
+  containers of one image share a check). Reused for 6 h unless forced from the UI; rows of
+  images no longer in use are dropped at the next save. Checks run after each Docker scan, four
+  at a time, one batch at a time.
+- **Actions** (`DOCKER_ACTIONS`, default false): start, stop, restart, update. They run in the
+  background (202) and report to the journal, then trigger a Docker scan. One action at a time
+  per container. Refused on Constellation's own container (hostname = short container id, or
+  image named `constellation`).
+- **Update = pull + recreate**, as `docker compose up` would: the image is pulled by its
+  reference, the old container is stopped and renamed `<name>-constellation-old`, a new one is
+  created from its inspect data (Config, HostConfig, the network of NetworkMode at create time
+  and the others connected afterwards, for API 1.41), started if the old one was running, then the
+  old one is removed. Any failure after the rename removes the new container and puts the old one
+  back. The default hostname (short id) and the addresses Docker assigned are not copied; user
+  aliases, static IPs, links and driver options are.
+- **Environment variables**: SPEC forbids reading them. Recreating a container needs them, so they
+  go from the inspect answer to the create request in memory only: never stored, logged,
+  returned by the API or shown. This is the only place they are read, and only when the user
+  confirms an update.
+- **Demo**: both features are on; the "registry" is simulated (`demo_remote_digest`), and actions
+  change the simulated daemons.

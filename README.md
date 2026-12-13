@@ -217,6 +217,19 @@ de l'API Docker exposée en TCP, de préférence derrière un *socket proxy* en 
 Si seuls des `DOCKER_HOST_N_URL` sont définis, le socket local n'est pas lu en plus. Les
 conteneurs d'un hôte distant sont rattachés sur la carte à l'appareil qui a son adresse ; ils ne
 sont pas analysés par nmap (leurs réseaux internes ne sont pas sur votre LAN).
+
+**Mises à jour d'images et actions** *(désactivées par défaut)*
+
+- `IMAGE_UPDATE_CHECK` : après chaque scan Docker, comparer l'image de chaque conteneur à son
+  registre (Docker Hub, ghcr.io, lscr.io…) *(défaut : `false`)*. Seule une requête `HEAD` du
+  manifeste est envoyée, au plus toutes les 6 h par image ; c'est le seul appel sortant de
+  Constellation. Bouton « Vérifier les mises à jour » dans la vue Conteneurs.
+- `DOCKER_ACTIONS` : boutons Démarrer, Arrêter, Redémarrer et Mettre à jour (téléchargement de
+  l'image puis recréation du conteneur avec la même configuration ; l'ancien est remis en place
+  en cas d'échec) *(défaut : `false`)*. Chaque action demande une confirmation et s'inscrit au
+  journal. Les variables d'environnement du conteneur passent de l'ancien au nouveau en mémoire,
+  sans être enregistrées ni affichées. Constellation refuse d'agir sur son propre conteneur. Le
+  socket doit être accessible en écriture ; avec un socket proxy : `POST=1`, `IMAGES=1`.
 - `STALE_DAYS` : nombre de jours avant d'oublier un appareil disparu *(défaut : `7`)*
 - `LAN_DISCOVERY` : interroger mDNS (Bonjour) et SSDP (UPnP) après chaque scan rapide, sur les
   interfaces des sous-réseaux autorisés uniquement *(défaut : `true`)*. Les réponses arrivent en
@@ -411,6 +424,9 @@ demandent l'en-tête `Authorization: Bearer <jeton>`.
 - `GET    /api/devices/{id}/logs?tail=&follow=` : journaux d'un conteneur en direct (flux SSE,
   événements `line`, `error`, `end` ; rien n'est enregistré)
 - `POST   /api/devices/approve` : valider tous les nouveaux appareils
+- `POST   /api/devices/{id}/action` : `{ "action": "start" | "stop" | "restart" | "update" }`
+  sur un conteneur (`DOCKER_ACTIONS=true` ; réponse 202, le résultat va au journal)
+- `POST   /api/images/check` : vérifier maintenant les mises à jour d'images (`IMAGE_UPDATE_CHECK=true`)
 - `POST   /api/scans` : lancer un scan, `{ "type": "fast" | "deep" | "docker" | "all", "targets"?: [...] }`
 - `GET    /api/alerts?all=` : alertes en cours (`all=true` : avec l'historique)
 - `POST   /api/alerts/{id}/ack` : marquer une alerte comme vue
@@ -520,6 +536,8 @@ curl -N "http://localhost:8080/api/events?token=$TOKEN"
 - [x] Journaux des conteneurs en direct (filtre, pause, téléchargement)
 - [x] Libellés `constellation.*` (compatibles `dockpeek.*`) : lien, https, ports, étiquettes, plages de ports
 - [x] Plusieurs hôtes Docker (`DOCKER_HOST_N_URL`, socket proxy), rattachés à leur machine sur la carte
+- [x] Mises à jour d'images disponibles (option `IMAGE_UPDATE_CHECK`, digest du manifeste seulement)
+- [x] Actions sur les conteneurs : démarrer, arrêter, redémarrer, mettre à jour (option `DOCKER_ACTIONS`)
 - [ ] Événements Docker en temps réel
 - [ ] Image Docker et `docker compose`
 - [ ] Regroupement des appareils hors ligne sur la carte

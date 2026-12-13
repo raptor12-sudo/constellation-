@@ -132,7 +132,7 @@
 .card { background: var(--color-bg-card); border: 1px solid var(--color-border-subtle); border-radius: var(--radius-lg); }
 
 /* Table */
-.table-wrap { border: 1px solid var(--color-border-default); border-radius: var(--radius-lg); overflow: hidden; background: var(--color-bg-card); }
+.table-wrap { border: 1px solid var(--color-border-default); border-radius: var(--radius-lg); overflow: auto; background: var(--color-bg-card); }
 table.data { width: 100%; border-collapse: collapse; font-size: var(--font-size-13); }
 table.data th {
   position: sticky; top: 0; z-index: 1; text-align: left; white-space: nowrap;
@@ -590,4 +590,6 @@ button.link { border: 0; background: none; padding: 0; color: var(--color-accent
 .table-head-row { display: flex; align-items: center; gap: var(--space-3); }
 .table-head-row .table-mode { margin-bottom: var(--space-3); }
 .table-head-row .hint { margin-bottom: var(--space-3); font-size: var(--font-size-13); }
+.table-head-row > .btn { margin: 0 0 var(--space-3) auto; }
+.cell-image { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2); }
 button.tag { border: 0; cursor: pointer; }

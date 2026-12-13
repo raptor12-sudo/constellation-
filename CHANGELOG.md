@@ -3,6 +3,16 @@
 Chaque version publiée a sa section. `sudo constellation-update` affiche les sections des
 versions installées par la mise à jour.
 
+## 0.10.0
+
+- Mises à jour d'images (option `IMAGE_UPDATE_CHECK=true`, désactivée par défaut) : badge
+  « Mise à jour » dans la vue Conteneurs et dans la fiche du conteneur, bouton « Vérifier les
+  mises à jour ». Seul le digest du manifeste est demandé au registre, au plus toutes les 6 h.
+- Actions sur les conteneurs (option `DOCKER_ACTIONS=true`, désactivée par défaut) : démarrer,
+  arrêter, redémarrer et mettre à jour (nouvelle image, même configuration, retour à l'ancien
+  conteneur en cas d'échec). Confirmation avant chaque action, résultat dans le journal.
+- Le tableau ne déborde plus de la fenêtre : il défile dans son cadre.
+
 ## 0.9.0
 
 - Mise à jour réparée : `constellation-update` ne passe plus par l'API GitHub (limitée à 60

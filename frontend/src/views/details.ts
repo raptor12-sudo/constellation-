@@ -11,6 +11,7 @@ import { toast } from './toast';
 import { announcementsSection, historySection, isNew, notesEditor, quickActions, servicesSection } from './device-extras';
 import { alertItem, alertsFor } from './alerts';
 import { openContainerLogs } from './container-logs';
+import { containerActions, updateBadge } from './container-actions';
 import { dockerHostAddress, dockerHostName, hostMetaOf, linksOf, portLinks, registryUrl } from '../util/docker';
 
 export function deviceIcon(d: Device, large = false): HTMLElement {
@@ -229,6 +230,7 @@ export function renderDetails(d: Device | undefined, onClose: () => void): HTMLE
       'div.details-actions',
       {},
       d.kind === 'container' ? h('button.btn', { onclick: () => openContainerLogs(d) }, icon(ScrollText), 'Journaux') : null,
+      ...containerActions(d),
       scanBtn,
       forgetBtn,
     ),
@@ -248,6 +250,7 @@ export function renderDetails(d: Device | undefined, onClose: () => void): HTMLE
         d.kind === 'container'
           ? [
               ['Image', imageCell(d.image)],
+              ['Mise à jour', updateBadge(d, true)],
               ['Hôte Docker', hostMetaOf(d) ? dockerHostName(d) : null],
               ['Plateforme', d.os],
               ['Santé', str('health') ? h(`span.badge.${str('health') === 'healthy' ? 'ok' : str('health') === 'unhealthy' ? 'err' : 'warn'}`, {}, str('health') ?? '') : null],
