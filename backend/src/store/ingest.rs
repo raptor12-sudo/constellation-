@@ -304,6 +304,38 @@ fn short_hostname(h: &str) -> &str {
     h.split('.').next().filter(|s| !s.is_empty()).unwrap_or(h)
 }
 
+/// Stores each controller record in `meta.l2` of the host with that MAC (uplink, port, SSID,
+/// signal…); hosts the controller no longer lists lose theirs.
+fn apply_l2(tx: &Transaction, l2: &[crate::scan::omada::L2Info]) -> rusqlite::Result<()> {
+    let by_id: HashMap<String, &crate::scan::omada::L2Info> =
+        l2.iter().map(|e| (format!("mac:{}", e.mac), e)).collect();
+    let rows: Vec<(String, String)> = tx
+        .prepare("SELECT id, meta FROM devices WHERE kind = 'host' AND id != 'self'")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<Result<_, _>>()?;
+    for (id, meta) in rows {
+        let mut m: Value = serde_json::from_str(&meta).unwrap_or_else(|_| json!({}));
+        if !m.is_object() {
+            m = json!({});
+        }
+        let next = by_id.get(&id).and_then(|e| serde_json::to_value(e).ok());
+        if m.get("l2") == next.as_ref() {
+            continue;
+        }
+        if let Some(obj) = m.as_object_mut() {
+            match next {
+                Some(v) => obj.insert("l2".into(), v),
+                None => obj.remove("l2"),
+            };
+        }
+        tx.execute(
+            "UPDATE devices SET meta = ?2 WHERE id = ?1",
+            params![id, m.to_string()],
+        )?;
+    }
+    Ok(())
+}
+
 /// Recomputes display name and category of every host.
 fn refresh_derived(tx: &Transaction) -> rusqlite::Result<()> {
     type Row = (
@@ -317,12 +349,13 @@ fn refresh_derived(tx: &Transaction) -> rusqlite::Result<()> {
         Option<String>,
         Option<String>,
         Option<String>,
+        String,
     );
     let rows: Vec<Row> = {
         let mut st = tx.prepare(
             "SELECT d.id, d.role, d.hostname, d.vendor, d.os, d.os_family, d.ports, d.name, d.category,
                (SELECT i.ip FROM interfaces i WHERE i.device_id = d.id AND i.ip IS NOT NULL
-                ORDER BY (i.status = 'online') DESC, i.id LIMIT 1)
+                ORDER BY (i.status = 'online') DESC, i.id LIMIT 1), d.meta
              FROM devices d WHERE d.kind = 'host'",
         )?;
         st.query_map([], |r| {
@@ -337,11 +370,18 @@ fn refresh_derived(tx: &Transaction) -> rusqlite::Result<()> {
                 r.get(7)?,
                 r.get(8)?,
                 r.get(9)?,
+                r.get(10)?,
             ))
         })?
         .collect::<Result<_, _>>()?
     };
-    for (id, role, hostname, vendor, os, os_family, ports, old_name, old_cat, ip) in rows {
+    for (id, role, hostname, vendor, os, os_family, ports, old_name, old_cat, ip, meta) in rows {
+        // The Omada controller knows its own equipment for sure.
+        let l2_role = serde_json::from_str::<Value>(&meta).ok().and_then(|m| {
+            m.pointer("/l2/role")
+                .and_then(Value::as_str)
+                .map(String::from)
+        });
         let ports: Vec<u16> = serde_json::from_str::<Vec<Port>>(&ports)
             .map(|v| v.into_iter().map(|p| p.port).collect())
             .unwrap_or_default();
@@ -358,6 +398,13 @@ fn refresh_derived(tx: &Transaction) -> rusqlite::Result<()> {
         };
         let category = if role.as_deref() == Some("self") {
             "server"
+        } else if let Some(c) = l2_role.as_deref().and_then(|r| match r {
+            "gateway" => Some("router"),
+            "switch" => Some("switch"),
+            "ap" => Some("ap"),
+            _ => None,
+        }) {
+            c
         } else {
             classify::classify(&classify::Input {
                 role: role.as_deref(),
@@ -621,6 +668,9 @@ pub fn ingest_fast(
     )?;
     summary.purged = purge_hostless(&tx)?;
 
+    if r.l2_ok {
+        apply_l2(&tx, &r.l2)?;
+    }
     set_gateway(&tx, gw)?;
     recompute_host_status(&tx)?;
     refresh_derived(&tx)?;
@@ -1065,11 +1115,54 @@ mod tests {
             subnets: vec![net("10.10.20.0/24")],
             hosts,
             local: local(),
+            ..Default::default()
         }
     }
 
     fn dev(c: &Connection, id: &str) -> Option<query::DeviceDto> {
         query::get_device(c, id).unwrap()
+    }
+
+    #[test]
+    fn omada_view_is_stored_and_classifies_equipment() {
+        let mut c = db();
+        let l2 = |mac: &str, role: &str| crate::scan::omada::L2Info {
+            mac: mac.into(),
+            ip: None,
+            name: None,
+            role: role.into(),
+            model: None,
+            uplink_mac: Some("aa:00:00:00:00:01".into()),
+            uplink_name: None,
+            uplink_port: Some("3".into()),
+            ssid: None,
+            wireless: false,
+            signal: None,
+            rssi: None,
+            vlan: None,
+            clients: None,
+            online: true,
+            site: "Maison".into(),
+        };
+        let mut fr = fast(vec![obs("10.10.20.2", Some("aa:00:00:00:00:02")), obs("10.10.20.30", Some("aa:00:00:00:00:30"))]);
+        fr.l2 = vec![l2("aa:00:00:00:00:02", "switch"), l2("aa:00:00:00:00:30", "client")];
+        fr.l2_ok = true;
+        ingest_fast(&mut c, &fr, 1000, 7).unwrap();
+        let sw = dev(&c, "mac:aa:00:00:00:00:02").unwrap();
+        assert_eq!(sw.category.as_deref(), Some("switch"));
+        assert_eq!(sw.meta["l2"]["uplink_port"], "3");
+        let client = dev(&c, "mac:aa:00:00:00:00:30").unwrap();
+        assert_eq!(client.meta["l2"]["role"], "client");
+
+        // The controller answers without the client any more: its view is cleared.
+        fr.l2.pop();
+        ingest_fast(&mut c, &fr, 1001, 7).unwrap();
+        assert!(dev(&c, "mac:aa:00:00:00:00:30").unwrap().meta.get("l2").is_none());
+        // Controller down: nothing is touched.
+        fr.l2_ok = false;
+        fr.l2.clear();
+        ingest_fast(&mut c, &fr, 1002, 7).unwrap();
+        assert_eq!(dev(&c, "mac:aa:00:00:00:00:02").unwrap().meta["l2"]["role"], "switch");
     }
 
     fn count(c: &Connection, sql: &str) -> i64 {
@@ -1091,6 +1184,7 @@ mod tests {
             subnets: vec![net("10.10.20.0/24"), net("192.0.2.0/24")],
             hosts: sn.up_hosts().filter_map(|h| h.to_obs()).collect(),
             local: nd.local.clone(),
+            ..Default::default()
         };
         let s = ingest_fast(&mut c, &fr, 1000, 7).unwrap();
         // 7 alive, 2 of which are the scanner itself.

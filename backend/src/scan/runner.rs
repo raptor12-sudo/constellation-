@@ -18,7 +18,7 @@ use super::{
     DeepResult, FastResult, LocalInfo, ScanType,
     demo::DemoNet,
     docker::{self, DockerError},
-    netinfo, nmap,
+    netinfo, nmap, omada,
 };
 use crate::{
     config::{Config, Settings},
@@ -66,6 +66,38 @@ fn merge_neighbors(
     added
 }
 
+/// Completes discovery with the Omada controller's view: clients that sleep through pings are
+/// still known to their access point. Returns how many hosts were added.
+fn merge_l2(
+    hosts: &mut Vec<super::HostObs>,
+    l2: &[omada::L2Info],
+    subnets: &[Ipv4Net],
+    local_ips: &[Ipv4Addr],
+) -> usize {
+    let mut added = 0;
+    for e in l2.iter().filter(|e| e.online) {
+        let Some(ip) = e.ip else { continue };
+        if local_ips.contains(&ip) || !subnets.iter().any(|s| s.contains(&ip)) {
+            continue;
+        }
+        if let Some(h) = hosts.iter_mut().find(|h| h.ip == ip) {
+            h.mac.get_or_insert_with(|| e.mac.clone());
+            if h.hostname.is_none() {
+                h.hostname.clone_from(&e.name);
+            }
+        } else {
+            hosts.push(super::HostObs {
+                ip,
+                mac: Some(e.mac.clone()),
+                vendor: None,
+                hostname: e.name.clone(),
+            });
+            added += 1;
+        }
+    }
+    added
+}
+
 fn label(t: ScanType) -> &'static str {
     match t {
         ScanType::Fast => "découverte rapide",
@@ -90,6 +122,8 @@ pub struct Runner {
     local: Mutex<Option<LocalInfo>>,
     detected: Mutex<Vec<Ipv4Net>>,
     last_warnings: Mutex<Vec<String>>,
+    /// Last Omada status line, so a scan only logs when it changes.
+    omada_last: Mutex<String>,
     docker_unavailable: AtomicBool,
     nonroot_warned: AtomicBool,
 }
@@ -127,6 +161,7 @@ impl Runner {
             local: Mutex::new(None),
             detected: Mutex::new(detected),
             last_warnings: Mutex::new(Vec::new()),
+            omada_last: Mutex::new(String::new()),
             docker_unavailable: AtomicBool::new(false),
             nonroot_warned: AtomicBool::new(false),
             cfg,
@@ -238,6 +273,45 @@ impl Runner {
     }
 
     /// Aborts running scans (nmap children are killed on drop).
+    /// Reads the Omada controller if configured (`OMADA_*`). Failures are logged once per change
+    /// and never fail the scan. Returns the records and whether the controller answered.
+    async fn omada(
+        &self,
+        hosts: &mut Vec<super::HostObs>,
+        subnets: &[Ipv4Net],
+        local_ips: &[Ipv4Addr],
+    ) -> (Vec<omada::L2Info>, bool) {
+        let Some(cfg) = omada::OmadaConfig::from_env() else {
+            return (Vec::new(), false);
+        };
+        let (l2, ok, level, line) = match omada::collect(&cfg).await {
+            Ok(l2) => {
+                let added = merge_l2(hosts, &l2, subnets, local_ips);
+                let infra = l2.iter().filter(|e| e.role != "client").count();
+                let line = format!(
+                    "Omada : {infra} équipement(s), {} client(s){}",
+                    l2.len() - infra,
+                    if added > 0 {
+                        format!(", {added} hôte(s) ajouté(s)")
+                    } else {
+                        String::new()
+                    }
+                );
+                (l2, true, "info", line)
+            }
+            Err(e) => (Vec::new(), false, "warn", e.to_string()),
+        };
+        let changed = self
+            .omada_last
+            .lock()
+            .map(|mut last| std::mem::replace(&mut *last, line.clone()) != line)
+            .unwrap_or(true);
+        if changed {
+            self.store.log(&self.bus, level, "fast", line).await;
+        }
+        (l2, ok)
+    }
+
     pub fn shutdown(&self) {
         if let Ok(mut tasks) = self.tasks.lock() {
             tasks.abort_all();
@@ -400,10 +474,13 @@ impl Runner {
                     )
                     .await;
             }
+            let (l2, l2_ok) = self.omada(&mut hosts, &subnets, &nd.local.all_ips).await;
             FastResult {
                 subnets,
                 hosts,
                 local: nd.local,
+                l2,
+                l2_ok,
             }
         };
         if let Ok(mut l) = self.local.lock() {

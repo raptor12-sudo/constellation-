@@ -20,6 +20,11 @@ async fn main() -> anyhow::Result<()> {
                 .unwrap_or_else(|_| "info,tower_http=warn".into()),
         )
         .init();
+    // TLS for the Omada connector (reqwest is built without a default crypto provider). `ring`
+    // cross-compiles to static musl with zig, unlike aws-lc-rs; its only deprecation note is the
+    // lack of post-quantum key exchange, irrelevant for a LAN controller.
+    #[allow(deprecated)]
+    let _ = rustls::crypto::ring::default_provider().install_default();
 
     let cfg = Config::from_env()?;
     if let Some(args) = &cfg.deep_args {

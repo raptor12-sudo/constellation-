@@ -42,11 +42,11 @@ DEMO=false
 UPDATE_REPO=raptor12-sudo/constellation-
 # Mise à jour automatique chaque nuit (false pour la désactiver).
 AUTO_UPDATE=true
-# Contrôleur Omada (logiciel 5.x ou OC200/OC300), facultatif. Créez une application
-# « Open API » en mode client dans Paramètres > Plateforme d'intégration.
+# Contrôleur Omada (logiciel 5.1+ ou OC200/OC300), facultatif. Créez un compte en lecture
+# seule (rôle « Viewer ») dans le contrôleur. Ex. OMADA_URL=https://192.168.1.10:8043
 OMADA_URL=
-OMADA_CLIENT_ID=
-OMADA_CLIENT_SECRET=
+OMADA_USERNAME=
+OMADA_PASSWORD=
 # Accepte le certificat auto-signé du contrôleur (réseau local uniquement).
 OMADA_INSECURE_TLS=true
 LOG_LEVEL=info

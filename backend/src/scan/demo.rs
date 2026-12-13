@@ -8,7 +8,7 @@ use serde_json::json;
 
 use super::{
     ContainerNet, ContainerObs, DeepHost, DeepResult, DockerNetwork, DockerResult, FastResult,
-    HostObs, LocalIface, LocalInfo, OsGuess, Port,
+    HostObs, LocalIface, LocalInfo, OsGuess, Port, omada,
 };
 
 /// Tiny deterministic PRNG (xorshift64*), so tests can pin a seed.
@@ -420,6 +420,101 @@ impl DemoNet {
         Ipv4Net::new(Ipv4Addr::new(10, 10, 20, 0), 24).unwrap_or_default()
     }
 
+    /// What an Omada controller would report: the core switch hangs from the gateway, the
+    /// access point from switch port 8, phones and IoT on Wi-Fi, the rest on switch ports.
+    fn l2(&mut self) -> Vec<omada::L2Info> {
+        const WIFI: &[&str] = &[
+            "iphone-awa",
+            "galaxy-s24",
+            "redmi-note-13",
+            "macbook-air",
+            "esp-salon-temp",
+            "esp-arrosage",
+            "chromecast-salon",
+            "ipad-maison",
+            "shelly-plug-bureau",
+        ];
+        let mac_of = |name: &str, hosts: &[DemoHost]| {
+            hosts
+                .iter()
+                .find(|h| h.hostname == name)
+                .map(|h| h.mac.to_string())
+        };
+        let (gw, sw, ap) = (
+            mac_of("opnsense.home.lan", &self.hosts),
+            mac_of("sw-omada-core", &self.hosts),
+            mac_of("eap-salon", &self.hosts),
+        );
+        let mut out = Vec::new();
+        for h in &self.hosts {
+            let base = omada::L2Info {
+                mac: h.mac.to_string(),
+                ip: Some(Ipv4Addr::new(10, 10, 20, h.ip)),
+                name: Some(h.hostname.to_string()),
+                role: "client".into(),
+                model: None,
+                uplink_mac: None,
+                uplink_name: None,
+                uplink_port: None,
+                ssid: None,
+                wireless: false,
+                signal: None,
+                rssi: None,
+                vlan: Some(1),
+                clients: None,
+                online: h.online,
+                site: "Maison".into(),
+            };
+            let e = match h.hostname {
+                "opnsense.home.lan" => continue,
+                "sw-omada-core" => omada::L2Info {
+                    role: "switch".into(),
+                    model: Some("SG2210MP v1".into()),
+                    uplink_mac: gw.clone(),
+                    uplink_name: Some("opnsense".into()),
+                    clients: Some(9),
+                    ..base
+                },
+                "eap-salon" => omada::L2Info {
+                    role: "ap".into(),
+                    model: Some("EAP650 v1".into()),
+                    uplink_mac: sw.clone(),
+                    uplink_name: Some("sw-omada-core".into()),
+                    uplink_port: Some("8".into()),
+                    clients: Some(WIFI.len() as i64),
+                    ..base
+                },
+                n if WIFI.contains(&n) => {
+                    let signal = 35 + self.rng.pick(60) as i64;
+                    omada::L2Info {
+                        uplink_mac: ap.clone(),
+                        uplink_name: Some("eap-salon".into()),
+                        ssid: Some(
+                            if n.starts_with("esp") || n.starts_with("shelly") {
+                                "Maison-IoT"
+                            } else {
+                                "Maison"
+                            }
+                            .into(),
+                        ),
+                        wireless: true,
+                        signal: Some(signal),
+                        rssi: Some(-95 + signal / 2),
+                        ..base
+                    }
+                }
+                _ => omada::L2Info {
+                    uplink_mac: sw.clone(),
+                    uplink_name: Some("sw-omada-core".into()),
+                    uplink_port: Some(((h.ip as u32 % 7) + 1).to_string()),
+                    ..base
+                },
+            };
+            out.push(e);
+        }
+        out
+    }
+
     /// Discovery: a few flaky devices change state, a new one shows up now and then.
     pub fn fast(&mut self) -> FastResult {
         self.ticks += 1;
@@ -451,10 +546,13 @@ impl DemoNet {
                 hostname: None,
             }))
             .collect();
+        let l2 = self.l2();
         FastResult {
             subnets: vec![Self::subnet()],
             hosts,
             local: self.local(),
+            l2,
+            l2_ok: true,
         }
     }
 

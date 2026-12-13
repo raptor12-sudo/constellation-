@@ -6,6 +6,7 @@ pub mod docker;
 pub mod netinfo;
 pub mod nmap;
 pub mod nmap_xml;
+pub mod omada;
 pub mod runner;
 pub mod scheduler;
 
@@ -103,6 +104,10 @@ pub struct FastResult {
     pub subnets: Vec<Ipv4Net>,
     pub hosts: Vec<HostObs>,
     pub local: LocalInfo,
+    /// Layer-2 view from an Omada controller (uplink, port, SSID, signal).
+    pub l2: Vec<omada::L2Info>,
+    /// `true` when `l2` is authoritative (the controller answered): stale `meta.l2` is cleared.
+    pub l2_ok: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
