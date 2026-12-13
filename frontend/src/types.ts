@@ -22,6 +22,44 @@ export interface Iface {
   gateway: string | null;
   status: string;
   last_seen: number;
+  /** Locally administered ("private") MAC: may rotate. */
+  randomized: boolean;
+}
+
+export type Severity = 'info' | 'warning' | 'critical';
+
+/** Live alerts on a device, computed by the backend alert engine. */
+export interface Health {
+  alert: Severity | null;
+  security: Severity | null;
+  unread: number;
+}
+
+export interface Alert {
+  id: number;
+  key: string;
+  kind: string;
+  severity: Severity;
+  device_id: string | null;
+  title: string;
+  detail: string;
+  first_ts: number;
+  last_ts: number;
+  status: 'open' | 'acked' | 'resolved';
+  acked_ts: number | null;
+  resolved_ts: number | null;
+}
+
+export interface AlertCounts {
+  critical: number;
+  warning: number;
+  info: number;
+  unread: number;
+}
+
+export interface NetworkPolicy {
+  critical: boolean;
+  dhcp_servers: string[];
 }
 
 export interface Device {
@@ -44,6 +82,7 @@ export interface Device {
   deep_scanned: number | null;
   interfaces: Iface[];
   notes: Notes;
+  health: Health;
 }
 
 /** What the user wrote about a device; `approved: false` = new, not reviewed yet. */
@@ -73,6 +112,7 @@ export interface Net {
   gateway: string | null;
   meta: Record<string, unknown>;
   last_seen: number;
+  policy: NetworkPolicy;
 }
 
 export interface Stats {
@@ -118,6 +158,7 @@ export interface StateSnapshot {
   stats: Stats;
   scans: { running: ScanRow[]; last: Partial<Record<ScanType, ScanRow>> };
   settings: Settings;
+  alerts: AlertCounts;
 }
 
 export interface LogLine {

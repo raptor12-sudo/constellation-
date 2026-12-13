@@ -1,12 +1,26 @@
 import cytoscape from 'cytoscape';
 import fcose from 'cytoscape-fcose';
 import type { Filters, MapMode } from '../state';
-import type { Device, StateSnapshot } from '../types';
+import type { Device, Health, Severity, StateSnapshot } from '../types';
 import { deviceName, isOnline, isUnhealthy, primaryIp } from '../util/format';
 import { composeGroups, groupOfDevice, isGroupId, type ComposeGroup } from '../util/groups';
 import { highlight, pulse, stopEffects } from './effects';
 import { isNew } from '../views/device-extras';
 import { deviceVisual, netVisual } from './icons';
+
+const SEV_RANK: Record<Severity, number> = { info: 0, warning: 1, critical: 2 };
+const worse = (a: Severity | null, b: Severity | null): Severity | null => (!a ? b : !b ? a : SEV_RANK[a] >= SEV_RANK[b] ? a : b);
+
+/** Worst live alert among devices (backend health), for folded Compose projects. */
+function worstHealth(devs: Device[]): Health {
+  return devs.reduce<Health>((h, d) => ({ alert: worse(h.alert, d.health?.alert ?? null), security: worse(h.security, d.health?.security ?? null), unread: h.unread + (d.health?.unread ?? 0) }), { alert: null, security: null, unread: 0 });
+}
+
+/** Map classes from the backend alert engine: ring colour = worst severity, double ring = security. */
+function healthClasses(h: Health | undefined): string[] {
+  if (!h?.alert || h.alert === 'info') return [];
+  return [`alert-${h.alert}`, h.security && h.security !== 'info' ? 'sec' : ''];
+}
 import { clearPositions, fcoseOptions, loadPositions, savePositions } from './layout';
 import { buildStyle, readPalette } from './style';
 
@@ -147,7 +161,8 @@ function build(snap: StateSnapshot, expandedIn: Set<string>, mode: MapMode): Bui
     elements.push({
       group: 'nodes',
       data: { id: grpNode(g.id), grp: g.id, label: open ? `${g.project} · ${count}` : `${g.project}\n${count} conteneurs`, ck: v.color, ic: v.icon, kind: 'container', online, search, nets: nets.join(' ') },
-      classes: ['container', 'group', open ? 'expanded' : 'collapsed', online ? '' : 'off', g.unhealthy ? 'unhealthy' : ''].filter(Boolean).join(' '),
+      // A folded project shows the worst alert of its containers.
+      classes: ['container', 'group', open ? 'expanded' : 'collapsed', online ? '' : 'off', g.unhealthy ? 'unhealthy' : '', ...(open ? [] : healthClasses(worstHealth(g.members)))].filter(Boolean).join(' '),
     });
     if (!open) for (const m of g.members) collapsedOf.set(m.id, grpNode(g.id));
   }
@@ -171,7 +186,7 @@ function build(snap: StateSnapshot, expandedIn: Set<string>, mode: MapMode): Bui
     const parent = d.kind === 'container' ? groupOfDevice(groups, d.id)?.id : undefined;
     colorKeys.add(v.color);
     combos.add(`${v.color}|${v.icon}`);
-    const classes = [d.kind, d.role === 'self' ? 'self' : '', d.role === 'gateway' ? 'gateway' : '', isOnline(d) ? '' : 'off', isUnhealthy(d) ? 'unhealthy' : '', isNew(d) && isOnline(d) ? 'new' : ''];
+    const classes = [d.kind, d.role === 'self' ? 'self' : '', d.role === 'gateway' ? 'gateway' : '', isOnline(d) ? '' : 'off', isUnhealthy(d) ? 'unhealthy' : '', isNew(d) && isOnline(d) ? 'new' : '', ...healthClasses(d.health)];
     const ips = d.interfaces.map((i) => i.ip ?? '').join(' ');
     elements.push({
       group: 'nodes',

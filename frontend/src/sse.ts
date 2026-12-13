@@ -1,6 +1,7 @@
 import { api, getToken } from './api';
 import { pushLog, state, update } from './state';
-import type { LogLine, ScanEvent, StateSnapshot } from './types';
+import type { Alert, LogLine, ScanEvent, StateSnapshot } from './types';
+import { notifyAlert } from './util/notify';
 import { toast } from './views/toast';
 import { scanLabel } from './util/format';
 
@@ -106,6 +107,16 @@ export async function connect(): Promise<void> {
       pushLog(JSON.parse((e as MessageEvent<string>).data) as LogLine);
     } catch {
       /* malformed line */
+    }
+  });
+  es.addEventListener('alert', (e) => {
+    try {
+      const a = JSON.parse((e as MessageEvent<string>).data) as Alert;
+      toast(a.severity === 'critical' ? 'error' : 'warn', a.title, a.detail, 8000);
+      notifyAlert(a);
+      scheduleReload();
+    } catch {
+      /* malformed event */
     }
   });
   es.addEventListener('scan', (e) => {

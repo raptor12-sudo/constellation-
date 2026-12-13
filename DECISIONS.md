@@ -284,3 +284,30 @@ simple deployment. Answers: **no external notification channel** (alerts stay in
 - **Exports**: CSV gains owner, tags, critical and notes columns (GLPI / NetBox import);
   `format=ssh` builds a `~/.ssh/config` for Linux hosts or hosts with port 22 open, with an
   optional validated `user`.
+
+## Observation engine, ARP analysis, alert engine — schema v3 (2026-12-13)
+
+Approved plan: `docs/platform/NETWORK_INTELLIGENCE_PLAN.md`, with these answers: passive capture
+opt-in (`PASSIVE=false` by default) with `CAP_NET_RAW` rather than root; AF_PACKET instead of
+libpcap; no DNS name, no SNI, no browsing history stored; SNMP v2c read-only first, communities
+never logged, ready for v3; order: database + `arp.rs` + observations + alerts, then TLS, mDNS,
+SSDP, passive capture, SNMP, Docker image. Map colours from real backend states only.
+
+- **Schema v3**: `mac_identities` (every MAC → device, U/L bit), `arp_observations` (IP↔MAC
+  bindings with episodes, 7 days), `network_policies` (critical network, allowed DHCP servers).
+  Tables for later steps (certificates, announcements, links) come with those steps, not empty now.
+- **Observation engine** (`observe.rs`, `store/observe.rs`): every collector (discovery today,
+  passive capture and remote collectors later) emits `Observation`s in a `Batch` tagged with its
+  collector id. Discovery and passive capture never depend on each other.
+- **Proxy-ARP**: a MAC answering for more than 10 IPs no longer becomes the identity of those IPs
+  (only of the gateway's own IP); the device is flagged `meta.proxy_arp` and classified router.
+- **Alert engine** (`store/alerts.rs`): rules compute live conditions; alerts open, refresh,
+  escalate and resolve automatically, one live alert per key. Rules: critical machine down > 2 min,
+  service down on a critical machine, risky port opened after the baseline, unknown device seen on
+  a critical network, IP conflict (two MACs with overlapping episodes), gateway ARP spoofing
+  (critical), gateway MAC change. Evaluated after each scan and every 30 s. Rogue DHCP waits for
+  the passive capture (the allowed servers can already be set).
+- **Notifications**: journal, alert centre, SSE `alert` event, opt-in browser notification. Nothing
+  leaves Constellation.
+- **Map**: ring colour = worst live alert (orange warning, red critical), double ring = security
+  alert, blue = new device, dashed grey = offline, icon colour = device type. All from the backend.

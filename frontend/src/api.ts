@@ -1,4 +1,4 @@
-import type { LogLine, ScanType, Settings, SettingsResponse, StateSnapshot, DeviceEvent, Notes } from './types';
+import type { Alert, LogLine, NetworkPolicy, ScanType, Settings, SettingsResponse, StateSnapshot, DeviceEvent, Notes } from './types';
 
 const TOKEN_KEY = 'constellation.token';
 
@@ -78,6 +78,9 @@ export const api = {
   events: (id: string, limit = 100) => request<DeviceEvent[]>('GET', `/api/devices/${encodeURIComponent(id)}/events?limit=${limit}`),
   wake: (id: string) => request<{ sent: number; demo?: boolean }>('POST', `/api/devices/${encodeURIComponent(id)}/wake`),
   approveAll: () => request<{ approved: number }>('POST', '/api/devices/approve'),
+  alerts: (all = false) => request<Alert[]>('GET', `/api/alerts${all ? '?all=true' : ''}`),
+  ackAlert: (id: number) => request<{ ok: boolean }>('POST', `/api/alerts/${id}/ack`),
+  savePolicy: (networkId: string, p: NetworkPolicy) => request<NetworkPolicy>('PUT', `/api/networks/${encodeURIComponent(networkId)}/policy`, p),
   settings: () => request<SettingsResponse>('GET', '/api/settings'),
   saveSettings: (s: Settings) => request<SettingsResponse>('PUT', '/api/settings', s),
   resetSettings: () => request<SettingsResponse>('POST', '/api/settings/reset'),

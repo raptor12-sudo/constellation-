@@ -161,6 +161,10 @@ const EVENT_ICON: Record<string, string> = {
   ip_reassigned: 'warn',
   port_opened: 'warn',
   port_closed: 'info',
+  stopped: 'off',
+  started: 'ok',
+  alert: 'err',
+  alert_resolved: 'ok',
 };
 
 /** "Journal de l’appareil": loaded lazily, cached a few seconds (the card re-renders often). */

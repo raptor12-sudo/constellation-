@@ -9,6 +9,7 @@ import { dateTime, deviceName, isOnline, isUnhealthy, netLabel, statusLabel, tim
 import { confirmDialog } from './dialog';
 import { toast } from './toast';
 import { historySection, isNew, notesEditor, quickActions } from './device-extras';
+import { alertItem, alertsFor } from './alerts';
 
 export function deviceIcon(d: Device, large = false): HTMLElement {
   const v = deviceVisual(d);
@@ -185,7 +186,14 @@ export function renderDetails(d: Device | undefined, onClose: () => void): HTMLE
       {},
       h('div.top', {}, icon(n?.kind === 'docker' ? Container : Network), h('b', {}, i.ip ?? '—'), h(`span.badge.${online ? 'ok' : 'off'}`, {}, online ? 'Active' : 'Inactive')),
       h('div.row', {}, h('span', {}, 'Réseau'), h('span', {}, `${netLabel(n, i.network_id)}${n?.kind === 'subnet' && n.name ? ` · ${n.name}` : ''}`)),
-      i.mac ? h('div.row', {}, h('span', {}, 'MAC'), h('span.mono', {}, i.mac)) : null,
+      i.mac
+        ? h(
+            'div.row',
+            {},
+            h('span', {}, 'MAC'),
+            h('span', {}, h('span.mono', {}, i.mac), d.kind === 'host' && i.randomized ? h('span.badge.info', { title: 'Adresse MAC privée (bit « administré localement ») : le téléphone ou l’ordinateur peut en changer.', style: 'margin-left:6px' }, 'MAC privée') : null),
+          )
+        : null,
       i.vendor ? h('div.row', {}, h('span', {}, 'Fabricant'), h('span', {}, i.vendor)) : null,
       i.ipv6 ? h('div.row', {}, h('span', {}, 'IPv6'), h('span.mono', {}, i.ipv6)) : null,
       i.gateway ? h('div.row', {}, h('span', {}, 'Passerelle'), h('span.mono', {}, i.gateway)) : null,
@@ -216,6 +224,7 @@ export function renderDetails(d: Device | undefined, onClose: () => void): HTMLE
       h('button.btn.btn-ghost.btn-icon.btn-sm.close', { 'aria-label': 'Fermer les détails', onclick: onClose }, icon(X)),
     ),
     h('div.details-actions', {}, scanBtn, forgetBtn),
+    d.health?.alert ? deviceAlerts(d) : null,
     quickActions(d),
     d.role !== 'self' ? notesEditor(d) : null,
     h('section.section', {}, h('h3', {}, h('span', {}, `Interfaces (${d.interfaces.length})`)), ...ifaces),
@@ -242,6 +251,7 @@ export function renderDetails(d: Device | undefined, onClose: () => void): HTMLE
               ['Fabricant', d.vendor],
               ['Nom d’hôte', d.hostname ? h('span.mono', {}, d.hostname) : null],
               ['Rôle', d.role === 'self' ? 'Hôte de Constellation' : d.role === 'gateway' ? 'Passerelle par défaut' : null],
+              ['Proxy-ARP', typeof meta.proxy_arp === 'number' ? `répond pour ${meta.proxy_arp} adresses IP (routeur ou répéteur Wi-Fi)` : null],
             ],
       ),
     ),
@@ -261,6 +271,15 @@ export function renderDetails(d: Device | undefined, onClose: () => void): HTMLE
   );
 }
 
+
+/** Live alerts of a device, loaded from the alert centre (cached per state version). */
+function deviceAlerts(d: Device): HTMLElement {
+  const list = h('ul.alert-list.compact', {}, h('li.hint', {}, 'Chargement…'));
+  void alertsFor(d.id)
+    .then((rows) => list.replaceChildren(...(rows.length ? rows.map((a) => alertItem(a)) : [h('li.hint', {}, 'Aucune alerte en cours.')])))
+    .catch(() => list.replaceChildren(h('li.hint', {}, 'Alertes indisponibles.')));
+  return h('section.section', {}, h('h3', {}, h('span', {}, 'Alertes en cours')), list);
+}
 
 /** Details of a compose project shown as one node: summary and its containers. */
 export function renderGroupDetails(g: ComposeGroup, onClose: () => void): HTMLElement {

@@ -1,6 +1,6 @@
 import { state, update, type Route } from './state';
 
-const ROUTES: Route[] = ['map', 'table', 'logs'];
+const ROUTES: Route[] = ['map', 'table', 'alerts', 'logs'];
 let settingsOpener: () => void = () => {};
 
 export function onSettingsRoute(fn: () => void): void {

@@ -44,6 +44,7 @@ export interface Palette {
   error: string;
   accent: string;
   info: string;
+  warning: string;
   mono: string;
   sans: string;
   dark: boolean;
@@ -63,6 +64,7 @@ export function readPalette(keys: Iterable<string>): Palette {
     error: cssVar('--color-status-error'),
     accent: cssVar('--color-accent-default'),
     info: cssVar('--color-status-info'),
+    warning: cssVar('--color-status-warning'),
     mono: cssVar('--font-family-mono'),
     sans: cssVar('--font-family-sans'),
     dark: document.documentElement.dataset.theme === 'dark',
@@ -205,6 +207,11 @@ export function buildStyle(p: Palette, combos: Iterable<string>, _icons: Iterabl
     { selector: 'node.unhealthy', style: { 'border-color': p.error, 'border-width': 2.5 } },
     // Found since the last review: blue ring until the user validates it.
     { selector: 'node.new', style: { 'border-color': p.info, 'border-width': 3, 'underlay-color': p.info } },
+    // Live alerts from the backend engine override everything else: orange = warning,
+    // red = critical; a double ring means the alert is about security.
+    { selector: 'node.alert-warning', style: { 'border-color': p.warning, 'border-width': 3, 'border-style': 'solid', 'underlay-color': p.warning, 'underlay-opacity': p.dark ? 0.22 : 0.16, 'underlay-padding': 6 } },
+    { selector: 'node.alert-critical', style: { 'border-color': p.error, 'border-width': 3.5, 'border-style': 'solid', 'underlay-color': p.error, 'underlay-opacity': p.dark ? 0.28 : 0.2, 'underlay-padding': 7 } },
+    { selector: 'node.sec', style: { 'border-style': 'double', 'border-width': 6 } },
     { selector: 'node.hl', style: { 'underlay-opacity': p.dark ? 0.22 : 0.14, 'z-index': 10 } },
     {
       selector: 'node:selected',

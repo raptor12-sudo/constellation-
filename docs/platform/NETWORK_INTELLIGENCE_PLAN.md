@@ -1,6 +1,7 @@
 # Network intelligence: migration and module plan
 
-Status: 💡 **proposal awaiting approval**. Nothing here is implemented. It answers the request
+Status: ✅ **approved** (answers in `DECISIONS.md`). Step 1 is implemented in v0.4.0: schema v3,
+`arp.rs`, observation engine, alert engine, map colours. The other steps are 🔜 planned. It answers the request
 "inspect the repository and propose the `schema.rs` migration plan and the first modules" for the
 protocol mission covering ARP, p0f, DHCP, mDNS/SSDP, LLDP/CDP/SNMP, TLS/favicon and Blue Team checks.
 

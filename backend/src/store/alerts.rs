@@ -180,18 +180,25 @@ fn rule_critical_down(tx: &Transaction, now: i64) -> rusqlite::Result<Vec<Condit
     Ok(out)
 }
 
-/// A device not validated yet is online on a network marked critical.
-fn rule_new_on_critical(tx: &Transaction) -> rusqlite::Result<Vec<Condition>> {
+/// A device not validated yet was seen within `window` on a network marked critical. Seen, not
+/// online: a device that drops off for one scan must not close and reopen its alert.
+fn rule_new_on_critical(
+    tx: &Transaction,
+    now: i64,
+    window: i64,
+) -> rusqlite::Result<Vec<Condition>> {
     let rows: Vec<(String, String, Option<String>, Option<String>)> = tx
         .prepare(
             "SELECT DISTINCT d.id, n.id, n.cidr, i.ip FROM devices d
-               JOIN interfaces i ON i.device_id = d.id AND i.status = 'online'
+               JOIN interfaces i ON i.device_id = d.id AND i.last_seen >= ?1
                JOIN networks n ON n.id = i.network_id
                JOIN network_policies p ON p.network_id = n.id AND p.critical = 1
                LEFT JOIN annotations a ON a.device_id = d.id
-             WHERE d.id != 'self' AND COALESCE(a.approved, 0) = 0",
+             WHERE d.id != 'self' AND d.kind = 'host' AND COALESCE(a.approved, 0) = 0",
         )?
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+        .query_map([now - window], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+        })?
         .collect::<Result<_, _>>()?;
     let mut out = Vec::new();
     for (id, net, cidr, ip) in rows {
@@ -402,7 +409,7 @@ fn rule_arp(tx: &Transaction, now: i64, window: i64) -> rusqlite::Result<Vec<Con
 /// Every live condition, all rules together.
 pub fn conditions(tx: &Transaction, now: i64, window: i64) -> rusqlite::Result<Vec<Condition>> {
     let mut all = rule_critical_down(tx, now)?;
-    all.extend(rule_new_on_critical(tx)?);
+    all.extend(rule_new_on_critical(tx, now, window)?);
     all.extend(rule_risky_port(tx, now)?);
     all.extend(rule_service_down(tx, now)?);
     all.extend(rule_arp(tx, now, window)?);
@@ -692,7 +699,7 @@ mod tests {
         .unwrap();
         c.execute(
             "INSERT INTO interfaces (device_id, network_id, ip, status, last_seen)
-             VALUES (?1, 'subnet:10.0.0.0/24', ?2, ?3, 0)",
+             VALUES (?1, 'subnet:10.0.0.0/24', ?2, ?3, 1000)",
             params![id, ip, status],
         )
         .unwrap();

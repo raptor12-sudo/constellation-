@@ -1,7 +1,7 @@
 import type { Device, LogLine, ScanEvent, ScanType, StateSnapshot } from './types';
 import { loadExpanded, saveExpanded } from './util/groups';
 
-export type Route = 'map' | 'table' | 'logs';
+export type Route = 'map' | 'table' | 'alerts' | 'logs';
 /** organic: force layout; topology: Omada-style tree, Internet → gateway → switches → APs → clients. */
 export type MapMode = 'organic' | 'topology';
 const MODE_KEY = 'constellation.mapmode.v1';

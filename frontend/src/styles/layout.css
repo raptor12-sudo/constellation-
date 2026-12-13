@@ -59,7 +59,10 @@
 .view-map { background: var(--color-map-bg); overflow: hidden; }
 .view-table { overflow: auto; padding: var(--space-5); }
 .app:not([data-route='map']) .view-map,
-.app:not([data-route='table']) .view-table { display: none; }
+.app:not([data-route='table']) .view-table,
+.app:not([data-route='alerts']) .view-alerts { display: none; }
+.app[data-route='alerts'] .toolbar { display: none; }
+.view-alerts { overflow: auto; padding: var(--space-5); }
 
 /* Details: a floating card over the workspace (the map keeps its size). */
 .details {

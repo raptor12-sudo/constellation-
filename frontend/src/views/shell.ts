@@ -1,4 +1,5 @@
 import {
+  Bell,
   Boxes,
   ChevronDown,
   Download,
@@ -31,6 +32,7 @@ import { toggleTheme } from '../util/theme';
 import { brandMark } from './brand';
 import { composeGroups, isGroupId } from '../util/groups';
 import { renderDetails, renderGroupDetails } from './details';
+import { createAlertsView } from './alerts';
 import { createLogs } from './logs';
 import { createMapView, focusOnMap, mapActions } from './map';
 import { openSettings } from './settings';
@@ -40,6 +42,7 @@ import { toast } from './toast';
 const PAGES: Record<Route, { title: string; desc: string }> = {
   map: { title: 'Carte du réseau', desc: 'Hôtes, conteneurs et réseaux découverts, en direct.' },
   table: { title: 'Inventaire', desc: 'Une ligne par interface réseau : IP, MAC, fabricant, ports.' },
+  alerts: { title: 'Alertes', desc: 'Anomalies détectées sur le réseau, ouvertes et fermées automatiquement.' },
   logs: { title: 'Journal', desc: 'Activité des scans et événements du système.' },
 };
 
@@ -80,7 +83,7 @@ export function mountShell(root: HTMLElement, opts: ShellOptions): void {
   // ── Top bar ────────────────────────────────────────────────────────────
   const navItem = (route: Route, ic: typeof Radar, label: string): HTMLAnchorElement =>
     h('a.nav-item', { href: `#/${route}`, 'data-nav': route }, icon(ic), h('span', {}, label), h('span.count'));
-  const nav = [navItem('map', MapIcon, 'Carte'), navItem('table', Table2, 'Tableau'), navItem('logs', ScrollText, 'Journal')];
+  const nav = [navItem('map', MapIcon, 'Carte'), navItem('table', Table2, 'Tableau'), navItem('alerts', Bell, 'Alertes'), navItem('logs', ScrollText, 'Journal')];
   const conn = h('span.conn.hide-mobile');
   const progress = h('div.scan-progress', { hidden: true, role: 'progressbar', 'aria-label': 'Progression du scan' }, h('span'));
   const scanBtnLabel = h('span.hide-mobile', {}, 'Scanner');
@@ -231,13 +234,14 @@ export function mountShell(root: HTMLElement, opts: ShellOptions): void {
   const mapView = createMapView();
   const tableView = h('section.view.view-table', { 'aria-label': 'Tableau' });
   const details = h('aside.details', { 'aria-label': 'Détails de l’appareil', hidden: true });
-  const workspace = h('div.workspace', {}, mapView, tableView, details);
+  const alertsView = createAlertsView((id) => openDevice(id));
+  const workspace = h('div.workspace', {}, mapView, tableView, alertsView, details);
   const dock = createLogs();
 
   // ── Mobile: tab bar and bottom sheet ───────────────────────────────────
   const tab = (route: Route | 'settings', ic: typeof Radar, label: string): HTMLAnchorElement =>
     h('a.tab', { href: `#/${route}`, 'data-nav': route }, icon(ic), label);
-  const tabs = [tab('map', MapIcon, 'Carte'), tab('table', Table2, 'Tableau'), tab('logs', ScrollText, 'Journal'), tab('settings', SettingsIcon, 'Réglages')];
+  const tabs = [tab('map', MapIcon, 'Carte'), tab('table', Table2, 'Tableau'), tab('alerts', Bell, 'Alertes'), tab('logs', ScrollText, 'Journal'), tab('settings', SettingsIcon, 'Réglages')];
   const tabbar = h('nav.tabbar', { 'aria-label': 'Navigation' }, tabs);
   const sheetBody = h('div.sheet-body');
   const handle = h('div.sheet-handle', { role: 'button', 'aria-label': 'Agrandir ou réduire les détails', tabindex: 0 });
@@ -307,6 +311,15 @@ export function mountShell(root: HTMLElement, opts: ShellOptions): void {
     );
     nav[1].querySelector('.count')!.textContent = String(s.interfaces);
     nav[0].querySelector('.count')!.textContent = String(s.devices);
+    const a = state.snapshot?.alerts;
+    const live = a ? a.critical + a.warning + a.info : 0;
+    for (const el of [nav[2], tabs[2]]) {
+      let c = el.querySelector<HTMLElement>('.count');
+      if (!c) c = el.appendChild(h('span.count'));
+      c.textContent = live ? String(live) : '';
+      c.classList.toggle('crit', !!a?.critical);
+      c.classList.toggle('warn', !a?.critical && !!a?.warning);
+    }
   }
 
   function renderToolbar(): void {
