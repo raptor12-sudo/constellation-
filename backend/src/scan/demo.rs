@@ -414,9 +414,10 @@ impl DemoNet {
                 .iter()
                 .find(|c| c.running && c.nets.iter().any(|(n, hst)| ctr_ip(n, *hst) == Some(t.ip)))
                 .map(|c| (c.name, c.ports));
-            let Some((name, ports)) = host.or(ctr) else {
+            let Some((full, ports)) = host.or(ctr) else {
                 continue;
             };
+            let name = full.split('.').next().unwrap_or(full);
             let product = ports
                 .iter()
                 .find(|p| p.0 == t.port)

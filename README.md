@@ -474,6 +474,8 @@ curl -N "http://localhost:8080/api/events?token=$TOKEN"
 - [x] Notifications du navigateur (rien ne sort de Constellation)
 - [x] Détection des MAC privées et des équipements Proxy-ARP
 - [x] Couleurs de la carte selon les alertes réelles (avertissement, critique, sécurité)
+- [x] Certificats TLS : émetteur, noms (SAN), compte à rebours J-30 / J-7 / J-1 avec alertes
+- [x] Inventaire des interfaces web (titre de la page, serveur, empreinte du favicon)
 - [ ] Événements Docker en temps réel
 - [ ] Image Docker et `docker compose`
 - [ ] Regroupement des appareils hors ligne sur la carte

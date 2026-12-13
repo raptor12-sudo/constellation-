@@ -83,6 +83,33 @@ export interface Device {
   interfaces: Iface[];
   notes: Notes;
   health: Health;
+  services: WebService[];
+}
+
+/** Certificate served by a device (read by the TLS probe). */
+export interface Cert {
+  subject: string | null;
+  subject_org: string | null;
+  issuer: string | null;
+  issuer_org: string | null;
+  san: string[];
+  not_before: number;
+  not_after: number;
+  self_signed: boolean;
+  sha256: string;
+  last_seen: number;
+}
+
+/** A web endpoint of a device: landing page and, over TLS, its certificate. */
+export interface WebService {
+  port: number;
+  tls: boolean;
+  status: number | null;
+  title: string | null;
+  server: string | null;
+  favicon_mmh3: number | null;
+  last_seen: number;
+  cert: Cert | null;
 }
 
 /** What the user wrote about a device; `approved: false` = new, not reviewed yet. */

@@ -537,3 +537,16 @@ button.link { border: 0; background: none; padding: 0; color: var(--color-accent
 .rules dt { color: var(--color-text-strong); margin-top: 6px; }
 .rules dd { margin: 0; color: var(--color-text-muted); font-size: var(--font-size-12); }
 @media (max-width: 767px) { .view-alerts { padding: var(--space-3); } .alert-item { grid-template-columns: 18px 1fr; } .alert-item .actions { grid-column: 2; justify-content: flex-start; } }
+
+/* Web services */
+.service { display: grid; gap: 4px; padding: 10px 12px; margin-bottom: 8px; font-size: var(--font-size-13); }
+.service .top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.service .top a { color: var(--color-accent-default); text-decoration: none; font-size: var(--font-size-12); }
+.service .top a:hover { text-decoration: underline; }
+.service .t { color: var(--color-text-strong); font-weight: var(--font-weight-medium); }
+.service .row { display: grid; grid-template-columns: 96px 1fr; gap: 8px; color: var(--color-text-secondary); }
+.service .row > span:first-child { color: var(--color-text-faint); }
+.service .row .mono { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.table-mode { margin-bottom: var(--space-3); width: max-content; }
+.view-table .data a { color: var(--color-accent-default); text-decoration: none; }
+.view-table .data a:hover { text-decoration: underline; }

@@ -311,3 +311,21 @@ SSDP, passive capture, SNMP, Docker image. Map colours from real backend states 
   leaves Constellation.
 - **Map**: ring colour = worst live alert (orange warning, red critical), double ring = security
   alert, blue = new device, dashed grey = offline, icon colour = device type. All from the backend.
+
+## TLS certificates and web interfaces — schema v4 (2026-12-13)
+
+- **When**: right after each deep scan, on the web ports of the IPs it analysed (inventory or
+  validated manual targets: the authorized scope). One GET for the page, one for the favicon, at
+  most three redirects, always on the same host; 4 probes at a time, 6 s timeout, page read up to
+  256 KB, icon up to 128 KB. No credentials, no form, no link followed to another host.
+- **TLS**: reqwest/rustls already in the binary; the certificate is read (`tls_info`), not
+  trusted. Parsed by a ~200-line DER walker (`scan/x509.rs`) instead of an ASN.1 crate, to keep the
+  Pi binary small. Only certificates *served* by LAN devices are stored, never visited sites.
+- **Favicon hash**: MurmurHash3 x86-32 of the base64 text with a newline every 76 characters,
+  identical to Shodan's `http.favicon.hash` (checked against Python `mmh3`).
+- **Storage**: `tls_certs` and `web_services` (schema v4), filled through the observation engine;
+  kept 30 days after the last sighting. A changed certificate writes `cert_renewed` in the history.
+- **Alert**: certificate expiry at D-30 (info), D-7 (warning), D-1 or expired (critical); the
+  alert escalates (and notifies) at each threshold and resolves when the certificate is renewed.
+- **UI**: "Services web" in the device card, a "Services web" view of the Tableau (inventory of
+  admin interfaces with title, server, issuer and countdown), page titles on the shortcut buttons.

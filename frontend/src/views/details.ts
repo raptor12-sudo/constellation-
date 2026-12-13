@@ -8,7 +8,7 @@ import { groupIdOf, type ComposeGroup } from '../util/groups';
 import { dateTime, deviceName, isOnline, isUnhealthy, netLabel, statusLabel, timeAgo, typeLabel } from '../util/format';
 import { confirmDialog } from './dialog';
 import { toast } from './toast';
-import { historySection, isNew, notesEditor, quickActions } from './device-extras';
+import { historySection, isNew, notesEditor, quickActions, servicesSection } from './device-extras';
 import { alertItem, alertsFor } from './alerts';
 
 export function deviceIcon(d: Device, large = false): HTMLElement {
@@ -229,6 +229,7 @@ export function renderDetails(d: Device | undefined, onClose: () => void): HTMLE
     d.role !== 'self' ? notesEditor(d) : null,
     h('section.section', {}, h('h3', {}, h('span', {}, `Interfaces (${d.interfaces.length})`)), ...ifaces),
     h('section.section', {}, h('h3', {}, h('span', {}, `Ports ouverts (${d.ports.length})`)), ports),
+    servicesSection(d),
     h(
       'section.section',
       {},

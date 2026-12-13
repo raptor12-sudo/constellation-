@@ -3,7 +3,7 @@
 import { Copy, ExternalLink, History, Power, ShieldCheck, Star } from 'lucide';
 import { api, ApiError } from '../api';
 import { state } from '../state';
-import type { Device, DeviceEvent, Notes, Port } from '../types';
+import type { Device, DeviceEvent, Notes, Port, WebService } from '../types';
 import { h, icon } from '../util/dom';
 import { dateTime, deviceName, isOnline, timeAgo } from '../util/format';
 import { toast } from './toast';
@@ -46,10 +46,12 @@ export function shortcuts(d: Device): Shortcut[] {
     if (p.proto !== 'tcp') continue;
     const svc = (p.service ?? '').toLowerCase();
     const tls = svc.includes('https') || svc.includes('ssl') || HTTPS_PORTS.has(p.port);
+    const named = d.services?.find((x) => x.port === p.port)?.title;
+    const webLabel = named ? (named.length > 28 ? `${named.slice(0, 27)}…` : named) : `Web ${p.port}`;
     if (tls && (svc.includes('http') || HTTPS_PORTS.has(p.port))) {
-      add({ label: `Web ${p.port}`, title: `Ouvrir https://${ip}:${p.port}`, href: `https://${ip}${p.port === 443 ? '' : `:${p.port}`}/` });
+      add({ label: webLabel, title: `Ouvrir https://${ip}:${p.port}`, href: `https://${ip}${p.port === 443 ? '' : `:${p.port}`}/` });
     } else if (svc.startsWith('http') || HTTP_PORTS.has(p.port)) {
-      add({ label: `Web ${p.port}`, title: `Ouvrir http://${ip}:${p.port}`, href: `http://${ip}${p.port === 80 ? '' : `:${p.port}`}/` });
+      add({ label: webLabel, title: `Ouvrir http://${ip}:${p.port}`, href: `http://${ip}${p.port === 80 ? '' : `:${p.port}`}/` });
     } else if (p.port === 22 || svc === 'ssh') {
       add({ label: 'SSH', title: 'Copier la commande ssh', copy: `ssh ${p.port === 22 ? '' : `-p ${p.port} `}${ip}` });
     } else if (p.port === 3389 || svc.includes('ms-wbt')) {
@@ -200,4 +202,50 @@ export function historySection(d: Device): HTMLElement {
 /** Number of hosts waiting for review. */
 export function newCount(): number {
   return (state.snapshot?.devices ?? []).filter(isNew).length;
+}
+
+/** Days left before `notAfter` (negative once expired), and the matching level. */
+export function certCountdown(notAfter: number, now = Date.now() / 1000): { days: number; level: 'ok' | 'info' | 'warn' | 'err'; label: string } {
+  const left = notAfter - now;
+  const days = Math.ceil(left / 86400);
+  if (left <= 0) return { days, level: 'err', label: `expiré depuis ${Math.max(1, -days)} j` };
+  const level = left <= 86400 ? 'err' : left <= 7 * 86400 ? 'warn' : left <= 30 * 86400 ? 'info' : 'ok';
+  return { days, level, label: `J-${days}` };
+}
+
+function serviceUrl(ip: string, s: WebService): string {
+  const def = s.tls ? 443 : 80;
+  return `${s.tls ? 'https' : 'http'}://${ip}${s.port === def ? '' : `:${s.port}`}/`;
+}
+
+/** "Services web": landing page titles and certificates read by the probes after a deep scan. */
+export function servicesSection(d: Device): HTMLElement | null {
+  const ip = primaryV4(d);
+  if (!d.services?.length || !ip) return null;
+  const items = d.services.map((s) => {
+    const c = s.cert;
+    const cd = c ? certCountdown(c.not_after) : null;
+    return h(
+      'div.service.card',
+      {},
+      h(
+        'div.top',
+        {},
+        h('a.mono', { href: serviceUrl(ip, s), target: '_blank', rel: 'noopener noreferrer' }, `${s.tls ? 'https' : 'http'} :${s.port}`),
+        cd ? h(`span.badge.${cd.level}`, { title: `Expire le ${dateTime(c?.not_after ?? 0)}` }, cd.label) : null,
+      ),
+      h('div.t', {}, s.title ?? h('span.hint', {}, 'Sans titre')),
+      s.server ? h('div.row', {}, h('span', {}, 'Serveur'), h('span', {}, s.server)) : null,
+      c
+        ? [
+            h('div.row', {}, h('span', {}, 'Certificat'), h('span.mono', {}, c.subject ?? '—')),
+            h('div.row', {}, h('span', {}, 'Émetteur'), h('span', {}, c.self_signed ? 'Auto-signé' : [c.issuer_org, c.issuer].filter(Boolean).join(' · ') || '—')),
+            h('div.row', {}, h('span', {}, 'Expire le'), h('span', {}, dateTime(c.not_after))),
+            c.san.length ? h('div.row', {}, h('span', {}, 'Noms (SAN)'), h('span.mono', { title: c.san.join(', ') }, c.san.slice(0, 4).join(', ') + (c.san.length > 4 ? ` +${c.san.length - 4}` : ''))) : null,
+          ]
+        : null,
+      s.favicon_mmh3 !== null ? h('div.row', {}, h('span', {}, 'Favicon'), h('span.mono', { title: 'Empreinte MurmurHash3 (compatible Shodan http.favicon.hash)' }, String(s.favicon_mmh3))) : null,
+    );
+  });
+  return h('section.section', {}, h('h3', {}, h('span', {}, `Services web (${d.services.length})`)), ...items);
 }

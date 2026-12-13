@@ -5,6 +5,7 @@ import { h, icon } from '../util/dom';
 import { deviceName, ifaceVendor, ipKey, isOnline, netLabel, portsSummary, timeAgo, typeLabel } from '../util/format';
 import { composeGroups, groupOfDevice, type ComposeGroup } from '../util/groups';
 import { deviceIcon, groupBadge, statusBadge } from './details';
+import { certCountdown } from './device-extras';
 
 interface Row {
   d: Device;
@@ -28,6 +29,63 @@ const COLS: { key: Col; label: string }[] = [
 ];
 
 let sort: { key: Col; dir: 1 | -1 } = { key: 'ip', dir: 1 };
+/** Interfaces (one row per interface) or web services (one row per web endpoint). */
+let mode: 'ifaces' | 'web' = 'ifaces';
+
+function modeSwitch(root: HTMLElement, onOpen: (id: string) => void): HTMLElement {
+  const b = (m: typeof mode, label: string): HTMLElement =>
+    h('button', { 'aria-pressed': String(mode === m), onclick: () => ((mode = m), renderTable(root, onOpen)) }, label);
+  return h('div.segmented.table-mode', { role: 'group', 'aria-label': 'Vue du tableau' }, b('ifaces', 'Interfaces'), b('web', 'Services web'));
+}
+
+/** Inventory of web admin interfaces: URL, page title, server, certificate and its expiry. */
+function renderWeb(root: HTMLElement, onOpen: (id: string) => void): void {
+  const q = state.filters.query.trim().toLowerCase();
+  const rows = (state.snapshot?.devices ?? []).flatMap((d) => {
+    const ip = d.interfaces.find((i) => i.ip && i.status === 'online')?.ip ?? d.interfaces.find((i) => i.ip)?.ip;
+    return ip ? d.services.map((s) => ({ d, s, ip })) : [];
+  });
+  const shown = rows
+    .filter(({ d, s, ip }) => !q || `${deviceName(d)} ${ip} ${s.title ?? ''} ${s.server ?? ''} ${s.cert?.subject ?? ''} ${s.cert?.san.join(' ') ?? ''}`.toLowerCase().includes(q))
+    .sort((a, b) => (a.s.cert?.not_after ?? Infinity) - (b.s.cert?.not_after ?? Infinity) || ipKey(a.ip).localeCompare(ipKey(b.ip)) || a.s.port - b.s.port);
+  const body = h(
+    'tbody',
+    {},
+    shown.map(({ d, s, ip }) => {
+      const url = `${s.tls ? 'https' : 'http'}://${ip}${s.port === (s.tls ? 443 : 80) ? '' : `:${s.port}`}/`;
+      const cd = s.cert ? certCountdown(s.cert.not_after) : null;
+      return h(
+        'tr',
+        { class: isOnline(d) ? '' : 'off', tabindex: 0, onclick: () => onOpen(d.id), onkeydown: ((e: KeyboardEvent) => e.key === 'Enter' && onOpen(d.id)) as EventListener },
+        h('td', {}, h('div.cell-name', {}, deviceIcon(d), h('div', {}, h('div.t', {}, deviceName(d))))),
+        h('td.mono', {}, h('a', { href: url, target: '_blank', rel: 'noopener noreferrer', onclick: (e: Event) => e.stopPropagation() }, url)),
+        h('td', {}, h('span.ellipsis', { title: s.title ?? '' }, s.title ?? '—')),
+        h('td', {}, h('span.ellipsis', { title: s.server ?? '' }, s.server ?? '—')),
+        h('td', {}, s.cert ? (s.cert.self_signed ? 'Auto-signé' : [s.cert.issuer_org, s.cert.issuer].filter(Boolean).join(' · ') || '—') : s.tls ? '—' : 'Sans TLS'),
+        h('td', {}, cd ? h(`span.badge.${cd.level}`, { title: new Date((s.cert?.not_after ?? 0) * 1000).toLocaleDateString('fr-FR') }, cd.label) : '—'),
+        h('td', { title: new Date(s.last_seen * 1000).toLocaleString('fr-FR') }, timeAgo(s.last_seen)),
+      );
+    }),
+  );
+  const empty = shown.length
+    ? null
+    : h('div.empty', {}, icon(SearchX), h('div', {}, rows.length ? 'Aucun résultat pour cette recherche.' : 'Aucun service web relevé : lancez un scan approfondi.'));
+  root.replaceChildren(
+    modeSwitch(root, onOpen),
+    h(
+      'div.table-wrap',
+      {},
+      h(
+        'table.data',
+        {},
+        h('caption.sr-only', {}, 'Inventaire des interfaces web'),
+        h('thead', {}, h('tr', {}, ['Appareil', 'Adresse', 'Titre de la page', 'Serveur', 'Certificat', 'Expiration', 'Vu'].map((l) => h('th', { scope: 'col' }, l)))),
+        body,
+      ),
+      empty,
+    ),
+  );
+}
 
 function sortValue(r: Row, key: Col): string | number {
   switch (key) {
@@ -91,6 +149,7 @@ export function tableRows(): Row[] {
 }
 
 export function renderTable(root: HTMLElement, onOpen: (id: string) => void): void {
+  if (mode === 'web') return renderWeb(root, onOpen);
   const rows = tableRows();
   const total = state.snapshot?.stats.interfaces ?? 0;
   const head = h(
@@ -236,6 +295,7 @@ export function renderTable(root: HTMLElement, onOpen: (id: string) => void): vo
     ? null
     : h('div.empty', {}, icon(SearchX), h('div', {}, state.snapshot ? 'Aucun résultat pour ces filtres.' : 'Chargement…'));
   root.replaceChildren(
+    modeSwitch(root, onOpen),
     h('div.table-wrap', {}, h('table.data', {}, h('caption.sr-only', {}, 'Inventaire des interfaces réseau'), h('thead', {}, head), body), empty),
     cards,
     h('div.table-foot', {}, h('span', {}, `${rows.length} interface(s) affichée(s) sur ${total}`), h('span', {}, 'Tri naturel des adresses IP')),
