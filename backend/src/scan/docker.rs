@@ -39,11 +39,19 @@ pub enum DockerError {
 }
 
 fn connect(host: &DockerHost) -> Result<(Docker, String), DockerError> {
+    connect_with_timeout(host, TIMEOUT_SECS)
+}
+
+/// Client for `host` whose requests are abandoned after `secs` (image pulls need longer).
+pub(super) fn connect_with_timeout(
+    host: &DockerHost,
+    secs: u64,
+) -> Result<(Docker, String), DockerError> {
     let target = host.url.clone();
     let docker = if target.starts_with("tcp://") || target.starts_with("http://") {
-        Docker::connect_with_http(&target, TIMEOUT_SECS, BASE_API)
+        Docker::connect_with_http(&target, secs, BASE_API)
     } else {
-        Docker::connect_with_unix(&target, TIMEOUT_SECS, BASE_API)
+        Docker::connect_with_unix(&target, secs, BASE_API)
     }
     .map_err(|e| DockerError::Unavailable(format!("{target} ({e})")))?;
     Ok((docker, target))
@@ -100,6 +108,7 @@ pub async fn scan(host: &DockerHost) -> Result<DockerResult, DockerError> {
         if let Some(i) = img {
             c.os = non_empty(i.os.clone());
             c.arch = non_empty(i.architecture.clone());
+            c.repo_digests = i.repo_digests.clone().unwrap_or_default();
         }
         c.details = analyze(&ins, img);
     }
@@ -315,6 +324,7 @@ fn map_container(c: ContainerSummary) -> Option<ContainerObs> {
         published,
         details: serde_json::Value::Null,
         links: super::docker_labels::links(&labels),
+        repo_digests: Vec::new(),
     })
 }
 

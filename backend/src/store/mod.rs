@@ -4,6 +4,7 @@
 //! and this keeps memory low (no pool).
 
 pub mod alerts;
+pub mod images;
 pub mod ingest;
 pub mod observe;
 pub mod query;

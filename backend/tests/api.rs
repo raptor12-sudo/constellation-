@@ -602,3 +602,126 @@ async fn container_logs_stream_and_labels() {
     let (st, _) = call(&app, "GET", &format!("/api/devices/{hid}/logs"), None, None).await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
 }
+
+#[tokio::test]
+async fn image_checks_and_container_actions_in_demo() {
+    let app = app();
+    call(
+        &app,
+        "POST",
+        "/api/scans",
+        Some(json!({ "type": "docker" })),
+        None,
+    )
+    .await;
+    wait_idle(&app, None).await;
+    let (_, s) = call(&app, "GET", "/api/state", None, None).await;
+    assert_eq!(s["features"]["image_update_check"], true);
+    assert_eq!(s["features"]["docker_actions"], true);
+    let find = |s: &serde_json::Value, name: &str| {
+        s["devices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|d| d["name"] == name)
+            .cloned()
+            .unwrap()
+    };
+    // The Docker scan ran the check: simulated registries have newer jellyfin builds.
+    let jellyfin = find(&s, "jellyfin");
+    assert_eq!(jellyfin["update"]["status"], "available");
+    let id = jellyfin["id"].as_str().unwrap().replace('/', "%2F");
+
+    let (st, b) = call(&app, "POST", "/api/images/check", None, None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(b["checked"].as_u64().unwrap() >= 10);
+
+    // Invalid action.
+    let (st, _) = call(
+        &app,
+        "POST",
+        &format!("/api/devices/{id}/action"),
+        Some(json!({ "action": "explode" })),
+        None,
+    )
+    .await;
+    assert!(st.is_client_error());
+
+    // Update: the container ends up on the registry's digest.
+    let (st, _) = call(
+        &app,
+        "POST",
+        &format!("/api/devices/{id}/action"),
+        Some(json!({ "action": "update" })),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::ACCEPTED);
+    let mut status = String::new();
+    for _ in 0..100 {
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        wait_idle(&app, None).await;
+        let (_, s) = call(&app, "GET", "/api/state", None, None).await;
+        status = find(&s, "jellyfin")["update"]["status"]
+            .as_str()
+            .unwrap_or("")
+            .to_string();
+        if status == "up_to_date" {
+            break;
+        }
+    }
+    assert_eq!(status, "up_to_date");
+
+    // Stop, then the next scan shows it exited.
+    let (st, _) = call(
+        &app,
+        "POST",
+        &format!("/api/devices/{id}/action"),
+        Some(json!({ "action": "stop" })),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::ACCEPTED);
+    let mut state = String::new();
+    for _ in 0..100 {
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        wait_idle(&app, None).await;
+        let (_, s) = call(&app, "GET", "/api/state", None, None).await;
+        state = find(&s, "jellyfin")["status"]
+            .as_str()
+            .unwrap_or("")
+            .to_string();
+        if state != "running" {
+            break;
+        }
+    }
+    assert_ne!(state, "running");
+    let (_, logs) = call(&app, "GET", "/api/logs", None, None).await;
+    let text = logs.to_string();
+    assert!(text.contains("Conteneur jellyfin mis à jour"), "{text}");
+    assert!(text.contains("Conteneur jellyfin arrêté"));
+
+    // A host is not a container.
+    let host = s_host(&app).await;
+    let (st, _) = call(
+        &app,
+        "POST",
+        &format!("/api/devices/{host}/action"),
+        Some(json!({ "action": "start" })),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+}
+
+async fn s_host(app: &Router) -> String {
+    let (_, s) = call(app, "GET", "/api/state", None, None).await;
+    s["devices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["kind"] == "host")
+        .and_then(|d| d["id"].as_str())
+        .unwrap()
+        .to_string()
+}

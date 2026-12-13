@@ -508,6 +508,10 @@ pub struct DemoNet {
     pool: Vec<DemoHost>,
     containers: Vec<DemoCtr>,
     ticks: u64,
+    /// Simulated container actions: stopped remote containers and updated images,
+    /// by (Docker host key, container name).
+    stopped: std::collections::HashSet<(String, String)>,
+    updated: std::collections::HashSet<(String, String)>,
 }
 
 impl DemoNet {
@@ -518,6 +522,8 @@ impl DemoNet {
             pool: pool_hosts(),
             containers: containers(),
             ticks: 0,
+            stopped: Default::default(),
+            updated: Default::default(),
         }
     }
 
@@ -972,7 +978,59 @@ impl DemoNet {
     /// Docker: portainer gets stopped/started, Home Assistant flips health.
     /// Both simulated Docker daemons: this machine and the NAS.
     pub fn docker_hosts(&mut self) -> Vec<DockerResult> {
-        vec![self.docker(), remote_docker()]
+        let mut out = vec![self.docker(), remote_docker()];
+        for r in &mut out {
+            for c in &mut r.containers {
+                let key = (r.host.key.clone(), c.name.clone());
+                if self.stopped.contains(&key) {
+                    c.status = "exited".into();
+                    for n in &mut c.networks {
+                        n.ip = None;
+                        n.mac = None;
+                    }
+                }
+                if self.updated.contains(&key) {
+                    c.repo_digests = parse_image_digests(&c.image, &format!("{}+new", c.image));
+                }
+            }
+        }
+        out
+    }
+
+    /// Simulated container action (`DOCKER_ACTIONS` in demo).
+    pub fn act(
+        &mut self,
+        host_key: &str,
+        name: &str,
+        action: super::docker_actions::Action,
+    ) -> anyhow::Result<()> {
+        use super::docker_actions::Action;
+        let key = (host_key.to_string(), name.to_string());
+        let local = self.containers.iter_mut().find(|c| c.name == name);
+        match (host_key, local) {
+            ("local", Some(c)) => match action {
+                Action::Start | Action::Restart => c.running = true,
+                Action::Stop => c.running = false,
+                Action::Update => {
+                    c.running = true;
+                    self.updated.insert(key);
+                }
+            },
+            ("local", None) => anyhow::bail!("conteneur introuvable"),
+            _ => match action {
+                Action::Start | Action::Restart => {
+                    self.stopped.remove(&key);
+                }
+                Action::Stop => {
+                    self.stopped.insert(key);
+                }
+                Action::Update => {
+                    self.stopped.remove(&key);
+                    self.updated.insert(key);
+                }
+            },
+        }
+        Ok(())
     }
 
     pub fn docker(&mut self) -> DockerResult {
@@ -1058,6 +1116,7 @@ impl DemoNet {
                 compose_service: demo_project(c.name).map(|_| c.name.into()),
                 published: c.published.iter().map(|s| s.to_string()).collect(),
                 links: super::docker_labels::links(&demo_labels(c.name)),
+                repo_digests: demo_repo_digests(c.image),
                 details: demo_details(c.name, c.host_mode, c.running),
             })
             .collect();
@@ -1075,6 +1134,39 @@ impl DemoNet {
             networks,
             containers,
         }
+    }
+}
+
+/// Simulated digest of an image, stable for a given text.
+fn demo_digest(text: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let hex: String = Sha256::digest(text.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    format!("sha256:{hex}")
+}
+
+/// `RepoDigests` of a simulated image, as `docker image inspect` writes them.
+fn demo_repo_digests(image: &str) -> Vec<String> {
+    parse_image_digests(image, image)
+}
+
+/// `RepoDigests` of `image` whose content is identified by `content`.
+fn parse_image_digests(image: &str, content: &str) -> Vec<String> {
+    match super::registry::parse_image(image) {
+        Some(r) => vec![format!("{}@{}", r.name, demo_digest(content))],
+        None => Vec::new(),
+    }
+}
+
+/// What the registry of a simulated image would answer: a few images have a newer build.
+pub fn demo_remote_digest(image: &str) -> String {
+    let outdated = ["grafana/", "jellyfin/", "immich-app/", "portainer/"];
+    if outdated.iter().any(|o| image.contains(o)) {
+        demo_digest(&format!("{image}+new"))
+    } else {
+        demo_digest(image)
     }
 }
 
@@ -1122,6 +1214,7 @@ fn remote_docker() -> DockerResult {
             published: published.iter().map(|s| s.to_string()).collect(),
             details: demo_details(name, false, true),
             links: super::docker_labels::links(&labels),
+            repo_digests: demo_repo_digests(image),
         }
     };
     DockerResult {

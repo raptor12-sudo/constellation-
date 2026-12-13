@@ -18,7 +18,7 @@ use super::{
     DeepResult, DockerResult, FastResult, LocalInfo, ScanType, announce, arp,
     demo::DemoNet,
     docker::{self, DockerError},
-    netinfo, nmap, omada, probes,
+    docker_actions, netinfo, nmap, omada, probes, registry,
 };
 use crate::{
     config::{Config, Settings},
@@ -28,6 +28,7 @@ use crate::{
     store::{
         Store,
         alerts::{self, Severity},
+        images,
         ingest::{self, DeepSummary},
         now, observe as store_observe, query,
     },
@@ -132,6 +133,10 @@ pub struct Runner {
     nonroot_warned: AtomicBool,
     /// UPnP device descriptions already fetched.
     upnp_cache: announce::DescCache,
+    /// One image update check at a time (scheduled or asked for).
+    image_lock: tokio::sync::Mutex<()>,
+    /// Containers with an action in progress, by (host key, name).
+    acting: Mutex<HashSet<(String, String)>>,
 }
 
 impl Runner {
@@ -172,6 +177,8 @@ impl Runner {
             docker_down: Mutex::new(HashSet::new()),
             nonroot_warned: AtomicBool::new(false),
             upnp_cache: announce::DescCache::default(),
+            image_lock: tokio::sync::Mutex::new(()),
+            acting: Mutex::new(HashSet::new()),
             cfg,
         })
     }
@@ -731,6 +738,202 @@ impl Runner {
         }
     }
 
+    /// Container actions are allowed with `DOCKER_ACTIONS` (always in demo: simulated).
+    pub fn docker_actions_enabled(&self) -> bool {
+        self.demo.is_some() || self.cfg.docker_actions
+    }
+
+    /// Runs `action` on a container in the background; the outcome goes to the journal and a
+    /// Docker scan follows so the map shows the new state.
+    pub fn container_action(
+        self: &Arc<Self>,
+        dev: &query::DeviceDto,
+        action: docker_actions::Action,
+    ) -> AppResult<()> {
+        if !self.docker_actions_enabled() {
+            return Err(AppError::Conflict(
+                "actions sur les conteneurs désactivées (DOCKER_ACTIONS=false)".into(),
+            ));
+        }
+        if dev.kind != "container" {
+            return Err(AppError::BadRequest(
+                "action réservée aux conteneurs".into(),
+            ));
+        }
+        let name = dev.name.clone().unwrap_or_else(|| dev.id.clone());
+        let host_key = dev
+            .meta
+            .pointer("/docker_host/key")
+            .and_then(|v| v.as_str())
+            .unwrap_or("local")
+            .to_string();
+        let ctr_id = dev
+            .meta
+            .get("container_id")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let image = dev.image.clone().unwrap_or_default();
+        let own = (host_key == "local" && self.demo.is_none())
+            .then(|| std::fs::read_to_string("/etc/hostname").ok())
+            .flatten();
+        if docker_actions::is_self(&ctr_id, &image, own.as_deref().map(str::trim)) {
+            return Err(AppError::Conflict(
+                "Constellation ne peut pas agir sur son propre conteneur".into(),
+            ));
+        }
+        let host = if self.demo.is_some() {
+            None
+        } else {
+            Some(
+                self.cfg
+                    .docker_hosts
+                    .iter()
+                    .find(|h| h.key == host_key)
+                    .or_else(|| self.cfg.docker_hosts.iter().find(|h| h.primary))
+                    .cloned()
+                    .ok_or_else(|| AppError::Conflict("aucun hôte Docker configuré".into()))?,
+            )
+        };
+        {
+            let mut busy = self
+                .acting
+                .lock()
+                .map_err(|_| anyhow::anyhow!("runner state poisoned"))?;
+            if !busy.insert((host_key.clone(), name.clone())) {
+                return Err(AppError::Conflict(
+                    "une action est déjà en cours sur ce conteneur".into(),
+                ));
+            }
+        }
+        let me = self.clone();
+        let task = async move {
+            if action == docker_actions::Action::Update {
+                me.store
+                    .log(
+                        &me.bus,
+                        "info",
+                        "docker",
+                        format!("Mise à jour de {name} lancée"),
+                    )
+                    .await;
+            }
+            let res = match &host {
+                None => me
+                    .with_demo(|d| d.act(&host_key, &name, action))
+                    .unwrap_or_else(|| Ok(Ok(())))
+                    .and_then(|r| r),
+                Some(h) => {
+                    let target = if ctr_id.is_empty() { &name } else { &ctr_id };
+                    docker_actions::run(h, target, action)
+                        .await
+                        .map_err(|e| anyhow::anyhow!("{e:#}"))
+                }
+            };
+            if let Ok(mut b) = me.acting.lock() {
+                b.remove(&(host_key.clone(), name.clone()));
+            }
+            match res {
+                Ok(()) => {
+                    me.store
+                        .log(
+                            &me.bus,
+                            "info",
+                            "docker",
+                            format!("Conteneur {name} {}", action.done_label()),
+                        )
+                        .await;
+                    if action == docker_actions::Action::Update {
+                        let (k, i) = (host_key.clone(), image.clone());
+                        if let Err(e) = me.store.call(move |c| images::forget(c, &k, &i)).await {
+                            tracing::warn!("cannot reset image check: {e:#}");
+                        }
+                    }
+                    if let Err(e) = me.start(ScanType::Docker, "action", None).await {
+                        tracing::debug!("docker scan after action not started: {e}");
+                    }
+                }
+                Err(e) => {
+                    me.store
+                        .log(
+                            &me.bus,
+                            "error",
+                            "docker",
+                            format!("Action sur {name} en échec : {e:#}"),
+                        )
+                        .await;
+                }
+            }
+        };
+        if let Ok(mut tasks) = self.tasks.lock() {
+            while tasks.try_join_next().is_some() {}
+            tasks.spawn(task);
+        }
+        Ok(())
+    }
+
+    /// Image update checks run when `IMAGE_UPDATE_CHECK` is on (always in demo: nothing leaves
+    /// the process there).
+    pub fn image_checks_enabled(&self) -> bool {
+        self.demo.is_some() || self.cfg.image_update_check
+    }
+
+    /// Compares the digest of each image in use with its registry (HEAD of the manifest,
+    /// nothing else is sent). Results younger than [`images::CHECK_TTL`] are reused unless
+    /// `force`. Returns the number of images checked.
+    pub async fn check_images(&self, force: bool) -> anyhow::Result<usize> {
+        use futures_util::StreamExt;
+        let _guard = self.image_lock.lock().await;
+        let targets = self
+            .store
+            .call(move |c| images::targets(c, now(), force))
+            .await?;
+        if targets.is_empty() {
+            return Ok(0);
+        }
+        let before = self.store.call(|c| images::load(c)).await?;
+        let client = if self.demo.is_some() {
+            None
+        } else {
+            Some(registry::client()?)
+        };
+        let demo = self.demo.is_some();
+        let results: Vec<images::CheckResult> = futures_util::stream::iter(targets)
+            .map(|t| {
+                let client = client.clone();
+                async move { check_one(client.as_ref(), demo, t).await }
+            })
+            .buffer_unordered(4)
+            .collect()
+            .await;
+        let fresh: Vec<String> = results
+            .iter()
+            .filter(|r| {
+                r.status == "available"
+                    && before
+                        .get(&(r.host_key.clone(), r.image.clone()))
+                        .is_none_or(|b| b.status != "available")
+            })
+            .map(|r| r.image.clone())
+            .collect();
+        let n = results.len();
+        self.store
+            .call(move |c| images::save(c, &results, now()))
+            .await?;
+        for image in fresh {
+            self.store
+                .log(
+                    &self.bus,
+                    "info",
+                    "docker",
+                    format!("Mise à jour disponible : {image}"),
+                )
+                .await;
+        }
+        self.bus.state_changed();
+        Ok(n)
+    }
+
     async fn run_docker(&self) -> anyhow::Result<Outcome> {
         let mut results: Vec<DockerResult> = Vec::new();
         let mut down: Vec<String> = Vec::new();
@@ -830,11 +1033,61 @@ impl Runner {
         if !down.is_empty() {
             texts.push(format!("indisponible : {}", down.join(", ")));
         }
+        if self.image_checks_enabled() {
+            match self.check_images(false).await {
+                Ok(n) if n > 0 => texts.push(format!("{n} image(s) vérifiée(s)")),
+                Ok(_) => {}
+                Err(e) => tracing::warn!("image update check failed: {e:#}"),
+            }
+        }
         Ok(Outcome {
             status: "done",
             summary: texts.join(" · "),
         })
     }
+}
+
+/// Checks one image against its registry (or the simulated one in demo).
+async fn check_one(
+    client: Option<&reqwest::Client>,
+    demo: bool,
+    t: images::Target,
+) -> images::CheckResult {
+    let mut r = images::CheckResult {
+        host_key: t.host_key,
+        image: t.image,
+        status: registry::UpdateStatus::Unknown.as_str(),
+        local_digest: None,
+        remote_digest: None,
+        error: None,
+    };
+    let Some(image) = registry::parse_image(&r.image) else {
+        return r;
+    };
+    r.local_digest = registry::local_digests(&image, &t.repo_digests)
+        .first()
+        .map(|d| d.to_string());
+    let remote = match (demo, client) {
+        (true, _) => Ok(super::demo::demo_remote_digest(&r.image)),
+        (false, Some(c)) => {
+            let base = format!("https://{}", image.registry);
+            registry::remote_digest(c, &base, &image)
+                .await
+                .map_err(|e| e.to_string())
+        }
+        (false, None) => Err("client HTTP indisponible".to_string()),
+    };
+    match remote {
+        Ok(d) => {
+            r.status = registry::compare(&image, &t.repo_digests, &d).as_str();
+            r.remote_digest = Some(d);
+        }
+        Err(e) => {
+            r.status = registry::UpdateStatus::Error.as_str();
+            r.error = Some(e);
+        }
+    }
+    r
 }
 
 #[cfg(test)]

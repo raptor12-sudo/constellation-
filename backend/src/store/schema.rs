@@ -185,6 +185,19 @@ CREATE TABLE announcements (
   PRIMARY KEY (device_id, proto, service, instance)
 );
 "#,
+    // v6: image update checks (opt-in), one row per Docker host and image reference.
+    r#"
+CREATE TABLE image_checks (
+  host_key      TEXT NOT NULL,
+  image         TEXT NOT NULL,
+  status        TEXT NOT NULL,
+  local_digest  TEXT,
+  remote_digest TEXT,
+  error         TEXT,
+  checked       INTEGER NOT NULL,
+  PRIMARY KEY (host_key, image)
+);
+"#,
 ];
 
 pub const LATEST_VERSION: i64 = MIGRATIONS.len() as i64;

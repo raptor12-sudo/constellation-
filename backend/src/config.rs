@@ -135,6 +135,12 @@ pub struct Config {
     pub demo: bool,
     /// mDNS / SSDP announcement discovery after each fast scan (`LAN_DISCOVERY`).
     pub lan_discovery: bool,
+    /// Compare running images with their registry (`IMAGE_UPDATE_CHECK`, off by default: the
+    /// only outbound call Constellation can make).
+    pub image_update_check: bool,
+    /// Start / stop / restart / update containers (`DOCKER_ACTIONS`, off by default: needs
+    /// write access to the Docker API).
+    pub docker_actions: bool,
     /// Initial values for the runtime settings (env defaults).
     pub env_settings: Settings,
 }
@@ -230,6 +236,8 @@ impl Config {
             stale_days: num(get("STALE_DAYS"), "STALE_DAYS", 7)?,
             demo: boolean(get("DEMO"), "DEMO", false)?,
             lan_discovery: boolean(get("LAN_DISCOVERY"), "LAN_DISCOVERY", true)?,
+            image_update_check: boolean(get("IMAGE_UPDATE_CHECK"), "IMAGE_UPDATE_CHECK", false)?,
+            docker_actions: boolean(get("DOCKER_ACTIONS"), "DOCKER_ACTIONS", false)?,
             env_settings,
         })
     }

@@ -1369,6 +1369,7 @@ pub fn ingest_docker(
             "analysis": c.details,
             "links": c.links,
             "docker_host": host_meta,
+            "repo_digests": c.repo_digests,
         });
         tx.execute(
             "INSERT INTO devices (id, kind, name, image, os, os_family, status, meta, first_seen, last_seen)
@@ -2016,6 +2017,7 @@ mod tests {
             compose_project: Some("homelab".into()),
             compose_service: Some(name.into()),
             links: Default::default(),
+            repo_digests: vec![],
             published: vec![],
             details: serde_json::Value::Null,
         }

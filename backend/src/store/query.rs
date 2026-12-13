@@ -261,6 +261,20 @@ pub struct DeviceDto {
     pub services: Vec<WebServiceDto>,
     /// What the device announces on the LAN (mDNS / SSDP).
     pub announcements: Vec<AnnouncementDto>,
+    /// Image update check (containers, when enabled).
+    pub update: Option<super::images::ImageCheckDto>,
+}
+
+/// Key of a container's image check: (Docker host key, image).
+fn image_key(d: &DeviceDto) -> Option<(String, String)> {
+    let image = d.image.clone().filter(|_| d.kind == "container")?;
+    let host = d
+        .meta
+        .pointer("/docker_host/key")
+        .and_then(|v| v.as_str())
+        .unwrap_or("local")
+        .to_string();
+    Some((host, image))
 }
 
 /// A service announced by a device (mDNS / DNS-SD or SSDP / UPnP).
@@ -573,6 +587,7 @@ fn device_row(r: &Row) -> rusqlite::Result<DeviceDto> {
         health: DeviceHealth::default(),
         services: Vec::new(),
         announcements: Vec::new(),
+        update: None,
     })
 }
 
@@ -620,7 +635,9 @@ pub fn load_devices(c: &Connection) -> anyhow::Result<Vec<DeviceDto>> {
     let mut health = alerts::device_health(c)?;
     let mut services = load_services(c, None)?;
     let mut announced = load_announcements(c, None)?;
+    let checks = super::images::load(c)?;
     for d in &mut devices {
+        d.update = image_key(d).and_then(|k| checks.get(&k).cloned());
         if let Some(a) = announced.remove(&d.id) {
             d.announcements = a;
         }
@@ -683,6 +700,9 @@ pub fn get_device(c: &Connection, id: &str) -> anyhow::Result<Option<DeviceDto>>
     }
     if let Some(a) = load_announcements(c, Some(id))?.remove(id) {
         d.announcements = a;
+    }
+    if let Some(k) = image_key(&d) {
+        d.update = super::images::load(c)?.remove(&k);
     }
     Ok(Some(d))
 }

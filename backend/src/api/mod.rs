@@ -66,6 +66,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/devices/{id}/events", get(devices::events))
         .route("/api/devices/{id}/wake", post(devices::wake))
         .route("/api/devices/approve", post(devices::approve_all))
+        .route("/api/devices/{id}/action", post(containers::action))
         .route("/api/alerts", get(alerts::list))
         .route("/api/alerts/{id}/ack", post(alerts::ack))
         .route(
@@ -85,7 +86,9 @@ pub fn router(state: AppState) -> Router {
     // SSE must not be subject to the request timeout.
     let streaming = Router::new()
         .route("/api/events", get(events::sse))
-        .route("/api/devices/{id}/logs", get(containers::logs));
+        .route("/api/devices/{id}/logs", get(containers::logs))
+        // Registries can be slow: the check is outside the request timeout too.
+        .route("/api/images/check", post(containers::check_images));
 
     let authed = protected
         .merge(streaming)

@@ -46,6 +46,14 @@ pub struct StateResponse {
     pub scans: ScansState,
     pub settings: Settings,
     pub alerts: AlertCounts,
+    pub features: Features,
+}
+
+/// Optional features the server has turned on (the UI shows their controls only then).
+#[derive(Serialize)]
+pub struct Features {
+    pub image_update_check: bool,
+    pub docker_actions: bool,
 }
 
 pub async fn get_state(State(st): State<AppState>) -> AppResult<Json<StateResponse>> {
@@ -77,6 +85,10 @@ pub async fn get_state(State(st): State<AppState>) -> AppResult<Json<StateRespon
         scans: ScansState { running, last },
         settings,
         alerts,
+        features: Features {
+            image_update_check: st.runner.image_checks_enabled(),
+            docker_actions: st.runner.docker_actions_enabled(),
+        },
     }))
 }
 

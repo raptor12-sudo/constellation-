@@ -5,6 +5,7 @@ pub mod announce;
 pub mod arp;
 pub mod demo;
 pub mod docker;
+pub mod docker_actions;
 pub mod docker_labels;
 pub mod netinfo;
 pub mod nmap;
@@ -170,6 +171,8 @@ pub struct ContainerObs {
     pub details: serde_json::Value,
     /// Display labels and Traefik routes (see `docker_labels`).
     pub links: docker_labels::ContainerLinks,
+    /// `RepoDigests` of the container's image (`name@sha256:…`), for the update check.
+    pub repo_digests: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default)]

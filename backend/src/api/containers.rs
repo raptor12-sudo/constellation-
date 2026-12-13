@@ -1,10 +1,14 @@
-//! Container endpoints: live logs (`GET /api/devices/{id}/logs`, Server-Sent Events).
-//! Logs are streamed from the Docker API to the browser and never stored.
+//! Container endpoints: live logs (`GET /api/devices/{id}/logs`, Server-Sent Events; streamed
+//! from the Docker API to the browser and never stored), actions (`POST
+//! /api/devices/{id}/action`, `DOCKER_ACTIONS`) and image update checks (`POST
+//! /api/images/check`, `IMAGE_UPDATE_CHECK`).
 
 use std::{convert::Infallible, time::Duration};
 
 use axum::{
+    Json,
     extract::{Path, Query, State},
+    http::StatusCode,
     response::{
         IntoResponse,
         sse::{Event, KeepAlive, Sse},
@@ -17,7 +21,7 @@ use serde_json::json;
 use super::AppState;
 use crate::{
     error::{AppError, AppResult},
-    scan::{demo, docker},
+    scan::{demo, docker, docker_actions::Action},
     store::query,
 };
 
@@ -97,4 +101,35 @@ pub async fn logs(
             .interval(Duration::from_secs(15))
             .event(Event::default().event("ping").data("")),
     ))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ActionBody {
+    action: Action,
+}
+
+/// Starts an action on a container. 202: the outcome is written to the journal.
+pub async fn action(
+    State(st): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<ActionBody>,
+) -> AppResult<StatusCode> {
+    let dev = st
+        .store
+        .call(move |c| query::get_device(c, &id))
+        .await?
+        .ok_or(AppError::NotFound)?;
+    st.runner.container_action(&dev, body.action)?;
+    Ok(StatusCode::ACCEPTED)
+}
+
+/// Checks every image in use against its registry now (cached results ignored).
+pub async fn check_images(State(st): State<AppState>) -> AppResult<Json<serde_json::Value>> {
+    if !st.runner.image_checks_enabled() {
+        return Err(AppError::Conflict(
+            "vérification des mises à jour désactivée (IMAGE_UPDATE_CHECK=false)".into(),
+        ));
+    }
+    let checked = st.runner.check_images(true).await?;
+    Ok(Json(json!({ "checked": checked })))
 }
