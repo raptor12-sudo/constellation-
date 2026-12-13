@@ -16,6 +16,7 @@ described here as *target* exists yet unless it is marked ✅.
 | 8 | [DEPLOYMENT_ARCHITECTURE.md](DEPLOYMENT_ARCHITECTURE.md) | Edge, Server and Distributed profiles, collectors, upgrades |
 | 9 | [DEVELOPMENT_ROADMAP.md](DEVELOPMENT_ROADMAP.md) | Phases 0–8 with deliverables, acceptance criteria and tests |
 | 10 | [ARCHITECTURE_DECISIONS.md](ARCHITECTURE_DECISIONS.md) | ADRs: accepted facts and **proposals awaiting approval** |
+| 11 | [MAP_SPECIFICATION.md](MAP_SPECIFICATION.md) | Network map: visual vocabulary, level of detail, Compose grouping, layout, interactions |
 
 ## Status legend (used everywhere)
 
