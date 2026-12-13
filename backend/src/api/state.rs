@@ -120,6 +120,8 @@ pub async fn delete_device(
 #[derive(Deserialize)]
 pub struct ExportQuery {
     pub format: Option<String>,
+    /// SSH user written in the `ssh` export.
+    pub user: Option<String>,
 }
 
 pub async fn export(
@@ -127,8 +129,36 @@ pub async fn export(
     Query(q): Query<ExportQuery>,
 ) -> AppResult<Response> {
     let format = q.format.unwrap_or_else(|| "json".into());
+    if format == "ssh" {
+        let user = q.user.filter(|u| !u.is_empty());
+        if user.as_ref().is_some_and(|u| {
+            u.len() > 32
+                || !u
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+        }) {
+            return Err(AppError::BadRequest(
+                "nom d'utilisateur SSH invalide".into(),
+            ));
+        }
+        let text = st
+            .store
+            .call(move |c| Ok(query::ssh_config(&query::load_devices(c)?, user.as_deref())))
+            .await?;
+        return Ok((
+            [
+                (header::CONTENT_TYPE, "text/plain; charset=utf-8"),
+                (
+                    header::CONTENT_DISPOSITION,
+                    "attachment; filename=\"constellation-ssh-config\"",
+                ),
+            ],
+            text,
+        )
+            .into_response());
+    }
     if format != "json" && format != "csv" {
-        return Err(AppError::BadRequest("format : json ou csv".into()));
+        return Err(AppError::BadRequest("format : json, csv ou ssh".into()));
     }
     let rows = st
         .store

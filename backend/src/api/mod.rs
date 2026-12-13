@@ -1,6 +1,7 @@
 //! HTTP API (SPEC §6) and the embedded frontend.
 
 pub mod auth;
+pub mod devices;
 pub mod events;
 pub mod logs;
 pub mod scans;
@@ -56,6 +57,13 @@ pub fn router(state: AppState) -> Router {
             "/api/devices/{id}",
             get(state::get_device).delete(state::delete_device),
         )
+        .route(
+            "/api/devices/{id}/notes",
+            axum::routing::put(devices::put_notes),
+        )
+        .route("/api/devices/{id}/events", get(devices::events))
+        .route("/api/devices/{id}/wake", post(devices::wake))
+        .route("/api/devices/approve", post(devices::approve_all))
         .route("/api/scans", post(scans::start).get(scans::list))
         .route("/api/logs", get(logs::list))
         .route("/api/settings", get(settings::get).put(settings::put))

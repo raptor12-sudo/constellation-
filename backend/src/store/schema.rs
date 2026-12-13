@@ -60,6 +60,48 @@ CREATE TABLE scans (
 CREATE TABLE logs (id INTEGER PRIMARY KEY, ts INTEGER, level TEXT, source TEXT, message TEXT);
 CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 "#,
+    // v2 — user annotations, per-device history, alerts.
+    // Annotations are keyed by device id without a foreign key: a forgotten device that comes
+    // back (same MAC) finds its notes again. Devices known before the upgrade are approved, so
+    // only devices discovered afterwards show as "new, not validated".
+    r#"
+CREATE TABLE annotations (
+  device_id TEXT PRIMARY KEY,
+  notes     TEXT NOT NULL DEFAULT '',
+  tags      TEXT NOT NULL DEFAULT '[]',
+  owner     TEXT NOT NULL DEFAULT '',
+  critical  INTEGER NOT NULL DEFAULT 0,
+  approved  INTEGER NOT NULL DEFAULT 0,
+  updated   INTEGER NOT NULL
+);
+INSERT INTO annotations (device_id, approved, updated) SELECT id, 1, last_seen FROM devices;
+CREATE TABLE device_events (
+  id        INTEGER PRIMARY KEY,
+  device_id TEXT NOT NULL,
+  ts        INTEGER NOT NULL,
+  kind      TEXT NOT NULL,
+  message   TEXT NOT NULL,
+  data      TEXT NOT NULL DEFAULT '{}'
+);
+CREATE INDEX idx_device_events ON device_events(device_id, ts);
+CREATE INDEX idx_device_events_ts ON device_events(ts);
+CREATE TABLE alerts (
+  id        INTEGER PRIMARY KEY,
+  key       TEXT NOT NULL,
+  kind      TEXT NOT NULL,
+  severity  TEXT NOT NULL,
+  device_id TEXT,
+  title     TEXT NOT NULL,
+  detail    TEXT NOT NULL DEFAULT '',
+  first_ts  INTEGER NOT NULL,
+  last_ts   INTEGER NOT NULL,
+  status    TEXT NOT NULL DEFAULT 'open',
+  acked_ts  INTEGER,
+  resolved_ts INTEGER
+);
+CREATE UNIQUE INDEX idx_alerts_live ON alerts(key) WHERE status != 'resolved';
+CREATE INDEX idx_alerts_ts ON alerts(last_ts);
+"#,
 ];
 
 pub const LATEST_VERSION: i64 = MIGRATIONS.len() as i64;

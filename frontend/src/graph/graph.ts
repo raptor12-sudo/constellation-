@@ -5,6 +5,7 @@ import type { Device, StateSnapshot } from '../types';
 import { deviceName, isOnline, isUnhealthy, primaryIp } from '../util/format';
 import { composeGroups, groupOfDevice, isGroupId, type ComposeGroup } from '../util/groups';
 import { highlight, pulse, stopEffects } from './effects';
+import { isNew } from '../views/device-extras';
 import { deviceVisual, netVisual } from './icons';
 import { clearPositions, fcoseOptions, loadPositions, savePositions } from './layout';
 import { buildStyle, readPalette } from './style';
@@ -170,7 +171,7 @@ function build(snap: StateSnapshot, expandedIn: Set<string>, mode: MapMode): Bui
     const parent = d.kind === 'container' ? groupOfDevice(groups, d.id)?.id : undefined;
     colorKeys.add(v.color);
     combos.add(`${v.color}|${v.icon}`);
-    const classes = [d.kind, d.role === 'self' ? 'self' : '', d.role === 'gateway' ? 'gateway' : '', isOnline(d) ? '' : 'off', isUnhealthy(d) ? 'unhealthy' : ''];
+    const classes = [d.kind, d.role === 'self' ? 'self' : '', d.role === 'gateway' ? 'gateway' : '', isOnline(d) ? '' : 'off', isUnhealthy(d) ? 'unhealthy' : '', isNew(d) && isOnline(d) ? 'new' : ''];
     const ips = d.interfaces.map((i) => i.ip ?? '').join(' ');
     elements.push({
       group: 'nodes',

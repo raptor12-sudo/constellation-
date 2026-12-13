@@ -20,7 +20,7 @@ import {
   Layers,
   X,
 } from 'lucide';
-import { downloadCsv, setToken } from '../api';
+import { downloadExport, setToken, type ExportFormat } from '../api';
 import { leaveSettings, navigate, onSettingsRoute } from '../router';
 import { deviceById, runningTypes, state, subscribe, update, type Route } from '../state';
 import type { ScanType } from '../types';
@@ -191,14 +191,30 @@ export function mountShell(root: HTMLElement, opts: ShellOptions): void {
   });
 
   const summary = h('div.summary');
+  const exportItem = (format: ExportFormat, label: string, hint: string): HTMLElement =>
+    h(
+      'button',
+      {
+        role: 'menuitem',
+        onclick: (e: Event) => {
+          (e.currentTarget as HTMLElement).closest('details')?.removeAttribute('open');
+          void downloadExport(format).catch((err: unknown) => toast('error', 'Export impossible', err instanceof Error ? err.message : undefined));
+        },
+      },
+      h('b', {}, label),
+      h('span', {}, hint),
+    );
   const exportBtn = h(
-    'button.btn.export',
-    {
-      onclick: () =>
-        void downloadCsv().catch((e: unknown) => toast('error', 'Export impossible', e instanceof Error ? e.message : undefined)),
-    },
-    icon(Download),
-    'Exporter CSV',
+    'details.export-menu',
+    {},
+    h('summary.btn.export', { 'aria-haspopup': 'menu' }, icon(Download), 'Exporter'),
+    h(
+      'div.export-list',
+      { role: 'menu' },
+      exportItem('csv', 'CSV', 'Tableur, GLPI, NetBox (une ligne par interface)'),
+      exportItem('json', 'JSON', 'Inventaire complet, pour un script'),
+      exportItem('ssh', '~/.ssh/config', 'Hôtes Linux ou avec SSH ouvert'),
+    ),
   );
   const toolbar = h(
     'div.toolbar',
@@ -336,7 +352,12 @@ export function mountShell(root: HTMLElement, opts: ShellOptions): void {
     );
   }
 
+  let renderedFor: string | null = null;
   function renderDetailsPanels(): void {
+    // Typing in the card (notes): a background refresh must not wipe the text or the focus.
+    const active = document.activeElement;
+    if (renderedFor === state.selected && active instanceof HTMLElement && active.matches('input, textarea') && active.closest('.details, .sheet')) return;
+    renderedFor = state.selected;
     const g = isGroupId(state.selected) ? composeGroups(state.snapshot?.devices ?? []).get(state.selected) : undefined;
     const d = g ? undefined : deviceById(state.selected);
     const close = (): void => update({ selected: null });

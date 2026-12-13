@@ -43,6 +43,25 @@ export interface Device {
   last_seen: number;
   deep_scanned: number | null;
   interfaces: Iface[];
+  notes: Notes;
+}
+
+/** What the user wrote about a device; `approved: false` = new, not reviewed yet. */
+export interface Notes {
+  notes: string;
+  tags: string[];
+  owner: string;
+  critical: boolean;
+  approved: boolean;
+}
+
+export interface DeviceEvent {
+  id: number;
+  device_id: string;
+  ts: number;
+  kind: string;
+  message: string;
+  data: Record<string, unknown>;
 }
 
 export interface Net {

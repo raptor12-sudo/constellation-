@@ -368,11 +368,15 @@ demandent l'en-tête `Authorization: Bearer <jeton>`.
 - `GET    /api/state` : tout l'état (réseaux, appareils, interfaces, ports, derniers scans)
 - `GET    /api/devices/{id}` : un appareil en détail
 - `DELETE /api/devices/{id}` : oublier un appareil
+- `PUT    /api/devices/{id}/notes` : notes, responsable, étiquettes, machine critique, validation
+- `GET    /api/devices/{id}/events?limit=` : historique de l'appareil
+- `POST   /api/devices/{id}/wake` : réveil (Wake-on-LAN)
+- `POST   /api/devices/approve` : valider tous les nouveaux appareils
 - `POST   /api/scans` : lancer un scan, `{ "type": "fast" | "deep" | "docker" | "all", "targets"?: [...] }`
 - `GET    /api/scans` : historique des scans
 - `GET    /api/logs?after_id=&limit=&level=` : le journal
 - `GET    /api/settings`, `PUT /api/settings`, `POST /api/settings/reset` : les réglages
-- `GET    /api/export?format=json|csv` : export de l'inventaire
+- `GET    /api/export?format=json|csv|ssh&user=` : export de l'inventaire (CSV pour GLPI / NetBox, `~/.ssh/config`)
 - `GET    /api/events` : flux SSE (`state`, `log`, `scan`, et `ping` toutes les 15 s). Il
   accepte `?token=`, car `EventSource` ne sait pas envoyer d'en-tête.
 
@@ -459,6 +463,10 @@ curl -N "http://localhost:8080/api/events?token=$TOKEN"
 - [x] Vue topologie façon Omada (Internet → passerelle → switchs → points d'accès → clients)
 - [x] Connecteur Omada : port du switch, point d'accès, SSID, signal, VLAN
 - [x] Mise à jour automatique chaque nuit avec retour arrière
+- [x] Notes, responsable, étiquettes, machines critiques
+- [x] Historique par appareil (apparitions, changements d'IP, ports ouverts ou fermés)
+- [x] Nouveaux appareils à valider, réveil Wake-on-LAN, raccourcis (interface web, SSH)
+- [x] Export `~/.ssh/config`
 - [ ] Événements Docker en temps réel
 - [ ] Image Docker et `docker compose`
 - [ ] Regroupement des appareils hors ligne sur la carte

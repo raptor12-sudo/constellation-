@@ -1,6 +1,6 @@
 //! Read models and small write helpers (logs, scans, settings).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::Serialize;
@@ -251,6 +251,121 @@ pub struct DeviceDto {
     pub last_seen: i64,
     pub deep_scanned: Option<i64>,
     pub interfaces: Vec<InterfaceDto>,
+    pub notes: Annotations,
+}
+
+/// What the user wrote about a device. `approved: false` marks a device found since the last
+/// review ("nouveau, non validé").
+#[derive(Debug, Clone, Default, Serialize, serde::Deserialize, PartialEq)]
+pub struct Annotations {
+    #[serde(default)]
+    pub notes: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub owner: String,
+    #[serde(default)]
+    pub critical: bool,
+    #[serde(default)]
+    pub approved: bool,
+}
+
+fn load_annotations(
+    c: &Connection,
+    id: Option<&str>,
+) -> anyhow::Result<HashMap<String, Annotations>> {
+    let sql = "SELECT device_id, notes, tags, owner, critical, approved FROM annotations";
+    let map = |r: &Row| -> rusqlite::Result<(String, Annotations)> {
+        Ok((
+            r.get(0)?,
+            Annotations {
+                notes: r.get(1)?,
+                tags: serde_json::from_str(&r.get::<_, String>(2)?).unwrap_or_default(),
+                owner: r.get(3)?,
+                critical: r.get(4)?,
+                approved: r.get(5)?,
+            },
+        ))
+    };
+    let rows: Vec<(String, Annotations)> = match id {
+        Some(id) => c
+            .prepare(&format!("{sql} WHERE device_id = ?1"))?
+            .query_map([id], map)?
+            .collect::<Result<_, _>>()?,
+        None => c
+            .prepare(sql)?
+            .query_map([], map)?
+            .collect::<Result<_, _>>()?,
+    };
+    Ok(rows.into_iter().collect())
+}
+
+pub fn save_annotations(c: &Connection, id: &str, a: &Annotations, now: i64) -> anyhow::Result<()> {
+    let mut tags: Vec<String> = a
+        .tags
+        .iter()
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty())
+        .collect();
+    tags.sort();
+    tags.dedup();
+    c.execute(
+        "INSERT INTO annotations (device_id, notes, tags, owner, critical, approved, updated)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+         ON CONFLICT(device_id) DO UPDATE SET notes = excluded.notes, tags = excluded.tags,
+           owner = excluded.owner, critical = excluded.critical, approved = excluded.approved,
+           updated = excluded.updated",
+        rusqlite::params![
+            id,
+            a.notes.trim(),
+            serde_json::to_string(&tags)?,
+            a.owner.trim(),
+            a.critical,
+            a.approved,
+            now
+        ],
+    )?;
+    Ok(())
+}
+
+/// Marks every host as reviewed. Returns how many changed.
+pub fn approve_all(c: &Connection, now: i64) -> anyhow::Result<usize> {
+    c.execute(
+        "INSERT INTO annotations (device_id, approved, updated)
+         SELECT id, 1, ?1 FROM devices WHERE kind = 'host' AND id != 'self'
+         ON CONFLICT(device_id) DO UPDATE SET approved = 1, updated = excluded.updated WHERE approved = 0",
+        [now],
+    )?;
+    Ok(c.changes() as usize)
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DeviceEvent {
+    pub id: i64,
+    pub device_id: String,
+    pub ts: i64,
+    pub kind: String,
+    pub message: String,
+    pub data: Value,
+}
+
+pub fn list_events(c: &Connection, device: &str, limit: i64) -> anyhow::Result<Vec<DeviceEvent>> {
+    let mut st = c.prepare(
+        "SELECT id, device_id, ts, kind, message, data FROM device_events WHERE device_id = ?1 ORDER BY ts DESC, id DESC LIMIT ?2",
+    )?;
+    let rows = st
+        .query_map(rusqlite::params![device, limit], |r| {
+            Ok(DeviceEvent {
+                id: r.get(0)?,
+                device_id: r.get(1)?,
+                ts: r.get(2)?,
+                kind: r.get(3)?,
+                message: r.get(4)?,
+                data: json_col(r.get(5)?, Value::Null),
+            })
+        })?
+        .collect::<Result<_, _>>()?;
+    Ok(rows)
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -304,6 +419,7 @@ fn device_row(r: &Row) -> rusqlite::Result<DeviceDto> {
         last_seen: r.get(15)?,
         deep_scanned: r.get(16)?,
         interfaces: Vec::new(),
+        notes: Annotations::default(),
     })
 }
 
@@ -345,7 +461,11 @@ pub fn load_devices(c: &Connection) -> anyhow::Result<Vec<DeviceDto>> {
         let (dev, i) = row?;
         by_dev.entry(dev).or_default().push(i);
     }
+    let mut notes = load_annotations(c, None)?;
     for d in &mut devices {
+        if let Some(n) = notes.remove(&d.id) {
+            d.notes = n;
+        }
         if let Some(mut ifs) = by_dev.remove(&d.id) {
             ifs.sort_by(|a, b| {
                 (&a.network_id, ip_sort_key(a.ip.as_deref()))
@@ -385,6 +505,9 @@ pub fn get_device(c: &Connection, id: &str) -> anyhow::Result<Option<DeviceDto>>
         .query_map([id], iface_row)?
         .map(|r| r.map(|(_, i)| i))
         .collect::<Result<_, _>>()?;
+    if let Some(n) = load_annotations(c, Some(id))?.remove(id) {
+        d.notes = n;
+    }
     Ok(Some(d))
 }
 
@@ -471,6 +594,10 @@ pub struct ExportRow {
     pub os: String,
     pub ports: String,
     pub last_seen: i64,
+    pub owner: String,
+    pub tags: String,
+    pub critical: bool,
+    pub notes: String,
 }
 
 /// One row per interface (devices without interface get a single row).
@@ -527,6 +654,10 @@ pub fn export_rows(devices: &[DeviceDto], networks: &[NetworkDto]) -> Vec<Export
             os: d.os.clone().unwrap_or_default(),
             ports: ports.clone(),
             last_seen: i.map(|i| i.last_seen).unwrap_or(d.last_seen),
+            owner: d.notes.owner.clone(),
+            tags: d.notes.tags.join(" "),
+            critical: d.notes.critical,
+            notes: d.notes.notes.clone(),
         };
         if d.interfaces.is_empty() {
             out.push(base(None));
@@ -553,7 +684,7 @@ fn csv_field(s: &str) -> String {
 
 pub fn to_csv(rows: &[ExportRow]) -> String {
     let mut out = String::from(
-        "device_id,kind,name,category,status,network,ip,mac,vendor_or_image,os,ports,last_seen\n",
+        "device_id,kind,name,category,status,network,ip,mac,vendor_or_image,os,ports,last_seen,owner,tags,critical,notes\n",
     );
     for r in rows {
         let cols = [
@@ -573,7 +704,82 @@ pub fn to_csv(rows: &[ExportRow]) -> String {
         out.push_str(&line.join(","));
         out.push(',');
         out.push_str(&r.last_seen.to_string());
+        for c in [
+            &r.owner,
+            &r.tags,
+            &(if r.critical { "yes" } else { "" }).to_string(),
+            &r.notes,
+        ] {
+            out.push(',');
+            out.push_str(&csv_field(c));
+        }
         out.push('\n');
+    }
+    out
+}
+
+/// `~/.ssh/config` entries for every host that runs Linux or answers on port 22.
+/// `user` must already be validated (letters, digits, `._-`).
+pub fn ssh_config(devices: &[DeviceDto], user: Option<&str>) -> String {
+    let alias = |s: &str| -> String {
+        s.chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.' {
+                    c
+                } else {
+                    '-'
+                }
+            })
+            .collect()
+    };
+    let mut out = String::from("# Généré par Constellation — hôtes Linux ou avec SSH ouvert.\n");
+    let mut seen = HashSet::new();
+    for d in devices
+        .iter()
+        .filter(|d| d.kind == "host" && d.role.as_deref() != Some("self"))
+    {
+        let ssh = d.ports.as_array().is_some_and(|a| {
+            a.iter()
+                .any(|p| p.get("port").and_then(Value::as_u64) == Some(22))
+        });
+        let linux = d
+            .os_family
+            .as_deref()
+            .is_some_and(|f| f.eq_ignore_ascii_case("linux"))
+            || d.os
+                .as_deref()
+                .is_some_and(|o| o.to_ascii_lowercase().contains("linux"));
+        if !ssh && !linux {
+            continue;
+        }
+        let Some(ip) = d
+            .interfaces
+            .iter()
+            .find(|i| i.status == "online")
+            .or(d.interfaces.first())
+            .and_then(|i| i.ip.clone())
+        else {
+            continue;
+        };
+        let mut name = alias(d.name.as_deref().unwrap_or(&ip));
+        if !seen.insert(name.clone()) {
+            name = format!("{name}-{}", ip.replace('.', "-"));
+            seen.insert(name.clone());
+        }
+        out.push_str(&format!("\nHost {name}\n  HostName {ip}\n"));
+        if let Some(u) = user {
+            out.push_str(&format!("  User {u}\n"));
+        }
+        if !ssh {
+            out.push_str("  # port 22 non vu lors du dernier scan approfondi\n");
+        }
+        let comment: Vec<String> = [d.notes.owner.clone(), d.notes.tags.join(" ")]
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .collect();
+        if !comment.is_empty() {
+            out.push_str(&format!("  # {}\n", comment.join(" · ").replace('\n', " ")));
+        }
     }
     out
 }

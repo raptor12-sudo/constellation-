@@ -258,6 +258,25 @@ fn container_identities(tx: &Transaction) -> rusqlite::Result<(HashSet<String>, 
     Ok((ips, macs))
 }
 
+/// Days of per-device history kept.
+const EVENT_RETENTION_DAYS: i64 = 90;
+
+/// Appends one entry to a device's history (`device_events`).
+pub(crate) fn event(
+    tx: &Transaction,
+    device: &str,
+    now: i64,
+    kind: &str,
+    message: &str,
+    data: Value,
+) -> rusqlite::Result<()> {
+    tx.execute(
+        "INSERT INTO device_events (device_id, ts, kind, message, data) VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![device, now, kind, message, data.to_string()],
+    )?;
+    Ok(())
+}
+
 fn online_hosts(tx: &Transaction) -> rusqlite::Result<HashSet<String>> {
     let mut st = tx.prepare("SELECT id FROM devices WHERE kind = 'host' AND status = 'online'")?;
     let rows = st.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
@@ -454,6 +473,12 @@ pub fn ingest_fast(
 ) -> anyhow::Result<FastSummary> {
     let tx = conn.transaction()?;
     let before_online = online_hosts(&tx)?;
+    // The very first discovery is the baseline: what is there is known, not "new".
+    let first_run: bool = tx.query_row(
+        "SELECT NOT EXISTS (SELECT 1 FROM devices WHERE kind = 'host' AND id != 'self')",
+        [],
+        |r| r.get(0),
+    )?;
     let gw = r.local.gateway;
 
     // Networks being scanned; subnet networks no longer configured are dropped (cascade).
@@ -605,6 +630,48 @@ pub fn ingest_fast(
                 (id, !existed)
             }
         };
+        // History: this IP is new for this device and belonged to another one before.
+        let had_ip: bool = tx
+            .query_row(
+                "SELECT 1 FROM interfaces WHERE device_id = ?1 AND network_id = ?2 AND ip = ?3",
+                params![dev_id, net_id, ip],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some();
+        if !had_ip {
+            let previous: Option<String> = tx
+                .query_row(
+                    "SELECT i.device_id FROM interfaces i JOIN devices d ON d.id = i.device_id
+                     WHERE i.network_id = ?1 AND i.ip = ?2 AND i.device_id != ?3 AND d.kind = 'host'
+                     ORDER BY i.last_seen DESC LIMIT 1",
+                    params![net_id, ip, dev_id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if let Some(prev) = previous {
+                let (pn, dn) = (
+                    device_name(&tx, &prev)?,
+                    obs.hostname.clone().unwrap_or_else(|| dev_id.clone()),
+                );
+                event(
+                    &tx,
+                    &dev_id,
+                    now,
+                    "ip_reassigned",
+                    &format!("A pris l’IP {ip}, qui appartenait à {pn}"),
+                    json!({ "ip": ip, "from": prev }),
+                )?;
+                event(
+                    &tx,
+                    &prev,
+                    now,
+                    "ip_reassigned",
+                    &format!("Son IP {ip} est passée à {dn}"),
+                    json!({ "ip": ip, "to": dev_id }),
+                )?;
+            }
+        }
         upsert_iface(
             &tx,
             &IfaceIn {
@@ -634,8 +701,25 @@ pub fn ingest_fast(
             .query_map(params![dev, net], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<Result<_, _>>()?;
         for (id, ip) in rows {
-            if !ip.is_some_and(|ip| ips.contains(&ip)) {
+            if !ip.as_ref().is_some_and(|ip| ips.contains(ip)) {
                 tx.execute("DELETE FROM interfaces WHERE id = ?1", [id])?;
+                if let Some(old) = ip {
+                    let mut new: Vec<&String> = ips.iter().collect();
+                    new.sort();
+                    let new = new
+                        .iter()
+                        .map(|s| s.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    event(
+                        &tx,
+                        dev,
+                        now,
+                        "ip_change",
+                        &format!("IP changée : {old} → {new}"),
+                        json!({ "from": old, "to": new }),
+                    )?;
+                }
             }
         }
     }
@@ -677,6 +761,35 @@ pub fn ingest_fast(
 
     let after_online = online_hosts(&tx)?;
     let new_set: HashSet<&String> = new_ids.iter().map(|(id, _)| id).collect();
+    for id in before_online.difference(&after_online) {
+        event(&tx, id, now, "offline", "Ne répond plus", json!({}))?;
+    }
+    for id in after_online
+        .difference(&before_online)
+        .filter(|id| !new_set.contains(id) && id.as_str() != SELF_ID)
+    {
+        event(&tx, id, now, "online", "De nouveau en ligne", json!({}))?;
+    }
+    for (id, ip) in &new_ids {
+        event(
+            &tx,
+            id,
+            now,
+            "new",
+            &format!("Découvert avec l’IP {ip}"),
+            json!({ "ip": ip }),
+        )?;
+        if first_run {
+            tx.execute(
+                "INSERT OR IGNORE INTO annotations (device_id, approved, updated) VALUES (?1, 1, ?2)",
+                params![id, now],
+            )?;
+        }
+    }
+    tx.execute(
+        "DELETE FROM device_events WHERE ts < ?1",
+        [now - EVENT_RETENTION_DAYS * 86_400],
+    )?;
     summary.online = after_online.len();
     summary.went_offline = before_online.difference(&after_online).count();
     summary.came_online = after_online
@@ -779,6 +892,7 @@ pub fn ingest_deep(
                 |r| r.get(0),
             )
             .optional()?;
+        let same_run = earlier.is_some();
         if let Some(prev) = earlier.and_then(|p| serde_json::from_str::<Vec<Port>>(&p).ok()) {
             for p in prev {
                 if !a
@@ -792,6 +906,66 @@ pub fn ingest_deep(
         }
         a.ports
             .sort_by(|x, y| (x.port, &x.proto).cmp(&(y.port, &y.proto)));
+        // History: ports opened or closed since the previous deep scan (first batch of this run
+        // touching the device only). A scan that found nothing is not proof the ports closed
+        // (host timeout), so closures are only recorded when some port answered.
+        if !same_run {
+            let before: Vec<Port> = tx
+                .query_row(
+                    "SELECT ports, deep_scanned FROM devices WHERE id = ?1",
+                    [&id],
+                    |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<i64>>(1)?)),
+                )
+                .optional()?
+                .filter(|(_, scanned)| scanned.is_some())
+                .and_then(|(p, _)| serde_json::from_str(&p).ok())
+                .unwrap_or_default();
+            let scanned_before: bool = tx
+                .query_row(
+                    "SELECT deep_scanned IS NOT NULL FROM devices WHERE id = ?1",
+                    [&id],
+                    |r| r.get(0),
+                )
+                .optional()?
+                .unwrap_or(false);
+            let has = |list: &[Port], p: &Port| {
+                list.iter().any(|q| q.port == p.port && q.proto == p.proto)
+            };
+            if scanned_before {
+                for p in a.ports.iter().filter(|p| !has(&before, p)) {
+                    let svc = p.service.clone().unwrap_or_default();
+                    event(
+                        &tx,
+                        &id,
+                        now,
+                        "port_opened",
+                        &format!(
+                            "Port {}/{} ouvert{}",
+                            p.port,
+                            p.proto,
+                            if svc.is_empty() {
+                                String::new()
+                            } else {
+                                format!(" ({svc})")
+                            }
+                        ),
+                        json!({ "port": p.port, "proto": p.proto, "service": p.service }),
+                    )?;
+                }
+                if !a.ports.is_empty() {
+                    for p in before.iter().filter(|p| !has(&a.ports, p)) {
+                        event(
+                            &tx,
+                            &id,
+                            now,
+                            "port_closed",
+                            &format!("Port {}/{} fermé", p.port, p.proto),
+                            json!({ "port": p.port, "proto": p.proto, "service": p.service }),
+                        )?;
+                    }
+                }
+            }
+        }
         summary.devices += 1;
         summary.ports += a.ports.len();
         let ports = serde_json::to_string(&a.ports)?;
@@ -1121,6 +1295,126 @@ mod tests {
 
     fn dev(c: &Connection, id: &str) -> Option<query::DeviceDto> {
         query::get_device(c, id).unwrap()
+    }
+
+    #[test]
+    fn history_records_moves_ports_and_reassignments() {
+        let mut c = db();
+        let kinds = |c: &Connection, id: &str| -> Vec<String> {
+            query::list_events(c, id, 50)
+                .unwrap()
+                .into_iter()
+                .rev()
+                .map(|e| e.kind)
+                .collect()
+        };
+        let a = "mac:aa:00:00:00:00:0a";
+        ingest_fast(
+            &mut c,
+            &fast(vec![obs("10.10.20.30", Some("aa:00:00:00:00:0a"))]),
+            1000,
+            7,
+        )
+        .unwrap();
+        // DHCP gives A another address.
+        ingest_fast(
+            &mut c,
+            &fast(vec![obs("10.10.20.31", Some("aa:00:00:00:00:0a"))]),
+            1100,
+            7,
+        )
+        .unwrap();
+        assert_eq!(kinds(&c, a), ["new", "ip_change"]);
+        // B takes A's old address while A is away.
+        ingest_fast(
+            &mut c,
+            &fast(vec![obs("10.10.20.31", Some("aa:00:00:00:00:0b"))]),
+            1200,
+            7,
+        )
+        .unwrap();
+        assert_eq!(
+            kinds(&c, a),
+            ["new", "ip_change", "ip_reassigned", "offline"]
+        );
+        assert_eq!(kinds(&c, "mac:aa:00:00:00:00:0b"), ["ip_reassigned", "new"]);
+
+        let port = |n: u16| Port {
+            port: n,
+            proto: "tcp".into(),
+            service: None,
+            product: None,
+            version: None,
+        };
+        let deep = |ports: Vec<Port>| DeepResult {
+            hosts: vec![DeepHost {
+                obs: obs("10.10.20.31", Some("aa:00:00:00:00:0b")),
+                ports,
+                os: None,
+            }],
+        };
+        ingest_deep(&mut c, &deep(vec![port(22)]), 1300, 1300).unwrap();
+        // First deep scan: no drift event, nothing to compare with.
+        assert!(
+            !kinds(&c, "mac:aa:00:00:00:00:0b")
+                .iter()
+                .any(|k| k.starts_with("port_"))
+        );
+        ingest_deep(&mut c, &deep(vec![port(3389)]), 1400, 1400).unwrap();
+        let k = kinds(&c, "mac:aa:00:00:00:00:0b");
+        assert!(k.contains(&"port_opened".to_string()) && k.contains(&"port_closed".to_string()));
+        // An empty answer is not proof the ports closed.
+        ingest_deep(&mut c, &deep(vec![]), 1500, 1500).unwrap();
+        assert_eq!(
+            kinds(&c, "mac:aa:00:00:00:00:0b")
+                .iter()
+                .filter(|k| *k == "port_closed")
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn notes_approval_and_ssh_export() {
+        let mut c = db();
+        let mut fr = fast(vec![obs("10.10.20.40", Some("aa:00:00:00:00:40"))]);
+        fr.hosts[0].hostname = Some("pve.home.lan".into());
+        // A first device is the baseline; the second one, found later, waits for review.
+        ingest_fast(
+            &mut c,
+            &fast(vec![obs("10.10.20.9", Some("aa:00:00:00:00:09"))]),
+            900,
+            7,
+        )
+        .unwrap();
+        assert!(dev(&c, "mac:aa:00:00:00:00:09").unwrap().notes.approved);
+        fr.hosts.push(obs("10.10.20.9", Some("aa:00:00:00:00:09")));
+        ingest_fast(&mut c, &fr, 1000, 7).unwrap();
+        let id = "mac:aa:00:00:00:00:40";
+        assert!(
+            !dev(&c, id).unwrap().notes.approved,
+            "a new device waits for review"
+        );
+        let a = query::Annotations {
+            notes: "Baie 2 port 14".into(),
+            tags: vec![" prod ".into(), "prod".into(), "hyperviseur".into()],
+            owner: "Awa".into(),
+            critical: true,
+            approved: true,
+        };
+        query::save_annotations(&c, id, &a, 1001).unwrap();
+        let n = dev(&c, id).unwrap().notes;
+        assert_eq!(n.tags, ["hyperviseur", "prod"]);
+        assert!(n.critical && n.approved);
+        c.execute("UPDATE devices SET os_family = 'Linux' WHERE id = ?1", [id])
+            .unwrap();
+        let cfg = query::ssh_config(&query::load_devices(&c).unwrap(), Some("root"));
+        assert!(
+            cfg.contains("Host pve\n  HostName 10.10.20.40\n  User root"),
+            "{cfg}"
+        );
+        assert!(cfg.contains("Awa"));
+        assert_eq!(query::approve_all(&c, 1002).unwrap(), 0);
     }
 
     #[test]

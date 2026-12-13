@@ -43,6 +43,7 @@ export interface Palette {
   offline: string;
   error: string;
   accent: string;
+  info: string;
   mono: string;
   sans: string;
   dark: boolean;
@@ -61,6 +62,7 @@ export function readPalette(keys: Iterable<string>): Palette {
     offline: cssVar('--color-node-offline'),
     error: cssVar('--color-status-error'),
     accent: cssVar('--color-accent-default'),
+    info: cssVar('--color-status-info'),
     mono: cssVar('--font-family-mono'),
     sans: cssVar('--font-family-sans'),
     dark: document.documentElement.dataset.theme === 'dark',
@@ -201,6 +203,8 @@ export function buildStyle(p: Palette, combos: Iterable<string>, _icons: Iterabl
     },
     { selector: 'edge.off', style: { 'line-style': 'dashed', 'line-dash-pattern': [3, 4], opacity: 0.6 } },
     { selector: 'node.unhealthy', style: { 'border-color': p.error, 'border-width': 2.5 } },
+    // Found since the last review: blue ring until the user validates it.
+    { selector: 'node.new', style: { 'border-color': p.info, 'border-width': 3, 'underlay-color': p.info } },
     { selector: 'node.hl', style: { 'underlay-opacity': p.dark ? 0.22 : 0.14, 'z-index': 10 } },
     {
       selector: 'node:selected',

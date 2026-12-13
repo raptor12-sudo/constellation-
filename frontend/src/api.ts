@@ -1,4 +1,4 @@
-import type { LogLine, ScanType, Settings, SettingsResponse, StateSnapshot } from './types';
+import type { LogLine, ScanType, Settings, SettingsResponse, StateSnapshot, DeviceEvent, Notes } from './types';
 
 const TOKEN_KEY = 'constellation.token';
 
@@ -74,23 +74,29 @@ export const api = {
     request<{ scan_id: number }>('POST', '/api/scans', targets ? { type, targets } : { type }),
   logs: (limit = 300) => request<LogLine[]>('GET', `/api/logs?limit=${limit}`),
   forget: (id: string) => request<unknown>('DELETE', `/api/devices/${encodeURIComponent(id)}`),
+  saveNotes: (id: string, n: Notes) => request<Notes>('PUT', `/api/devices/${encodeURIComponent(id)}/notes`, n),
+  events: (id: string, limit = 100) => request<DeviceEvent[]>('GET', `/api/devices/${encodeURIComponent(id)}/events?limit=${limit}`),
+  wake: (id: string) => request<{ sent: number; demo?: boolean }>('POST', `/api/devices/${encodeURIComponent(id)}/wake`),
+  approveAll: () => request<{ approved: number }>('POST', '/api/devices/approve'),
   settings: () => request<SettingsResponse>('GET', '/api/settings'),
   saveSettings: (s: Settings) => request<SettingsResponse>('PUT', '/api/settings', s),
   resetSettings: () => request<SettingsResponse>('POST', '/api/settings/reset'),
 };
 
-/** Downloads the CSV export with the auth header (a plain link could not carry it). */
-export async function downloadCsv(): Promise<void> {
+export type ExportFormat = 'csv' | 'json' | 'ssh';
+
+/** Downloads an export with the auth header (a plain link could not carry it). */
+export async function downloadExport(format: ExportFormat = 'csv'): Promise<void> {
   const headers: Record<string, string> = {};
   const token = getToken();
   if (token) headers.Authorization = `Bearer ${token}`;
-  const res = await fetch('/api/export?format=csv', { headers });
+  const res = await fetch(`/api/export?format=${format}`, { headers });
   if (!res.ok) throw new ApiError(res.status, `Erreur ${res.status}`);
   const blob = await res.blob();
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = `constellation-${new Date().toISOString().slice(0, 10)}.csv`;
+  a.download = format === 'ssh' ? 'constellation-ssh-config' : `constellation-${new Date().toISOString().slice(0, 10)}.${format}`;
   document.body.append(a);
   a.click();
   a.remove();

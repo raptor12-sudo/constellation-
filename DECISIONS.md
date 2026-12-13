@@ -262,3 +262,25 @@ every night**; Omada: **combine the three cases** (software controller, OC200/OC
   Without a controller the tree is Internet → gateway → subnet → devices. Compose projects stay
   collapsed in this view (the tree layout cannot place compound boxes). Positions are not saved;
   the organic view keeps its own.
+
+## Notes, history, quick actions, exports — lot 1 (2026-12-13)
+
+Asked: anomaly detection, a usable map, quick actions, TLS/web inventory, history and exports,
+simple deployment. Answers: **no external notification channel** (alerts stay in Constellation);
+**push and publish after each lot**. Lot 1 covers notes, history, Wake-on-LAN, shortcuts, exports.
+
+- **Schema v2** (append-only migration): `annotations` (notes, tags, owner, critical, approved;
+  keyed by device id, no foreign key so notes survive "Oublier" until the id is reused),
+  `device_events` (per-device history, kept 90 days) and `alerts` (used from lot 2; one live alert
+  per key thanks to a partial unique index). Existing devices are marked approved by the migration.
+- **Baseline**: devices found by the very first discovery are approved; later ones are "Nouveau"
+  (blue on the map) until validated one by one or with "Tout valider".
+- **History events** are written by `store::ingest` only: `new`, `online`, `offline`, `ip_change`,
+  `ip_reassigned` (both sides), `port_opened` / `port_closed` (only after a previous deep scan and
+  only if the new scan found ports, so a failed scan never reads as "everything closed").
+- **Wake-on-LAN**: magic packet on UDP 9 to each local subnet broadcast and 255.255.255.255; LAN
+  only, no-op in demo mode.
+- **Shortcuts** derive from open ports (web UIs on 80/443/8080/…, SMB, `ssh user@ip` copied).
+- **Exports**: CSV gains owner, tags, critical and notes columns (GLPI / NetBox import);
+  `format=ssh` builds a `~/.ssh/config` for Linux hosts or hosts with port 22 open, with an
+  optional validated `user`.

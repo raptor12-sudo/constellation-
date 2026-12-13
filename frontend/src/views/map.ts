@@ -3,6 +3,9 @@ import type { GraphApi } from '../graph/graph';
 import { setMapMode, state, subscribe, toggleGroup, update, type MapMode } from '../state';
 import { h, icon, setChildren } from '../util/dom';
 import { timeAgo } from '../util/format';
+import { api } from '../api';
+import { newCount } from './device-extras';
+import { toast } from './toast';
 
 let graph: GraphApi | null = null;
 let pendingFocus: string | null = null;
@@ -39,6 +42,7 @@ export function createMapView(): HTMLElement {
     legendItem('circle', '--color-category-computer', 'Appareil (couleur par type)'),
     legendItem('rect', '--color-node-container-from', 'Conteneur'),
     legendItem('rect.stack', '--color-node-container-from', 'Projet compose'),
+    legendItem('circle', '--color-status-info', 'Nouveau, à valider'),
     h('li', {}, h('span.sw.line'), 'Câble (port du switch)'),
     h('li', {}, h('span.sw.line.dotted'), 'Wi-Fi (SSID, signal)'),
     h('li', {}, h('span.sw.dashed'), 'Hors ligne / arrêté'),
@@ -81,6 +85,21 @@ export function createMapView(): HTMLElement {
       h('span', {}, h('b', {}, `${s.containers_running}`), ' conteneurs actifs'),
       h('span', {}, h('b', {}, `${s.open_ports}`), ' ports ouverts'),
       last ? h('span', { title: 'Dernière découverte' }, `Vu ${timeAgo(last)}`) : null,
+      newCount()
+        ? h(
+            'button.new-pill',
+            {
+              title: 'Marquer tous les nouveaux appareils comme connus',
+              onclick: () =>
+                void api
+                  .approveAll()
+                  .then((r) => toast('ok', `${r.approved} appareil(s) validé(s)`))
+                  .catch(() => toast('error', 'Validation impossible')),
+            },
+            h('b', {}, String(newCount())),
+            ' nouveau(x) · Tout valider',
+          )
+        : null,
     );
   };
 

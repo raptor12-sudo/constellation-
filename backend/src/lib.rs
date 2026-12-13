@@ -8,6 +8,7 @@ pub mod error;
 pub mod events;
 pub mod scan;
 pub mod store;
+pub mod wol;
 
 use std::{sync::Arc, time::Duration};
 
