@@ -30,9 +30,13 @@ pub struct ScanEvent {
 
 #[derive(Debug, Clone)]
 pub enum BusEvent {
-    State { version: u64 },
+    State {
+        version: u64,
+    },
     Log(LogLine),
     Scan(ScanEvent),
+    /// An alert was opened or escalated (browser notification).
+    Alert(crate::store::alerts::AlertDto),
 }
 
 /// Broadcast bus + monotonically increasing state version.

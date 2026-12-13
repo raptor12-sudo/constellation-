@@ -6,6 +6,7 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::Serialize;
 use serde_json::Value;
 
+use super::alerts::{self, DeviceHealth, NetworkPolicy};
 use crate::{config::Settings, events::LogLine};
 
 pub const MAX_LOGS: i64 = 5_000;
@@ -229,6 +230,8 @@ pub struct InterfaceDto {
     pub gateway: Option<String>,
     pub status: String,
     pub last_seen: i64,
+    /// Locally administered MAC (U/L bit): a "private" address that may rotate.
+    pub randomized: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -252,6 +255,8 @@ pub struct DeviceDto {
     pub deep_scanned: Option<i64>,
     pub interfaces: Vec<InterfaceDto>,
     pub notes: Annotations,
+    /// Live alerts on this device (worst severity, security, unread).
+    pub health: DeviceHealth,
 }
 
 /// What the user wrote about a device. `approved: false` marks a device found since the last
@@ -378,6 +383,8 @@ pub struct NetworkDto {
     pub gateway: Option<String>,
     pub meta: Value,
     pub last_seen: i64,
+    /// What the user expects of this network (critical, allowed DHCP servers).
+    pub policy: NetworkPolicy,
 }
 
 #[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
@@ -420,10 +427,12 @@ fn device_row(r: &Row) -> rusqlite::Result<DeviceDto> {
         deep_scanned: r.get(16)?,
         interfaces: Vec::new(),
         notes: Annotations::default(),
+        health: DeviceHealth::default(),
     })
 }
 
 fn iface_row(r: &Row) -> rusqlite::Result<(String, InterfaceDto)> {
+    let mac: Option<String> = r.get(5)?;
     Ok((
         r.get(0)?,
         InterfaceDto {
@@ -431,7 +440,8 @@ fn iface_row(r: &Row) -> rusqlite::Result<(String, InterfaceDto)> {
             network_id: r.get(2)?,
             ip: r.get(3)?,
             ipv6: r.get(4)?,
-            mac: r.get(5)?,
+            randomized: mac.as_deref().is_some_and(crate::scan::arp::is_randomized),
+            mac,
             vendor: r.get(6)?,
             iface: r.get(7)?,
             gateway: r.get(8)?,
@@ -462,9 +472,13 @@ pub fn load_devices(c: &Connection) -> anyhow::Result<Vec<DeviceDto>> {
         by_dev.entry(dev).or_default().push(i);
     }
     let mut notes = load_annotations(c, None)?;
+    let mut health = alerts::device_health(c)?;
     for d in &mut devices {
         if let Some(n) = notes.remove(&d.id) {
             d.notes = n;
+        }
+        if let Some(h) = health.remove(&d.id) {
+            d.health = h;
         }
         if let Some(mut ifs) = by_dev.remove(&d.id) {
             ifs.sort_by(|a, b| {
@@ -508,6 +522,9 @@ pub fn get_device(c: &Connection, id: &str) -> anyhow::Result<Option<DeviceDto>>
     if let Some(n) = load_annotations(c, Some(id))?.remove(id) {
         d.notes = n;
     }
+    if let Some(h) = alerts::device_health(c)?.remove(id) {
+        d.health = h;
+    }
     Ok(Some(d))
 }
 
@@ -530,9 +547,17 @@ pub fn load_networks(c: &Connection) -> anyhow::Result<Vec<NetworkDto>> {
                 gateway: r.get(5)?,
                 meta: json_col(r.get(6)?, Value::Object(Default::default())),
                 last_seen: r.get(7)?,
+                policy: NetworkPolicy::default(),
             })
         })?
-        .collect::<Result<_, _>>()?;
+        .collect::<Result<Vec<NetworkDto>, _>>()?;
+    let mut policies = alerts::load_policies(c)?;
+    let mut rows = rows;
+    for n in &mut rows {
+        if let Some(p) = policies.remove(&n.id) {
+            n.policy = p;
+        }
+    }
     Ok(rows)
 }
 

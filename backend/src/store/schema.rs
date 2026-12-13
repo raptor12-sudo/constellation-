@@ -102,6 +102,43 @@ CREATE TABLE alerts (
 CREATE UNIQUE INDEX idx_alerts_live ON alerts(key) WHERE status != 'resolved';
 CREATE INDEX idx_alerts_ts ON alerts(last_ts);
 "#,
+    // v3 — observation engine (see docs/platform/NETWORK_INTELLIGENCE_PLAN.md).
+    // `mac_identities`: every MAC seen and the device it belongs to; `randomized` is the U/L bit
+    // (second hex digit in 2,3,6,7,a,b,e,f). `arp_observations`: IP↔MAC bindings from any
+    // collector, kept 7 days, input of the IP-conflict and gateway-spoofing rules.
+    // `network_policies`: what the user expects of a network (critical, allowed DHCP servers).
+    r#"
+CREATE TABLE mac_identities (
+  mac        TEXT PRIMARY KEY,
+  device_id  TEXT NOT NULL,
+  randomized INTEGER NOT NULL,
+  first_seen INTEGER NOT NULL,
+  last_seen  INTEGER NOT NULL
+);
+CREATE INDEX idx_mac_identities_device ON mac_identities(device_id);
+INSERT OR IGNORE INTO mac_identities (mac, device_id, randomized, first_seen, last_seen)
+  SELECT mac, device_id, substr(mac, 2, 1) IN ('2','3','6','7','a','b','e','f'),
+         MIN(last_seen), MAX(last_seen)
+  FROM interfaces WHERE mac IS NOT NULL GROUP BY mac;
+CREATE TABLE arp_observations (
+  ip         TEXT NOT NULL,
+  mac        TEXT NOT NULL,
+  source     TEXT NOT NULL,
+  collector  TEXT NOT NULL DEFAULT 'local',
+  first_seen INTEGER NOT NULL,
+  last_seen  INTEGER NOT NULL,
+  hits       INTEGER NOT NULL DEFAULT 1,
+  PRIMARY KEY (ip, mac)
+);
+CREATE INDEX idx_arp_observations_mac ON arp_observations(mac);
+CREATE INDEX idx_arp_observations_seen ON arp_observations(last_seen);
+CREATE TABLE network_policies (
+  network_id   TEXT PRIMARY KEY,
+  critical     INTEGER NOT NULL DEFAULT 0,
+  dhcp_servers TEXT NOT NULL DEFAULT '[]',
+  updated      INTEGER NOT NULL
+);
+"#,
 ];
 
 pub const LATEST_VERSION: i64 = MIGRATIONS.len() as i64;

@@ -6,6 +6,7 @@ pub mod classify;
 pub mod config;
 pub mod error;
 pub mod events;
+pub mod observe;
 pub mod scan;
 pub mod store;
 pub mod wol;

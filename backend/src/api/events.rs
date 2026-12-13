@@ -1,4 +1,4 @@
-//! `GET /api/events`: Server-Sent Events (`state`, `log`, `scan`, `ping` every 15 s).
+//! `GET /api/events`: Server-Sent Events (`state`, `log`, `scan`, `alert`, `ping` every 15 s).
 
 use std::{convert::Infallible, time::Duration};
 
@@ -18,6 +18,7 @@ fn to_event(ev: &BusEvent) -> Option<Event> {
         BusEvent::State { version } => ("state", json!({ "version": version })),
         BusEvent::Log(l) => ("log", serde_json::to_value(l).ok()?),
         BusEvent::Scan(s) => ("scan", serde_json::to_value(s).ok()?),
+        BusEvent::Alert(a) => ("alert", serde_json::to_value(a).ok()?),
     };
     Some(Event::default().event(name).data(data.to_string()))
 }

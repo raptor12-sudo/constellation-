@@ -83,6 +83,7 @@ async fn main() -> anyhow::Result<()> {
         deep_delay,
     ));
 
+    let ticker = tokio::spawn(scheduler::alert_tick(state.runner.clone()));
     let runner = state.runner.clone();
     let app = api::router(state);
     let listener = tokio::net::TcpListener::bind(addr)
@@ -98,6 +99,7 @@ async fn main() -> anyhow::Result<()> {
 
     tracing::info!("shutting down");
     sched.abort();
+    ticker.abort();
     runner.shutdown();
     store.checkpoint();
     Ok(())

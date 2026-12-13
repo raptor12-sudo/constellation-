@@ -15,7 +15,7 @@ use ipnet::Ipv4Net;
 use tokio::{sync::RwLock, task::JoinSet};
 
 use super::{
-    DeepResult, FastResult, LocalInfo, ScanType,
+    DeepResult, FastResult, LocalInfo, ScanType, arp,
     demo::DemoNet,
     docker::{self, DockerError},
     netinfo, nmap, omada,
@@ -24,10 +24,12 @@ use crate::{
     config::{Config, Settings},
     error::{AppError, AppResult},
     events::{BusEvent, EventBus, ScanEvent},
+    observe::{ArpSource, Batch},
     store::{
         Store,
+        alerts::{self, Severity},
         ingest::{self, DeepSummary},
-        now, query,
+        now, observe as store_observe, query,
     },
 };
 
@@ -393,6 +395,9 @@ impl Runner {
             }
             _ => {}
         }
+        if error.is_none() {
+            self.evaluate_alerts().await;
+        }
         self.bus.publish(BusEvent::Scan(ScanEvent {
             id,
             kind: src.into(),
@@ -400,6 +405,40 @@ impl Runner {
             progress: None,
         }));
         self.bus.state_changed();
+    }
+
+    /// How recent an observation must be to count: three discovery intervals, at least 15 min.
+    async fn observation_window(&self) -> i64 {
+        let fast = self.settings.read().await.intervals.fast as i64;
+        (3 * fast).max(900)
+    }
+
+    /// Runs the alert rules; logs and broadcasts alerts that were opened or escalated.
+    pub async fn evaluate_alerts(&self) {
+        let window = self.observation_window().await;
+        match self
+            .store
+            .call(move |c| alerts::evaluate(c, now(), window))
+            .await
+        {
+            Ok(ev) => {
+                for a in &ev.opened {
+                    let level = if a.severity == Severity::Critical {
+                        "error"
+                    } else {
+                        "warn"
+                    };
+                    self.store
+                        .log(&self.bus, level, "alert", format!("Alerte : {}", a.title))
+                        .await;
+                    self.bus.publish(BusEvent::Alert(a.clone()));
+                }
+                if ev.changed() {
+                    self.bus.state_changed();
+                }
+            }
+            Err(e) => tracing::error!("alert evaluation failed: {e:#}"),
+        }
     }
 
     async fn pace(&self) {
@@ -487,10 +526,20 @@ impl Runner {
             *l = Some(fr.local.clone());
         }
         let stale = self.cfg.stale_days;
+        let bindings = arp::bindings(&fr.hosts, ArpSource::Sweep);
         let sum = self
             .store
             .call(move |c| ingest::ingest_fast(c, &fr, now(), stale))
             .await?;
+        // Discovery feeds the observation engine like any other collector.
+        let gap = self.observation_window().await;
+        if let Err(e) = self
+            .store
+            .call(move |c| store_observe::record(c, &Batch::local(now(), bindings), gap))
+            .await
+        {
+            tracing::error!("cannot record ARP observations: {e}");
+        }
         for d in &sum.new_devices {
             let ip = d.ip.as_deref().unwrap_or("?");
             self.store

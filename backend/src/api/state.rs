@@ -13,7 +13,10 @@ use super::{AppState, VERSION};
 use crate::{
     config::Settings,
     error::{AppError, AppResult},
-    store::query::{self, DeviceDto, NetworkDto, ScanRow, Stats},
+    store::{
+        alerts::{self, AlertCounts},
+        query::{self, DeviceDto, NetworkDto, ScanRow, Stats},
+    },
 };
 
 pub async fn health(State(st): State<AppState>) -> Json<Value> {
@@ -42,13 +45,14 @@ pub struct StateResponse {
     pub stats: Stats,
     pub scans: ScansState,
     pub settings: Settings,
+    pub alerts: AlertCounts,
 }
 
 pub async fn get_state(State(st): State<AppState>) -> AppResult<Json<StateResponse>> {
     // Read the version first: a change during the query will trigger another reload.
     let version = st.bus.version();
     let settings = st.settings.read().await.clone();
-    let (devices, networks, running, last) = st
+    let (devices, networks, running, last, alerts) = st
         .store
         .call(|c| {
             let devices = query::load_devices(c)?;
@@ -59,7 +63,8 @@ pub async fn get_state(State(st): State<AppState>) -> AppResult<Json<StateRespon
                 deep: query::last_finished_scan(c, "deep")?,
                 docker: query::last_finished_scan(c, "docker")?,
             };
-            Ok((devices, networks, running, last))
+            let alerts = alerts::counts(c)?;
+            Ok((devices, networks, running, last, alerts))
         })
         .await?;
     let stats = query::stats(&devices, &networks);
@@ -71,6 +76,7 @@ pub async fn get_state(State(st): State<AppState>) -> AppResult<Json<StateRespon
         stats,
         scans: ScansState { running, last },
         settings,
+        alerts,
     }))
 }
 

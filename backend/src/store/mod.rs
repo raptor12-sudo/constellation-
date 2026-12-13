@@ -3,7 +3,9 @@
 //! A single connection behind a mutex, used from `spawn_blocking`: the write volume is tiny
 //! and this keeps memory low (no pool).
 
+pub mod alerts;
 pub mod ingest;
+pub mod observe;
 pub mod query;
 pub mod schema;
 

@@ -1,6 +1,7 @@
 //! Scanners return normalized results; they never touch the database.
 //! Only `store::ingest` persists them, so demo mode and tests share the real pipeline.
 
+pub mod arp;
 pub mod demo;
 pub mod docker;
 pub mod netinfo;

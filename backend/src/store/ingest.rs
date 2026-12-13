@@ -355,6 +355,33 @@ fn apply_l2(tx: &Transaction, l2: &[crate::scan::omada::L2Info]) -> rusqlite::Re
     Ok(())
 }
 
+/// Flags `meta.proxy_arp` (number of IPs answered for) on the device owning each Proxy-ARP MAC,
+/// and clears it elsewhere.
+fn mark_proxy_arp(tx: &Transaction, proxy: &HashMap<String, usize>) -> rusqlite::Result<()> {
+    let flagged: Vec<String> = tx
+        .prepare("SELECT id FROM devices WHERE json_extract(meta, '$.proxy_arp') IS NOT NULL")?
+        .query_map([], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    for id in flagged {
+        let keep = id
+            .strip_prefix("mac:")
+            .is_some_and(|m| proxy.contains_key(m));
+        if !keep {
+            tx.execute(
+                "UPDATE devices SET meta = json_remove(meta, '$.proxy_arp') WHERE id = ?1",
+                [&id],
+            )?;
+        }
+    }
+    for (mac, n) in proxy {
+        tx.execute(
+            "UPDATE devices SET meta = json_set(meta, '$.proxy_arp', ?2) WHERE id = ?1",
+            params![format!("mac:{mac}"), *n as i64],
+        )?;
+    }
+    Ok(())
+}
+
 /// Recomputes display name and category of every host.
 fn refresh_derived(tx: &Transaction) -> rusqlite::Result<()> {
     type Row = (
@@ -396,11 +423,13 @@ fn refresh_derived(tx: &Transaction) -> rusqlite::Result<()> {
     };
     for (id, role, hostname, vendor, os, os_family, ports, old_name, old_cat, ip, meta) in rows {
         // The Omada controller knows its own equipment for sure.
-        let l2_role = serde_json::from_str::<Value>(&meta).ok().and_then(|m| {
-            m.pointer("/l2/role")
-                .and_then(Value::as_str)
-                .map(String::from)
-        });
+        let meta: Value = serde_json::from_str(&meta).unwrap_or(Value::Null);
+        let l2_role = meta
+            .pointer("/l2/role")
+            .and_then(Value::as_str)
+            .map(String::from)
+            // A Proxy-ARP device routes for the IPs it answers for.
+            .or_else(|| meta.get("proxy_arp").map(|_| "gateway".to_string()));
         let ports: Vec<u16> = serde_json::from_str::<Vec<Port>>(&ports)
             .map(|v| v.into_iter().map(|p| p.port).collect())
             .unwrap_or_default();
@@ -574,6 +603,10 @@ pub fn ingest_fast(
     let mut seen: HashSet<(String, String, String)> = HashSet::new();
     let mut seen_by: HashMap<(String, String), HashSet<String>> = HashMap::new();
     let mut new_ids: Vec<(String, String)> = Vec::new();
+    // A MAC answering for many IPs (router, Wi-Fi extender doing MAC NAT) identifies none of
+    // them, except the gateway's own IP.
+    let proxy = crate::scan::arp::proxy_arp_macs(&r.hosts);
+    let proxy_ids: HashSet<String> = proxy.keys().map(|m| format!("mac:{m}")).collect();
 
     for obs in &r.hosts {
         let ip = obs.ip.to_string();
@@ -588,7 +621,11 @@ pub fn ingest_fast(
         };
         let net_id = subnet_network_id(&net);
 
-        let (dev_id, is_new) = match &obs.mac {
+        let id_mac = obs
+            .mac
+            .as_ref()
+            .filter(|m| !proxy.contains_key(*m) || gw == Some(obs.ip));
+        let (dev_id, is_new) = match id_mac {
             // Rule 1
             Some(mac) => {
                 let id = format!("mac:{mac}");
@@ -617,7 +654,8 @@ pub fn ingest_fast(
                         params![net_id, ip],
                         |r| r.get(0),
                     )
-                    .optional()?;
+                    .optional()?
+                    .filter(|k| !proxy_ids.contains(k));
                 let id = known.unwrap_or_else(|| format!("ip:{ip}"));
                 let existed = device_exists(&tx, &id)?;
                 upsert_host(
@@ -687,6 +725,14 @@ pub fn ingest_fast(
             },
             now,
         )?;
+        if let Some(mac) = id_mac {
+            tx.execute(
+                "INSERT INTO mac_identities (mac, device_id, randomized, first_seen, last_seen)
+                 VALUES (?1, ?2, ?3, ?4, ?4)
+                 ON CONFLICT(mac) DO UPDATE SET device_id = excluded.device_id, last_seen = excluded.last_seen",
+                params![mac, dev_id, crate::scan::arp::is_randomized(mac), now],
+            )?;
+        }
         if is_new {
             new_ids.push((dev_id.clone(), ip.clone()));
         }
@@ -755,6 +801,7 @@ pub fn ingest_fast(
     if r.l2_ok {
         apply_l2(&tx, &r.l2)?;
     }
+    mark_proxy_arp(&tx, &proxy)?;
     set_gateway(&tx, gw)?;
     recompute_host_status(&tx)?;
     refresh_derived(&tx)?;
@@ -1106,6 +1153,25 @@ pub fn ingest_docker(
     for c in &r.containers {
         let id = format!("ctr:{}", c.name);
         let existed = device_exists(&tx, &id)?;
+        let prev_status: Option<String> = tx
+            .query_row("SELECT status FROM devices WHERE id = ?1", [&id], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        match prev_status.as_deref() {
+            Some("running") if c.status != "running" => event(
+                &tx,
+                &id,
+                now,
+                "stopped",
+                &format!("Conteneur arrêté ({})", c.status),
+                json!({ "status": c.status }),
+            )?,
+            Some(p) if p != "running" && c.status == "running" => {
+                event(&tx, &id, now, "started", "Conteneur redémarré", json!({}))?
+            }
+            _ => {}
+        }
         let os = match (&c.os, &c.arch) {
             (Some(o), Some(a)) => Some(format!("{o}/{a}")),
             (Some(o), None) => Some(o.clone()),
@@ -1295,6 +1361,40 @@ mod tests {
 
     fn dev(c: &Connection, id: &str) -> Option<query::DeviceDto> {
         query::get_device(c, id).unwrap()
+    }
+
+    #[test]
+    fn proxy_arp_mac_identifies_only_the_gateway() {
+        let mut c = db();
+        let ext = "aa:bb:cc:00:00:01";
+        let mut hosts: Vec<HostObs> = (100..112)
+            .map(|i| obs(&format!("10.10.20.{i}"), Some(ext)))
+            .collect();
+        hosts.push(obs("10.10.20.1", Some(ext)));
+        hosts.push(obs("10.10.20.10", Some("00:11:32:aa:bb:10")));
+        ingest_fast(&mut c, &fast(hosts), 1000, 30).unwrap();
+        // The gateway keeps the MAC identity and is flagged; the proxied IPs are separate devices.
+        let gw = dev(&c, &format!("mac:{ext}")).unwrap();
+        assert_eq!(gw.role.as_deref(), Some("gateway"));
+        assert_eq!(gw.meta["proxy_arp"], 13);
+        assert_eq!(gw.category.as_deref(), Some("router"));
+        assert_eq!(gw.interfaces.len(), 1);
+        assert!(dev(&c, "ip:10.10.20.105").is_some());
+        assert!(dev(&c, "mac:00:11:32:aa:bb:10").is_some());
+        // Only real identities are recorded as MAC anchors.
+        let anchors: i64 = c
+            .query_row("SELECT COUNT(*) FROM mac_identities", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(anchors, 2);
+        // Next scan without the flood: the flag goes away.
+        ingest_fast(&mut c, &fast(vec![obs("10.10.20.1", Some(ext))]), 2000, 30).unwrap();
+        assert!(
+            dev(&c, &format!("mac:{ext}"))
+                .unwrap()
+                .meta
+                .get("proxy_arp")
+                .is_none()
+        );
     }
 
     #[test]

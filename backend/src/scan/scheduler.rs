@@ -81,3 +81,14 @@ pub async fn run(
         }
     }
 }
+
+/// Re-evaluates alert rules between scans, so time-based rules (a critical machine down for
+/// more than two minutes) fire on time even with long scan intervals.
+pub async fn alert_tick(runner: Arc<Runner>) {
+    let mut every = tokio::time::interval(Duration::from_secs(30));
+    every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        every.tick().await;
+        runner.evaluate_alerts().await;
+    }
+}
