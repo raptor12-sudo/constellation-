@@ -63,7 +63,7 @@ export function dockerHostName(d: Device): string {
   return hm?.name ?? hm?.key ?? '—';
 }
 
-interface Published {
+export interface Published {
   bind: string;
   pub: number;
   priv: number;
@@ -71,17 +71,17 @@ interface Published {
 }
 
 /** `0.0.0.0:8080->80/tcp`, `:::8080->80/tcp`, `127.0.0.1:5432->5432/tcp`. */
-function parsePublished(s: string): Published | null {
+export function parsePublished(s: string): Published | null {
   const m = /^(.*):(\d+)->(\d+)\/(\w+)$/.exec(s);
   if (!m) return null;
   return { bind: m[1], pub: Number(m[2]), priv: Number(m[3]), proto: m[4] };
 }
 
-function wildcard(bind: string): boolean {
+export function wildcard(bind: string): boolean {
   return bind === '0.0.0.0' || bind === '::' || bind === '' || bind === '[::]';
 }
 
-function loopback(bind: string): boolean {
+export function loopback(bind: string): boolean {
   return bind.startsWith('127.') || bind === '::1';
 }
 

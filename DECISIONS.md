@@ -447,3 +447,27 @@ outbound call.
   confirms an update.
 - **Demo**: both features are on; the "registry" is simulated (`demo_remote_digest`), and actions
   change the simulated daemons.
+
+## Port inventory (portracker features, 2026-12-13)
+
+- The owner asked for "protracker" features, read as portracker (a self-hosted port tracker).
+  Kept: host listening ports with their process, internal container ports, conflicts, free-port
+  finder. Not kept for now: TrueNAS integration, peer instances (they belong to the planned
+  remote-collector architecture).
+- **Listening ports** come from `/proc/net/{tcp,tcp6,udp,udp6}` (TCP in LISTEN, UDP unconnected),
+  owners from `/proc/<pid>/fd` socket inodes and `/proc/<pid>/comm`. No extra dependency, no
+  `ss`/`lsof` process. Only the process name and pid are read (never the command line or the
+  environment). They are read after each fast scan, in `spawn_blocking`, and stored as
+  `meta.listeners` of the `self` device (latest snapshot, no history: no schema change).
+  Families and addresses are merged per (proto, port, pid); at most 1024 entries.
+- **Container ports**: `docker inspect` gives the declared ports (`Config.ExposedPorts` plus the
+  keys of `HostConfig.PortBindings`, at most 100) and the configured bindings, which `docker ps`
+  drops while a container is stopped. Stored as `meta.exposed` and `meta.port_bindings`.
+- **Inventory and conflicts are computed in the browser** from the state it already has: no new
+  API. A conflict is two different owners claiming one (machine, proto, port) with overlapping
+  bind addresses (a wildcard overlaps everything). Sockets held by `docker-proxy` for a running
+  local container are folded into that container's row, so a published port is not a conflict
+  with itself. Free ports skip this machine's sockets and every local container binding, stopped
+  ones included.
+- **Demo**: simulated sockets, and a stopped `uptime-kuma` whose binding (8080) collides with
+  Constellation, to show a conflict.

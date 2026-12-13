@@ -7,6 +7,7 @@ import { composeGroups, groupOfDevice, type ComposeGroup } from '../util/groups'
 import { deviceIcon, groupBadge, imageCell, statusBadge } from './details';
 import { openContainerLogs } from './container-logs';
 import { checkImagesButton, updateBadge } from './container-actions';
+import { freePorts, portInventory, type PortRow, type PortSource } from '../util/ports';
 import { containerSearchText, dockerHostAddress, dockerHostName, hostMetaOf, linksOf, portLinks } from '../util/docker';
 import { certCountdown } from './device-extras';
 
@@ -33,12 +34,16 @@ const COLS: { key: Col; label: string }[] = [
 
 let sort: { key: Col; dir: 1 | -1 } = { key: 'ip', dir: 1 };
 /** Interfaces (one row per interface), web services (one row per web endpoint) or containers. */
-let mode: 'ifaces' | 'web' | 'docker' = 'ifaces';
+let mode: 'ifaces' | 'web' | 'docker' | 'ports' = 'ifaces';
+let portSource: PortSource | 'all' = 'all';
+let conflictsOnly = false;
+let freeFrom = 8000;
+let freeProto = 'tcp';
 
 function modeSwitch(root: HTMLElement, onOpen: (id: string) => void): HTMLElement {
   const b = (m: typeof mode, label: string): HTMLElement =>
     h('button', { 'aria-pressed': String(mode === m), onclick: () => ((mode = m), renderTable(root, onOpen)) }, label);
-  return h('div.segmented.table-mode', { role: 'group', 'aria-label': 'Vue du tableau' }, b('ifaces', 'Interfaces'), b('web', 'Services web'), b('docker', 'Conteneurs'));
+  return h('div.segmented.table-mode', { role: 'group', 'aria-label': 'Vue du tableau' }, b('ifaces', 'Interfaces'), b('web', 'Services web'), b('docker', 'Conteneurs'), b('ports', 'Ports'));
 }
 
 /** Puts `text` in the toolbar search (used by tag chips). */
@@ -130,6 +135,108 @@ function renderDocker(root: HTMLElement, onOpen: (id: string) => void): void {
         h('thead', {}, h('tr', {}, ['Conteneur', ...(multi ? ['Hôte'] : []), 'Projet', 'Image', 'État', 'Ports publiés', 'Traefik', ''].map((l) => h('th', { scope: 'col' }, l)))),
         body,
       ),
+      empty,
+    ),
+  );
+}
+
+const SOURCE_LABELS: Record<PortSource, string> = {
+  listen: 'Écoute locale',
+  published: 'Publié (Docker)',
+  internal: 'Interne (Docker)',
+  scan: 'Scan réseau',
+};
+
+const SOURCE_HINTS: Record<PortSource, string> = {
+  listen: 'Socket ouvert sur cette machine (lu dans /proc/net)',
+  published: 'Port de l’hôte Docker redirigé vers le conteneur',
+  internal: 'Port déclaré par le conteneur mais non publié : joignable seulement depuis ses réseaux Docker',
+  scan: 'Port ouvert trouvé par le scan réseau (nmap)',
+};
+
+/** Port inventory (à la portracker): sockets of this machine, Docker ports, scan results. */
+function renderPorts(root: HTMLElement, onOpen: (id: string) => void): void {
+  const q = state.filters.query.trim().toLowerCase();
+  const all = portInventory(state.snapshot);
+  const conflicts = all.filter((r) => r.conflicts.length);
+  const shown = all.filter(
+    (r) =>
+      (portSource === 'all' || r.source === portSource) &&
+      (!conflictsOnly || r.conflicts.length) &&
+      (!q || `${r.port} ${r.proto} ${r.owner} ${r.hostName} ${r.binds.join(' ')} ${SOURCE_LABELS[r.source]}`.toLowerCase().includes(q)),
+  );
+  const rerender = (): void => renderPorts(root, onOpen);
+  const bindText = (r: PortRow): string => {
+    if (r.source === 'internal') return 'réseaux Docker';
+    if (!r.binds.length) return '—';
+    const any = r.binds.filter((b) => b === '0.0.0.0' || b === '::' || b === '');
+    if (any.length === r.binds.length) return any.length === 1 && any[0] === '::' ? 'toutes (IPv6)' : 'toutes';
+    return r.binds.join(', ');
+  };
+  const state_ = (r: PortRow): HTMLElement => {
+    if (r.conflicts.length) return h('span.badge.err', { title: `Aussi demandé par : ${r.conflicts.join(', ')}` }, `Conflit · ${r.conflicts.join(', ')}`);
+    if (r.localOnly) return h('span.badge.off', { title: 'Lié à la boucle locale : inaccessible depuis le réseau' }, 'Local uniquement');
+    if (!r.active) return h('span.badge.off', {}, r.source === 'scan' ? 'Hors ligne' : 'Arrêté');
+    return h('span.badge.ok', {}, 'Actif');
+  };
+  const body = h(
+    'tbody',
+    {},
+    shown.map((r) =>
+      h(
+        'tr',
+        { class: r.active ? '' : 'off', tabindex: r.deviceId ? 0 : -1, onclick: () => r.deviceId && onOpen(r.deviceId), onkeydown: ((e: KeyboardEvent) => e.key === 'Enter' && r.deviceId && onOpen(r.deviceId)) as EventListener },
+        h(
+          'td.mono',
+          {},
+          r.url ? h('a', { href: r.url, target: '_blank', rel: 'noopener noreferrer', title: r.url, onclick: stop }, String(r.port)) : String(r.port),
+          r.target !== undefined && r.target !== r.port ? h('span', { style: 'color: var(--color-text-muted)' }, ` → ${r.target}`) : null,
+        ),
+        h('td', {}, r.proto.toUpperCase()),
+        h('td', {}, r.owner),
+        h('td', {}, r.hostName),
+        h('td.mono', {}, bindText(r)),
+        h('td', { title: SOURCE_HINTS[r.source] }, SOURCE_LABELS[r.source]),
+        h('td', {}, state_(r)),
+      ),
+    ),
+  );
+  const srcBtn = (v: PortSource | 'all', label: string): HTMLElement =>
+    h('button', { 'aria-pressed': String(portSource === v), onclick: () => ((portSource = v), rerender()) }, label);
+  const from = h('input.input.input-sm', { type: 'number', min: '1', max: '65535', value: String(freeFrom), 'aria-label': 'Premier port à essayer', style: 'width: 6.5em' }) as HTMLInputElement;
+  const proto = h('select.input.input-sm', { 'aria-label': 'Protocole' }, h('option', { value: 'tcp', selected: freeProto === 'tcp' }, 'TCP'), h('option', { value: 'udp', selected: freeProto === 'udp' }, 'UDP')) as HTMLSelectElement;
+  const result = h('span.free-ports');
+  const showFree = (): void => {
+    freeFrom = Math.min(65535, Math.max(1, Number(from.value) || 1));
+    freeProto = proto.value;
+    const list = freePorts(all, freeProto, freeFrom);
+    result.replaceChildren(...(list.length ? list.map((p) => h('span.badge.accent.mono', {}, String(p))) : [h('span', {}, 'aucun')]));
+  };
+  from.addEventListener('input', showFree);
+  proto.addEventListener('change', showFree);
+  showFree();
+  const finder = h(
+    'div.free-finder',
+    { title: 'Ports libres sur cette machine : ni ouverts, ni réservés par un conteneur (même arrêté)' },
+    h('span', {}, 'Ports libres à partir de'),
+    from,
+    proto,
+    result,
+  );
+  const empty = shown.length ? null : h('div.empty', {}, icon(SearchX), h('div', {}, all.length ? 'Aucun port pour ces critères.' : 'Aucun port connu : lancez un scan.'));
+  root.replaceChildren(
+    h('div.table-head-row', {}, modeSwitch(root, onOpen), h('span.hint', {}, `${all.length} ports${conflicts.length ? ` · ${conflicts.length} en conflit` : ''}`)),
+    h(
+      'div.ports-tools',
+      {},
+      h('div.segmented', { role: 'group', 'aria-label': 'Origine des ports' }, srcBtn('all', 'Tous'), srcBtn('listen', 'Écoute locale'), srcBtn('published', 'Publiés'), srcBtn('internal', 'Internes'), srcBtn('scan', 'Scan réseau')),
+      h('label.check', {}, h('input', { type: 'checkbox', checked: conflictsOnly, onchange: (e: Event) => ((conflictsOnly = (e.target as HTMLInputElement).checked), rerender()) }), 'Conflits seulement'),
+      finder,
+    ),
+    h(
+      'div.table-wrap',
+      {},
+      h('table.data', {}, h('caption.sr-only', {}, 'Inventaire des ports'), h('thead', {}, h('tr', {}, ['Port', 'Proto', 'Service', 'Machine', 'Adresse', 'Origine', 'État'].map((l) => h('th', { scope: 'col' }, l)))), body),
       empty,
     ),
   );
@@ -248,6 +355,7 @@ export function tableRows(): Row[] {
 export function renderTable(root: HTMLElement, onOpen: (id: string) => void): void {
   if (mode === 'web') return renderWeb(root, onOpen);
   if (mode === 'docker') return renderDocker(root, onOpen);
+  if (mode === 'ports') return renderPorts(root, onOpen);
   const rows = tableRows();
   const total = state.snapshot?.stats.interfaces ?? 0;
   const head = h(

@@ -218,6 +218,11 @@ Si seuls des `DOCKER_HOST_N_URL` sont définis, le socket local n'est pas lu en 
 conteneurs d'un hôte distant sont rattachés sur la carte à l'appareil qui a son adresse ; ils ne
 sont pas analysés par nmap (leurs réseaux internes ne sont pas sur votre LAN).
 
+**Ports en écoute** : à chaque scan rapide, Constellation lit les ports ouverts de sa machine
+dans `/proc/net` et le programme de chacun (vue Tableau → Ports). En conteneur, il faut
+`network_mode: host` pour voir les ports de l'hôte, et `pid: host` pour le nom des programmes ;
+sans cela les ports s'affichent sans programme.
+
 **Mises à jour d'images et actions** *(désactivées par défaut)*
 
 - `IMAGE_UPDATE_CHECK` : après chaque scan Docker, comparer l'image de chaque conteneur à son
@@ -538,6 +543,7 @@ curl -N "http://localhost:8080/api/events?token=$TOKEN"
 - [x] Plusieurs hôtes Docker (`DOCKER_HOST_N_URL`, socket proxy), rattachés à leur machine sur la carte
 - [x] Mises à jour d'images disponibles (option `IMAGE_UPDATE_CHECK`, digest du manifeste seulement)
 - [x] Actions sur les conteneurs : démarrer, arrêter, redémarrer, mettre à jour (option `DOCKER_ACTIONS`)
+- [x] Inventaire des ports (écoute locale avec le programme, publiés, internes, scan), conflits, ports libres
 - [ ] Événements Docker en temps réel
 - [ ] Image Docker et `docker compose`
 - [ ] Regroupement des appareils hors ligne sur la carte

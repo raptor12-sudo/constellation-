@@ -3,6 +3,17 @@
 Chaque version publiée a sa section. `sudo constellation-update` affiche les sections des
 versions installées par la mise à jour.
 
+## 0.11.0
+
+- Nouvelle vue **Tableau → Ports**, inspirée de portracker : tous les ports connus au même
+  endroit. Ports en écoute sur cette machine avec le nom du programme (lus dans `/proc`), ports
+  publiés par les conteneurs (même arrêtés), ports internes des conteneurs (déclarés mais non
+  publiés), ports trouvés par le scan réseau.
+- Détection des conflits : deux programmes ou conteneurs qui demandent le même port sur la même
+  machine (par exemple un conteneur arrêté qui ne pourra pas redémarrer).
+- Recherche de ports libres sur cette machine, en TCP ou UDP, à partir du port de votre choix.
+- Filtres par origine et « Conflits seulement ».
+
 ## 0.10.0
 
 - Mises à jour d'images (option `IMAGE_UPDATE_CHECK=true`, désactivée par défaut) : badge
