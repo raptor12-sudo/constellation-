@@ -35,6 +35,7 @@ export function scanLabel(t: ScanType | 'all'): string {
 export const CATEGORY_LABEL: Record<string, string> = {
   router: 'Routeur',
   ap: 'Point d’accès',
+  switch: 'Switch',
   nas: 'NAS',
   printer: 'Imprimante',
   phone: 'Téléphone',

@@ -78,6 +78,32 @@ function dockerAnalysis(a: Record<string, unknown>): HTMLElement {
   );
 }
 
+/** "Connexion" section from the Omada controller (`meta.l2`): where the device is plugged in. */
+function l2Section(l: Record<string, unknown>): HTMLElement {
+  const str = (k: string): string | null => (typeof l[k] === 'string' && l[k] ? (l[k] as string) : null);
+  const num = (k: string): number | null => (typeof l[k] === 'number' ? (l[k] as number) : null);
+  const role = str('role');
+  const signal = num('signal');
+  const up = str('uplink_name') ?? str('uplink_mac');
+  const bars = signal === null ? null : h(`span.signal.q${Math.min(4, Math.max(1, Math.ceil(signal / 25)))}`, { title: `${signal} %` }, h('i'), h('i'), h('i'), h('i'), h('b', {}, `${signal} %`));
+  return h(
+    'section.section',
+    {},
+    h('h3', {}, h('span', {}, 'Connexion'), h('span.hint', {}, 'contrôleur Omada')),
+    kv([
+      ['Rôle', role === 'switch' ? 'Switch' : role === 'ap' ? 'Point d’accès' : role === 'gateway' ? 'Passerelle' : null],
+      ['Modèle', str('model')],
+      ['Lien', l.wireless ? `Wi-Fi${str('ssid') ? ` · ${str('ssid')}` : ''}` : up ? 'Câble' : null],
+      ['Branché sur', up ? `${up}${str('uplink_port') ? ` · port ${str('uplink_port')}` : ''}` : null],
+      ['Signal', bars],
+      ['RSSI', num('rssi') !== null ? `${num('rssi')} dBm` : null],
+      ['VLAN', num('vlan') !== null ? String(num('vlan')) : null],
+      ['Clients', num('clients') !== null ? String(num('clients')) : null],
+      ['Site', str('site')],
+    ]),
+  );
+}
+
 function kv(rows: [string, Node | string | null | undefined][]): HTMLElement {
   const dl = h('dl.kv');
   for (const [k, v] of rows) {
@@ -215,6 +241,7 @@ export function renderDetails(d: Device | undefined, onClose: () => void): HTMLE
             ],
       ),
     ),
+    meta.l2 && typeof meta.l2 === 'object' ? l2Section(meta.l2 as Record<string, unknown>) : null,
     d.kind === 'container' && meta.analysis && typeof meta.analysis === 'object' ? dockerAnalysis(meta.analysis as Record<string, unknown>) : null,
     h(
       'section.section',

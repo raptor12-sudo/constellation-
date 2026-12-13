@@ -2,6 +2,9 @@ import type { Device, LogLine, ScanEvent, ScanType, StateSnapshot } from './type
 import { loadExpanded, saveExpanded } from './util/groups';
 
 export type Route = 'map' | 'table' | 'logs';
+/** organic: force layout; topology: Omada-style tree, Internet → gateway → switches → APs → clients. */
+export type MapMode = 'organic' | 'topology';
+const MODE_KEY = 'constellation.mapmode.v1';
 
 export interface Filters {
   query: string;
@@ -23,6 +26,7 @@ export interface AppState {
   fresh: Set<string>;
   /** Compose groups ("group:<project>") shown container by container. */
   expanded: Set<string>;
+  mapMode: MapMode;
 }
 
 type Key = keyof AppState;
@@ -40,6 +44,7 @@ export const state: AppState = {
   connected: false,
   fresh: new Set(),
   expanded: loadExpanded(),
+  mapMode: readMode(),
 };
 
 let pending = new Set<Key>();
@@ -95,4 +100,21 @@ export function toggleGroup(id: string, open?: boolean): void {
   else next.delete(id);
   saveExpanded(next);
   update({ expanded: next });
+}
+
+function readMode(): MapMode {
+  try {
+    return window.localStorage.getItem(MODE_KEY) === 'topology' ? 'topology' : 'organic';
+  } catch {
+    return 'organic';
+  }
+}
+
+export function setMapMode(mode: MapMode): void {
+  try {
+    window.localStorage.setItem(MODE_KEY, mode);
+  } catch {
+    /* storage disabled */
+  }
+  update({ mapMode: mode });
 }

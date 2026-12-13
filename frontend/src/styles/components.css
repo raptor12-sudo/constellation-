@@ -450,3 +450,12 @@ table.data .caret { margin-right: 2px; }
 .iface.member:hover { border-color: var(--color-border-strong, var(--color-accent-default)); }
 .iface.member .top .dev-icon { width: 22px; height: 22px; }
 button.link { border: 0; background: none; padding: 0; color: var(--color-accent-default); cursor: pointer; font: inherit; text-decoration: underline; text-underline-offset: 2px; }
+.legend .sw.line { height: 0; width: 14px; border: 0; border-top: 1.5px solid var(--color-map-edge); background: none; }
+.legend .sw.line.dotted { border-top-style: dotted; border-top-width: 2px; }
+.map-controls button[aria-pressed='true'] { background: var(--color-accent-soft); color: var(--color-accent-default); }
+.signal { display: inline-flex; align-items: flex-end; gap: 2px; height: 12px; }
+.signal i { width: 3px; background: var(--color-border-strong); border-radius: 1px; }
+.signal i:nth-child(1) { height: 4px; } .signal i:nth-child(2) { height: 7px; } .signal i:nth-child(3) { height: 10px; } .signal i:nth-child(4) { height: 12px; }
+.signal.q1 i:nth-child(-n+1), .signal.q2 i:nth-child(-n+2), .signal.q3 i:nth-child(-n+3), .signal.q4 i { background: var(--color-status-online); }
+.signal.q1 i:nth-child(1) { background: var(--color-status-warning); }
+.signal b { margin-left: 6px; font-weight: var(--font-weight-medium); font-variant-numeric: tabular-nums; }

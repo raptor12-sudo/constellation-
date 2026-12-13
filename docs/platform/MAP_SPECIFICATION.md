@@ -3,7 +3,7 @@
 Status marks follow the [legend](README.md#status-legend-used-everywhere): ✅ implemented and
 verified, 🟡 partial, 🔜 planned, 💡 proposal awaiting approval.
 
-Baseline: commit `53296e6` (branch `feat/compose-groups`), version 0.1.1. Code: `frontend/src/graph/`
+Baseline: version 0.2.0. Code: `frontend/src/graph/`
 (`graph.ts`, `style.ts`, `layout.ts`, `effects.ts`, `icons.ts`), `frontend/src/views/map.ts`,
 `frontend/src/util/groups.ts`.
 
@@ -136,6 +136,22 @@ On demand, at any zoom level:
 - Positions are saved in the browser after each layout and each drag; reloading the page keeps the map. ✅
 - "Relancer la disposition" (`r`) forgets the positions and recomputes everything. ✅
 - Pin a node so the layout never moves it again (lock icon in its card). 🔜
+
+### 6.1 Topology view (Omada-inspired) ✅
+
+A button in the map controls switches between the **organic** view (above) and the **topology**
+view, remembered in the browser:
+
+- Breadthfirst tree rooted at an **Internet** node, then the gateway (link labelled `WAN`), then
+  the subnets.
+- With an Omada controller (`OMADA_*`), each device hangs from its real uplink: switch port
+  (`port 4`) or access point (SSID and signal, dotted link). Switches and APs hang from their
+  own uplink.
+- Without a controller: Internet → gateway → subnet → devices, and Docker under the host.
+- Right-angle links; the port or SSID is written at the device end so siblings never overlap.
+- Compose projects stay collapsed; positions are not saved (the tree is recomputed).
+- The device card shows a **Connexion** section: role, model, Wi-Fi or cable, uplink and port,
+  signal bars, RSSI, VLAN, client count, site.
 
 ## 7. Interactions
 

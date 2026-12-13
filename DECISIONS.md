@@ -230,3 +230,35 @@ Asked: "les conteneurs du même service devraient être regroupés en un". The u
   clickable (this expands the group).
 - Demo: containers are spread across projects `monitoring`, `reseau`, `domotique` and `omada`;
   portainer is standalone.
+
+## Automatic update, Omada connector, topology view (2026-12-13)
+
+Asked: "intègre un système de mise à jour automatique, et la carte : inspire-toi du dashboard
+Omada, utilise ses méthodes de scan, adapte-les et améliore-les". Answers: update **automatically
+every night**; Omada: **combine the three cases** (software controller, OC200/OC300, no controller).
+
+- **Update**: systemd timer `constellation-update.timer` (03:30 ± 45 min, `Persistent=true`) runs
+  `constellation-update --auto`. `AUTO_UPDATE=false` turns it off. The updater keeps
+  `/usr/local/bin/constellation.previous` and restores it if `/api/health` does not report the
+  new version within 30 s. Installs that predate it get the timer on their next update (the
+  updater writes the units if missing). This is the one outbound call, made by a separate script,
+  not by the binary; the "no outbound call at runtime" rule still holds for the program.
+- **Omada API**: the official Open API documentation could not be reached from the build
+  environment. The connector uses the controller's web API as implemented by the open-source
+  `tplink-omada-api` client (used by Home Assistant): `/api/info`, `/{id}/api/v2/login`,
+  `users/current`, `sites/{key}/devices`, `sites/{key}/topology`, `sites/{key}/clients`
+  (`/openapi/v2/.../clients` from 6.2). It needs a read-only **Viewer** account
+  (`OMADA_USERNAME`/`OMADA_PASSWORD`) rather than Open API client credentials. It works the same
+  for the software controller (5.1+) and OC200/OC300. **Not tested against a real controller.**
+- HTTP client: `reqwest` 0.13 without default features, rustls with the **ring** provider (aws-lc-rs
+  does not cross-compile easily to static musl). arm64 binary: 5.0 → 6.6 MB.
+- The controller is read on each fast scan. Its records go into `FastResult.l2` and are stored in
+  `meta.l2` of the host with the same MAC. Omada equipment is classified `router`, `switch` (new
+  category) or `ap`. Clients the controller knows but that ignored the ping sweep are added. A
+  controller error is logged once per change and never fails the scan.
+- **Topology view** (Omada-inspired, map button): breadthfirst tree rooted at an "Internet" node →
+  gateway → subnets; a device with `meta.l2` hangs from its uplink (switch port or AP) with the
+  port, or SSID and signal, written on the link; right-angle (taxi) links, dotted for Wi-Fi.
+  Without a controller the tree is Internet → gateway → subnet → devices. Compose projects stay
+  collapsed in this view (the tree layout cannot place compound boxes). Positions are not saved;
+  the organic view keeps its own.

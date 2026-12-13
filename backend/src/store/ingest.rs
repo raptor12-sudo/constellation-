@@ -1144,8 +1144,14 @@ mod tests {
             online: true,
             site: "Maison".into(),
         };
-        let mut fr = fast(vec![obs("10.10.20.2", Some("aa:00:00:00:00:02")), obs("10.10.20.30", Some("aa:00:00:00:00:30"))]);
-        fr.l2 = vec![l2("aa:00:00:00:00:02", "switch"), l2("aa:00:00:00:00:30", "client")];
+        let mut fr = fast(vec![
+            obs("10.10.20.2", Some("aa:00:00:00:00:02")),
+            obs("10.10.20.30", Some("aa:00:00:00:00:30")),
+        ]);
+        fr.l2 = vec![
+            l2("aa:00:00:00:00:02", "switch"),
+            l2("aa:00:00:00:00:30", "client"),
+        ];
         fr.l2_ok = true;
         ingest_fast(&mut c, &fr, 1000, 7).unwrap();
         let sw = dev(&c, "mac:aa:00:00:00:00:02").unwrap();
@@ -1157,12 +1163,21 @@ mod tests {
         // The controller answers without the client any more: its view is cleared.
         fr.l2.pop();
         ingest_fast(&mut c, &fr, 1001, 7).unwrap();
-        assert!(dev(&c, "mac:aa:00:00:00:00:30").unwrap().meta.get("l2").is_none());
+        assert!(
+            dev(&c, "mac:aa:00:00:00:00:30")
+                .unwrap()
+                .meta
+                .get("l2")
+                .is_none()
+        );
         // Controller down: nothing is touched.
         fr.l2_ok = false;
         fr.l2.clear();
         ingest_fast(&mut c, &fr, 1002, 7).unwrap();
-        assert_eq!(dev(&c, "mac:aa:00:00:00:00:02").unwrap().meta["l2"]["role"], "switch");
+        assert_eq!(
+            dev(&c, "mac:aa:00:00:00:00:02").unwrap().meta["l2"]["role"],
+            "switch"
+        );
     }
 
     fn count(c: &Connection, sql: &str) -> i64 {

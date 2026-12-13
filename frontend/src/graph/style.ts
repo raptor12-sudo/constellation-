@@ -162,6 +162,15 @@ export function buildStyle(p: Palette, combos: Iterable<string>, _icons: Iterabl
       },
     },
     { selector: 'edge.trunk', style: { width: 1.5, 'line-style': 'dashed', 'line-dash-pattern': [5, 4] } },
+    // Topology tree (Omada-style): right-angle links, port or SSID always written on the link.
+    {
+      selector: 'edge.uplink',
+      // The port / SSID sits at the child's end, on its own vertical segment, so siblings never overlap.
+      style: { 'curve-style': 'taxi', 'taxi-direction': 'downward', 'taxi-turn': '45%', 'taxi-turn-min-distance': 12, width: 1.4, 'target-label': 'data(ip)', 'target-text-offset': 34, 'font-size': 9 },
+    },
+    { selector: 'edge.uplink.wifi', style: { 'line-style': 'dotted', 'line-dash-pattern': [1, 4] } },
+    { selector: 'edge.uplink.wan', style: { width: 2.2 } },
+    { selector: 'node.internet', style: { width: 54, height: 54 } },
   ];
 
   for (const combo of combos) {
@@ -198,6 +207,7 @@ export function buildStyle(p: Palette, combos: Iterable<string>, _icons: Iterabl
       style: { 'underlay-opacity': p.dark ? 0.3 : 0.2, 'underlay-padding': 9, 'border-width': 2.5, 'outline-width': 2, 'outline-color': p.accent, 'outline-offset': 4, 'outline-opacity': 0.9 },
     },
     { selector: 'edge.hl', style: { width: 1.75, label: 'data(ip)', 'z-index': 9 } },
+    { selector: 'edge.uplink.hl', style: { label: '' } },
     { selector: 'edge.flow', style: { 'line-style': 'dashed', 'line-dash-pattern': [6, 4] } },
     { selector: '.faded', style: { opacity: 0.18 } },
     { selector: 'edge.faded', style: { opacity: 0.12 } },

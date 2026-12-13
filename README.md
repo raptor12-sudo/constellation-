@@ -28,13 +28,18 @@ tranquillement sur un **Raspberry Pi**.
   - toutes ses **interfaces** si l'appareil est présent sur plusieurs réseaux.
 - 🏷️ **Les classe** automatiquement : passerelle, NAS, imprimante, caméra, TV, serveur,
   téléphone, objet connecté…
-- 🐳 **Docker** : conteneurs, réseaux Docker et adresses internes (via le socket Docker).
-- 🗺️ **Les dessine** sur une carte (sous-réseaux, passerelle, hôte, appareils) et dans un
-  **tableau** triable, filtrable et exportable en CSV ou JSON.
+- 🐳 **Docker** : conteneurs, réseaux Docker et adresses internes (via le socket Docker), avec
+  une analyse de sécurité ; les conteneurs d'un même projet compose sont regroupés en un nœud.
+- 📶 **Omada** *(facultatif)* : avec un contrôleur TP-Link Omada, chaque appareil sait sur quel
+  switch et quel port il est branché, ou sur quel point d'accès, SSID et avec quel signal.
+- 🗺️ **Les dessine** sur une carte, en vue **organique** ou en vue **topologie** (Internet →
+  passerelle → switchs → points d'accès → clients), et dans un **tableau** triable, filtrable
+  et exportable en CSV ou JSON.
 - ⚡ **Vit en direct** : nouvelle machine, appareil qui disparaît, scan qui progresse… tout
   arrive dans le navigateur sans recharger la page.
-- 🏠 **Reste chez vous** : aucun appel sortant, aucune télémétrie, aucune police chargée depuis
-  un CDN.
+- 🏠 **Reste chez vous** : le programme ne fait aucun appel vers Internet, aucune télémétrie,
+  aucune police chargée depuis un CDN. Seule la mise à jour automatique (un script séparé,
+  désactivable) contacte GitHub.
 
 ---
 
@@ -115,13 +120,31 @@ approfondi démarre une minute plus tard.
 
 ## 🔄 Mise à jour
 
+Elle est **automatique** : chaque nuit vers 3 h 30, un minuteur systemd vérifie la dernière
+release GitHub. S'il y a une nouvelle version, il télécharge le paquet, vérifie son empreinte
+**SHA-256**, remplace le programme et redémarre le service. Si la nouvelle version ne répond
+pas dans les 30 secondes, **l'ancienne est remise en place**. Réglages et historique sont
+conservés.
+
+Pour la lancer tout de suite :
+
 ```bash
 sudo constellation-update
 ```
 
-La commande compare votre version à la dernière release GitHub, télécharge le paquet, vérifie
-son empreinte **SHA-256**, remplace le programme et redémarre le service. Réglages et historique
-sont conservés. `--force` réinstalle même si vous êtes à jour.
+`--force` réinstalle même si vous êtes à jour. Pour arrêter la mise à jour automatique, mettez
+`AUTO_UPDATE=false` dans `/etc/constellation.env`. Pour voir quand elle passera et ce qu'elle a
+fait :
+
+```bash
+systemctl list-timers constellation-update.timer
+```
+
+```bash
+journalctl -u constellation-update
+```
+
+Un Pi installé avant la 0.2.0 reçoit le minuteur à sa première mise à jour manuelle.
 
 ---
 
@@ -181,6 +204,22 @@ changent aussi **depuis l'interface** (roue dentée), sans redémarrer.
 - `DEEPSCAN_CONTAINERS` : scanner aussi les conteneurs *(défaut : `true`)*
 - `DOCKER_HOST` : socket Docker à utiliser
 - `STALE_DAYS` : nombre de jours avant d'oublier un appareil disparu *(défaut : `7`)*
+
+**Contrôleur Omada** *(facultatif ; logiciel 5.1 ou plus, OC200, OC300)*
+
+Créez dans le contrôleur un compte en **lecture seule** (rôle *Viewer*) réservé à Constellation.
+
+- `OMADA_URL` : adresse du contrôleur, par exemple `https://192.168.1.10:8043`
+- `OMADA_USERNAME`, `OMADA_PASSWORD` : le compte en lecture seule
+- `OMADA_INSECURE_TLS` : accepter le certificat auto-signé du contrôleur *(défaut : `true`)*
+
+Sans contrôleur, la vue topologie se construit avec ce que voit le scan : Internet, la
+passerelle, les sous-réseaux et leurs appareils.
+
+**Mise à jour**
+
+- `AUTO_UPDATE` : mise à jour automatique chaque nuit *(défaut : `true`)*
+- `UPDATE_REPO` : dépôt GitHub des releases *(défaut : `raptor12-sudo/constellation-`)*
 
 ---
 
@@ -415,7 +454,11 @@ curl -N "http://localhost:8080/api/events?token=$TOKEN"
 - [x] Thèmes clair et sombre, version mobile
 - [x] Paquet Raspberry Pi, service systemd, mise à jour en une commande
 - [x] Releases automatiques arm64 et x86_64 avec empreintes SHA-256
-- [x] Scanner Docker réel (conteneurs, réseaux, IP par réseau)
+- [x] Scanner Docker réel (conteneurs, réseaux, IP par réseau) et analyse de sécurité
+- [x] Conteneurs regroupés par projet compose, détaillables à la demande
+- [x] Vue topologie façon Omada (Internet → passerelle → switchs → points d'accès → clients)
+- [x] Connecteur Omada : port du switch, point d'accès, SSID, signal, VLAN
+- [x] Mise à jour automatique chaque nuit avec retour arrière
 - [ ] Événements Docker en temps réel
 - [ ] Image Docker et `docker compose`
 - [ ] Regroupement des appareils hors ligne sur la carte

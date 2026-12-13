@@ -3,6 +3,8 @@ import {
   Camera,
   Container,
   Cpu,
+  EthernetPort,
+  Globe,
   HardDrive,
   Monitor,
   Network,
@@ -21,6 +23,8 @@ import type { Device, Net } from '../types';
 export const ICONS: Record<string, IconNode> = {
   router: Router,
   ap: Wifi,
+  switch: EthernetPort,
+  internet: Globe,
   nas: HardDrive,
   printer: Printer,
   phone: Smartphone,

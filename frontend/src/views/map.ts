@@ -1,6 +1,6 @@
-import { ChevronDown, ChevronUp, LoaderCircle, Maximize, RefreshCw, ZoomIn, ZoomOut } from 'lucide';
+import { ChevronDown, ChevronUp, LoaderCircle, Maximize, Network, Orbit, RefreshCw, ZoomIn, ZoomOut } from 'lucide';
 import type { GraphApi } from '../graph/graph';
-import { state, subscribe, toggleGroup, update } from '../state';
+import { setMapMode, state, subscribe, toggleGroup, update, type MapMode } from '../state';
 import { h, icon, setChildren } from '../util/dom';
 import { timeAgo } from '../util/format';
 
@@ -39,6 +39,8 @@ export function createMapView(): HTMLElement {
     legendItem('circle', '--color-category-computer', 'Appareil (couleur par type)'),
     legendItem('rect', '--color-node-container-from', 'Conteneur'),
     legendItem('rect.stack', '--color-node-container-from', 'Projet compose'),
+    h('li', {}, h('span.sw.line'), 'Câble (port du switch)'),
+    h('li', {}, h('span.sw.line.dotted'), 'Wi-Fi (SSID, signal)'),
     h('li', {}, h('span.sw.dashed'), 'Hors ligne / arrêté'),
   );
   const legendBtn = h('button', { 'aria-label': 'Afficher ou masquer la légende', 'aria-expanded': String(!legendCollapsed) }, icon(legendCollapsed ? ChevronUp : ChevronDown));
@@ -52,6 +54,10 @@ export function createMapView(): HTMLElement {
 
   const ctl = (ic: Parameters<typeof icon>[0], label: string, fn: () => void): HTMLElement =>
     h('button', { 'aria-label': label, title: label, onclick: fn }, icon(ic));
+  const modeBtn = (m: MapMode, ic: Parameters<typeof icon>[0], label: string): HTMLElement =>
+    h('button', { 'aria-label': label, title: label, 'aria-pressed': String(state.mapMode === m), 'data-mode': m, onclick: () => setMapMode(m) }, icon(ic));
+  const modes = h('div', { role: 'group', 'aria-label': 'Disposition de la carte', style: 'display:contents' }, modeBtn('organic', Orbit, 'Vue organique'), modeBtn('topology', Network, 'Vue topologie (Internet, passerelle, switchs, points d’accès)'));
+  const markMode = (): void => modes.querySelectorAll('button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.mode === state.mapMode)));
   const controls = h(
     'div.map-panel.map-controls',
     {},
@@ -60,6 +66,8 @@ export function createMapView(): HTMLElement {
     h('hr'),
     ctl(Maximize, 'Ajuster la vue (f)', () => graph?.fit()),
     ctl(RefreshCw, 'Relancer la disposition (r)', () => graph?.relayout()),
+    h('hr'),
+    modes,
   );
 
   const view = h('section.view.view-map', { 'aria-label': 'Carte' }, grid, canvas, loading, statsBox, legend, controls, tip);
@@ -109,7 +117,7 @@ export function createMapView(): HTMLElement {
     });
     loading.remove();
     graph.filter(state.filters);
-    if (state.snapshot) graph.update(state.snapshot, new Set(), state.expanded);
+    if (state.snapshot) graph.update(state.snapshot, new Set(), state.expanded, state.mapMode);
     if (pendingFocus) {
       graph.select(pendingFocus, true);
       pendingFocus = null;
@@ -119,8 +127,9 @@ export function createMapView(): HTMLElement {
   let prevSelected = state.selected;
   subscribe((changed) => {
     if (changed.has('snapshot')) renderStats();
-    if ((changed.has('snapshot') || changed.has('expanded')) && graph && state.snapshot) {
-      graph.update(state.snapshot, changed.has('snapshot') ? state.fresh : new Set(), state.expanded);
+    if (changed.has('mapMode')) markMode();
+    if ((changed.has('snapshot') || changed.has('expanded') || changed.has('mapMode')) && graph && state.snapshot) {
+      graph.update(state.snapshot, changed.has('snapshot') ? state.fresh : new Set(), state.expanded, state.mapMode);
       if (changed.has('expanded') && state.selected) graph.select(state.selected, false);
     }
     if (changed.has('filters')) graph?.filter(state.filters);

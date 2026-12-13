@@ -1,6 +1,6 @@
 import cytoscape from 'cytoscape';
 import fcose from 'cytoscape-fcose';
-import type { Filters } from '../state';
+import type { Filters, MapMode } from '../state';
 import type { Device, StateSnapshot } from '../types';
 import { deviceName, isOnline, isUnhealthy, primaryIp } from '../util/format';
 import { composeGroups, groupOfDevice, isGroupId, type ComposeGroup } from '../util/groups';
@@ -30,7 +30,7 @@ export interface GraphOptions {
 }
 
 export interface GraphApi {
-  update(snap: StateSnapshot, fresh: Set<string>, expanded: Set<string>): void;
+  update(snap: StateSnapshot, fresh: Set<string>, expanded: Set<string>, mode: MapMode): void;
   select(deviceId: string | null, center: boolean): void;
   filter(f: Filters): void;
   fit(): void;
@@ -54,7 +54,29 @@ const netNode = (id: string): string => `n:${id}`;
 const grpNode = (id: string): string => `g:${id}`;
 
 /** Translates a state snapshot into Cytoscape elements (hubs, devices, interface edges). */
-function build(snap: StateSnapshot, expanded: Set<string>): Built {
+interface L2 {
+  role?: string;
+  uplink_mac?: string;
+  uplink_port?: string;
+  ssid?: string;
+  wireless?: boolean;
+  signal?: number;
+}
+
+const l2Of = (d: Device): L2 | null => (d.meta?.l2 && typeof d.meta.l2 === 'object' ? (d.meta.l2 as L2) : null);
+
+/** Text on an uplink edge: switch port, or SSID and signal for Wi-Fi. */
+function uplinkLabel(l: L2): string {
+  if (l.wireless) return [l.ssid, typeof l.signal === 'number' ? `${l.signal} %` : ''].filter(Boolean).join(' · ');
+  return l.uplink_port ? `port ${l.uplink_port}` : '';
+}
+
+const INTERNET = 'n:internet';
+
+function build(snap: StateSnapshot, expandedIn: Set<string>, mode: MapMode): Built {
+  const topo = mode === 'topology';
+  // The tree layout cannot place compound boxes: projects stay collapsed in topology mode.
+  const expanded = topo ? new Set<string>() : expandedIn;
   const elements: cytoscape.ElementDefinition[] = [];
   const colorKeys = new Set<string>();
   const combos = new Set<string>();
@@ -77,6 +99,16 @@ function build(snap: StateSnapshot, expanded: Set<string>): Built {
   }
 
   const self = snap.devices.find((d) => d.role === 'self');
+  const gateway = snap.devices.find((d) => d.role === 'gateway');
+  // Topology: MAC → device node, to hang each device from what the controller says it is plugged into.
+  const macNode = new Map<string, string>();
+  if (topo) {
+    for (const d of snap.devices) for (const i of d.interfaces) if (i.mac && d.kind === 'host') macNode.set(i.mac.toLowerCase(), devNode(d.id));
+    const ck = '--color-node-gateway';
+    colorKeys.add(ck);
+    combos.add(`${ck}|internet`);
+    elements.push({ group: 'nodes', data: { id: INTERNET, label: 'Internet', ck, ic: 'internet', search: 'internet' }, classes: 'hub internet' });
+  }
   const selfColor = self ? deviceVisual(self).color : '';
   const seenPairs = new Map<string, cytoscape.ElementDefinition>();
 
@@ -157,9 +189,24 @@ function build(snap: StateSnapshot, expanded: Set<string>): Built {
       classes: classes.filter(Boolean).join(' '),
     });
     let linked = false;
+    const l2 = topo ? l2Of(d) : null;
+    const up = l2?.uplink_mac ? macNode.get(l2.uplink_mac.toLowerCase()) : undefined;
+    if (topo && up && up !== devNode(d.id)) {
+      addEdge(up, devNode(d.id), '', v.color, uplinkLabel(l2 ?? {}), !isOnline(d), l2?.wireless ? 'uplink wifi' : 'uplink');
+      linked = true;
+    }
+    if (topo && d.role === 'gateway') {
+      addEdge(INTERNET, devNode(d.id), '', v.color, 'WAN', false, 'uplink wan');
+      linked = true;
+    }
     for (const i of d.interfaces) {
       const hub = hubColor.get(i.network_id);
       const off = i.status !== 'online' || !isOnline(d);
+      // In the tree a subnet hangs from the gateway, and a device known to the controller from its uplink.
+      if (topo && hub && i.network_id.startsWith('subnet:')) {
+        if (d.role === 'gateway') addEdge(devNode(d.id), netNode(i.network_id), v.color, hub, i.ip ?? '', false, 'uplink');
+        if (d.role === 'gateway' || up) continue;
+      }
       if (hub) {
         addEdge(netNode(i.network_id), devNode(d.id), hub, v.color, i.ip ?? '', off);
         linked = true;
@@ -168,6 +215,11 @@ function build(snap: StateSnapshot, expanded: Set<string>): Built {
     if (!linked && self && d.id !== self.id) {
       addEdge(devNode(self.id), devNode(d.id), selfColor, v.color, d.interfaces.find((i) => i.ip)?.ip ?? '', !isOnline(d));
     }
+  }
+
+  // No gateway known: subnets hang directly from Internet.
+  if (topo && !gateway) {
+    for (const n of snap.networks) if (n.kind === 'subnet' && hubColor.has(n.id)) addEdge(INTERNET, netNode(n.id), '', '', '', false, 'uplink');
   }
 
   // Docker host → its Docker networks (dashed trunks).
@@ -210,7 +262,28 @@ export function createGraph(container: HTMLElement, opts: GraphOptions): GraphAp
     return sel.nonempty() ? sel.first() : null;
   };
 
+  let mode: MapMode = 'organic';
+  /** Omada-style tree: Internet on top, then gateway, switches, access points, clients. */
+  const runTree = (): void => {
+    layout?.stop();
+    const roots = cy.getElementById(INTERNET);
+    layout = cy.elements(':visible').layout({
+      name: 'breadthfirst',
+      directed: true,
+      roots: roots.nonempty() ? roots : undefined,
+      spacingFactor: 1.05,
+      avoidOverlap: true,
+      nodeDimensionsIncludeLabels: true,
+      animate: !window.matchMedia('(prefers-reduced-motion: reduce)').matches,
+      animationDuration: 450,
+      fit: true,
+      padding: 40,
+    } as cytoscape.LayoutOptions);
+    layout.run();
+  };
+
   const runLayout = (randomize: boolean, fitAfter = false): void => {
+    if (mode === 'topology') return runTree();
     layout?.stop();
     const visible = cy.elements(':visible');
     layout = visible.layout(fcoseOptions(cy, randomize));
@@ -237,7 +310,7 @@ export function createGraph(container: HTMLElement, opts: GraphOptions): GraphAp
   };
 
   cy.on('viewport', () => opts.onViewport(cy.pan(), cy.zoom()));
-  cy.on('dragfree', 'node', () => savePositions(cy));
+  cy.on('dragfree', 'node', () => mode === 'organic' && savePositions(cy));
   cy.on('tap', 'node', (e) => {
     const n = e.target as cytoscape.NodeSingular;
     const dev = (n.data('dev') ?? n.data('grp')) as string | undefined;
@@ -297,9 +370,11 @@ export function createGraph(container: HTMLElement, opts: GraphOptions): GraphAp
   };
 
   const api: GraphApi = {
-    update(snap, fresh, expanded) {
+    update(snap, fresh, expanded, nextMode) {
       snapshot = snap;
-      const b = build(snap, expanded);
+      const switched = nextMode !== mode;
+      mode = nextMode;
+      const b = build(snap, expanded, mode);
       groups = b.groups;
       let newKeys = false;
       for (const k of b.colorKeys) if (!keys.colors.has(k)) (keys.colors.add(k), (newKeys = true));
@@ -349,8 +424,18 @@ export function createGraph(container: HTMLElement, opts: GraphOptions): GraphAp
           runLayout(added.length === cy.nodes().length, true);
           first = false;
         }
-      } else if (added.length > 0) {
-        runLayout(false);
+      } else if (added.length > 0 || switched) {
+        if (switched && mode === 'organic') {
+          // Back from the tree: restore the saved organic positions.
+          const pos = loadPositions();
+          cy.nodes().forEach((n) => {
+            const p = pos[n.id()];
+            if (p) n.position(p);
+          });
+          if (added.length === 0) {
+            cy.animate({ fit: { eles: cy.elements(':visible'), padding: 40 } }, { duration: 300 });
+          } else runLayout(false);
+        } else runLayout(false, true);
       }
       for (const id of fresh) {
         const n = nodeFor(id);
@@ -415,7 +500,7 @@ export function createGraph(container: HTMLElement, opts: GraphOptions): GraphAp
     },
 
     relayout() {
-      clearPositions();
+      if (mode === 'organic') clearPositions();
       runLayout(true);
     },
 
