@@ -139,6 +139,39 @@ CREATE TABLE network_policies (
   updated      INTEGER NOT NULL
 );
 "#,
+    // v4 — application probes: certificates served by devices and their web landing pages.
+    // Only what devices serve is stored, never what they visit.
+    r#"
+CREATE TABLE tls_certs (
+  device_id   TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+  port        INTEGER NOT NULL,
+  subject     TEXT,
+  subject_org TEXT,
+  issuer      TEXT,
+  issuer_org  TEXT,
+  san         TEXT NOT NULL DEFAULT '[]',
+  not_before  INTEGER NOT NULL,
+  not_after   INTEGER NOT NULL,
+  self_signed INTEGER NOT NULL,
+  sha256      TEXT NOT NULL,
+  first_seen  INTEGER NOT NULL,
+  last_seen   INTEGER NOT NULL,
+  PRIMARY KEY (device_id, port)
+);
+CREATE INDEX idx_tls_certs_expiry ON tls_certs(not_after);
+CREATE TABLE web_services (
+  device_id    TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+  port         INTEGER NOT NULL,
+  tls          INTEGER NOT NULL,
+  status       INTEGER,
+  title        TEXT,
+  server       TEXT,
+  favicon_mmh3 INTEGER,
+  first_seen   INTEGER NOT NULL,
+  last_seen    INTEGER NOT NULL,
+  PRIMARY KEY (device_id, port)
+);
+"#,
 ];
 
 pub const LATEST_VERSION: i64 = MIGRATIONS.len() as i64;

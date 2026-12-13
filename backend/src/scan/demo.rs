@@ -397,6 +397,80 @@ impl DemoNet {
         }
     }
 
+    /// What the web probes would read on the simulated network: page titles and, over TLS,
+    /// certificates (some self-signed, a few close to expiry).
+    pub fn web(&self, targets: &[super::probes::WebTarget]) -> Vec<crate::observe::Observation> {
+        use crate::observe::{CertObs, Observation, WebObs};
+        let now = crate::store::now();
+        let mut out = Vec::new();
+        for t in targets {
+            let host = self
+                .hosts
+                .iter()
+                .find(|h| h.online && Ipv4Addr::new(10, 10, 20, h.ip) == t.ip)
+                .map(|h| (h.hostname, h.ports));
+            let ctr = self
+                .containers
+                .iter()
+                .find(|c| c.running && c.nets.iter().any(|(n, hst)| ctr_ip(n, *hst) == Some(t.ip)))
+                .map(|c| (c.name, c.ports));
+            let Some((name, ports)) = host.or(ctr) else {
+                continue;
+            };
+            let product = ports
+                .iter()
+                .find(|p| p.0 == t.port)
+                .map(|p| p.2)
+                .unwrap_or("");
+            let title = match (name, product) {
+                ("opnsense", _) => Some("Login | OPNsense".to_string()),
+                ("pihole", _) => Some("Pi-hole Admin Console".to_string()),
+                (_, "Synology DSM") => Some(format!("{name} - Synology DiskStation")),
+                (_, "Omada" | "Omada EAP") => Some("Omada".to_string()),
+                (_, "") | (_, "nginx" | "lighttpd") => None,
+                (_, p) => Some(p.to_string()),
+            };
+            if t.tls {
+                let (days, issuer, issuer_o, self_signed) = match name {
+                    "opnsense" => (5, None, None, true),
+                    "nas" => (21, None, None, true),
+                    "caddy" => (62, Some("R11"), Some("Let's Encrypt"), false),
+                    "omada-controller" => (3650, None, None, true),
+                    _ => (365, None, None, true),
+                };
+                let cn = format!("{name}.home.lan");
+                out.push(Observation::TlsCert(CertObs {
+                    ip: t.ip,
+                    port: t.port,
+                    cert: super::x509::CertInfo {
+                        subject_cn: Some(cn.clone()),
+                        subject_o: None,
+                        issuer_cn: Some(issuer.map(String::from).unwrap_or_else(|| cn.clone())),
+                        issuer_o: issuer_o.map(String::from),
+                        san: vec![cn, t.ip.to_string()],
+                        not_before: now - 300 * 86_400,
+                        not_after: now + days * 86_400,
+                        self_signed,
+                        sha256: format!(
+                            "{:064x}",
+                            u64::from(t.port) * 7919 + u64::from(t.ip.octets()[3])
+                        ),
+                    },
+                }));
+            }
+            out.push(Observation::WebPage(WebObs {
+                ip: t.ip,
+                port: t.port,
+                tls: t.tls,
+                status: 200,
+                title,
+                server: (!product.is_empty()).then(|| product.to_string()),
+                favicon_mmh3: None,
+            }));
+        }
+        out
+    }
+
     pub fn local(&self) -> LocalInfo {
         LocalInfo {
             hostname: Some("constellation-pi".into()),

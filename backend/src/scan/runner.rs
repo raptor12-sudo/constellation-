@@ -18,7 +18,7 @@ use super::{
     DeepResult, FastResult, LocalInfo, ScanType, arp,
     demo::DemoNet,
     docker::{self, DockerError},
-    netinfo, nmap, omada,
+    netinfo, nmap, omada, probes,
 };
 use crate::{
     config::{Config, Settings},
@@ -589,6 +589,7 @@ impl Runner {
                 .await;
         }
         let total = targets.len();
+        let probe_ips = targets.clone();
         let mut done = 0;
         let run_started = now();
         let mut unknown = 0;
@@ -631,10 +632,63 @@ impl Runner {
             .call(move |c| ingest::deep_run_summary(c, run_started))
             .await?;
         sum.unknown = unknown;
+        let web = self.probe_web(probe_ips).await;
+        if web > 0 {
+            self.store
+                .log(
+                    &self.bus,
+                    "info",
+                    "deep",
+                    format!("{web} service(s) web ou certificat(s) TLS relevé(s)"),
+                )
+                .await;
+        }
         Ok(Outcome {
             status: "done",
             summary: sum.text(),
         })
+    }
+
+    /// Application probes (TLS certificate, page title, favicon) on the web ports of the IPs a
+    /// deep scan just analysed. These IPs come from the inventory or from validated manual
+    /// targets, so the probes stay inside the authorized scope.
+    async fn probe_web(&self, ips: Vec<Ipv4Addr>) -> usize {
+        let list = match self.store.call(move |c| query::ports_of_ips(c, &ips)).await {
+            Ok(l) => l,
+            Err(e) => {
+                tracing::error!("cannot list web targets: {e}");
+                return 0;
+            }
+        };
+        let targets: Vec<probes::WebTarget> = list
+            .iter()
+            .flat_map(|(ip, ports)| probes::web_targets(*ip, ports))
+            .collect();
+        if targets.is_empty() {
+            return 0;
+        }
+        let obs = match self.with_demo(|d| d.web(&targets)) {
+            Some(r) => r.unwrap_or_default(),
+            None => match probes::probe_all(targets).await {
+                Ok(o) => o,
+                Err(e) => {
+                    tracing::error!("web probes failed: {e:#}");
+                    return 0;
+                }
+            },
+        };
+        let gap = self.observation_window().await;
+        match self
+            .store
+            .call(move |c| store_observe::record(c, &Batch::local(now(), obs), gap))
+            .await
+        {
+            Ok(n) => n,
+            Err(e) => {
+                tracing::error!("cannot record web probes: {e}");
+                0
+            }
+        }
     }
 
     async fn run_docker(&self) -> anyhow::Result<Outcome> {

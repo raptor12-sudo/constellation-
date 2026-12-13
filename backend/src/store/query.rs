@@ -257,6 +257,109 @@ pub struct DeviceDto {
     pub notes: Annotations,
     /// Live alerts on this device (worst severity, security, unread).
     pub health: DeviceHealth,
+    /// Web services found by the application probes (title, certificate…), by port.
+    pub services: Vec<WebServiceDto>,
+}
+
+/// Certificate served by a device.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct CertDto {
+    pub subject: Option<String>,
+    pub subject_org: Option<String>,
+    pub issuer: Option<String>,
+    pub issuer_org: Option<String>,
+    pub san: Vec<String>,
+    pub not_before: i64,
+    pub not_after: i64,
+    pub self_signed: bool,
+    pub sha256: String,
+    pub last_seen: i64,
+}
+
+/// A web endpoint of a device: landing page and, over TLS, its certificate.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct WebServiceDto {
+    pub port: u16,
+    pub tls: bool,
+    pub status: Option<i64>,
+    pub title: Option<String>,
+    pub server: Option<String>,
+    pub favicon_mmh3: Option<i64>,
+    pub last_seen: i64,
+    pub cert: Option<CertDto>,
+}
+
+/// Web services and certificates, by device (one device if `id` is given).
+fn load_services(
+    c: &Connection,
+    id: Option<&str>,
+) -> anyhow::Result<HashMap<String, Vec<WebServiceDto>>> {
+    let filter = if id.is_some() {
+        "WHERE device_id = ?1"
+    } else {
+        "WHERE ?1 IS NULL"
+    };
+    let mut out: HashMap<String, Vec<WebServiceDto>> = HashMap::new();
+    let mut st = c.prepare(&format!(
+        "SELECT device_id, port, tls, status, title, server, favicon_mmh3, last_seen FROM web_services {filter} ORDER BY port"
+    ))?;
+    for row in st.query_map([id], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            WebServiceDto {
+                port: r.get(1)?,
+                tls: r.get(2)?,
+                status: r.get(3)?,
+                title: r.get(4)?,
+                server: r.get(5)?,
+                favicon_mmh3: r.get(6)?,
+                last_seen: r.get(7)?,
+                cert: None,
+            },
+        ))
+    })? {
+        let (dev, s) = row?;
+        out.entry(dev).or_default().push(s);
+    }
+    let mut st = c.prepare(&format!(
+        "SELECT device_id, port, subject, subject_org, issuer, issuer_org, san, not_before, not_after,
+           self_signed, sha256, last_seen FROM tls_certs {filter}"
+    ))?;
+    for row in st.query_map([id], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, u16>(1)?,
+            CertDto {
+                subject: r.get(2)?,
+                subject_org: r.get(3)?,
+                issuer: r.get(4)?,
+                issuer_org: r.get(5)?,
+                san: serde_json::from_str(&r.get::<_, String>(6)?).unwrap_or_default(),
+                not_before: r.get(7)?,
+                not_after: r.get(8)?,
+                self_signed: r.get(9)?,
+                sha256: r.get(10)?,
+                last_seen: r.get(11)?,
+            },
+        ))
+    })? {
+        let (dev, port, cert) = row?;
+        let list = out.entry(dev).or_default();
+        match list.iter_mut().find(|s| s.port == port) {
+            Some(s) => s.cert = Some(cert),
+            None => list.push(WebServiceDto {
+                port,
+                tls: true,
+                status: None,
+                title: None,
+                server: None,
+                favicon_mmh3: None,
+                last_seen: cert.last_seen,
+                cert: Some(cert),
+            }),
+        }
+    }
+    Ok(out)
 }
 
 /// What the user wrote about a device. `approved: false` marks a device found since the last
@@ -428,6 +531,7 @@ fn device_row(r: &Row) -> rusqlite::Result<DeviceDto> {
         interfaces: Vec::new(),
         notes: Annotations::default(),
         health: DeviceHealth::default(),
+        services: Vec::new(),
     })
 }
 
@@ -473,7 +577,11 @@ pub fn load_devices(c: &Connection) -> anyhow::Result<Vec<DeviceDto>> {
     }
     let mut notes = load_annotations(c, None)?;
     let mut health = alerts::device_health(c)?;
+    let mut services = load_services(c, None)?;
     for d in &mut devices {
+        if let Some(s) = services.remove(&d.id) {
+            d.services = s;
+        }
         if let Some(n) = notes.remove(&d.id) {
             d.notes = n;
         }
@@ -524,6 +632,9 @@ pub fn get_device(c: &Connection, id: &str) -> anyhow::Result<Option<DeviceDto>>
     }
     if let Some(h) = alerts::device_health(c)?.remove(id) {
         d.health = h;
+    }
+    if let Some(s) = load_services(c, Some(id))?.remove(id) {
+        d.services = s;
     }
     Ok(Some(d))
 }
@@ -601,6 +712,25 @@ pub fn deep_targets(
         .collect();
     ips.sort();
     Ok(ips)
+}
+
+/// Open ports of the device holding each IP (for the application probes).
+pub fn ports_of_ips(
+    c: &Connection,
+    ips: &[std::net::Ipv4Addr],
+) -> anyhow::Result<Vec<(std::net::Ipv4Addr, Vec<crate::scan::Port>)>> {
+    let mut st = c.prepare(
+        "SELECT d.ports FROM interfaces i JOIN devices d ON d.id = i.device_id
+         WHERE i.ip = ?1 ORDER BY (i.status = 'online') DESC LIMIT 1",
+    )?;
+    let mut out = Vec::new();
+    for ip in ips {
+        let ports: Option<String> = st.query_row([ip.to_string()], |r| r.get(0)).optional()?;
+        if let Some(p) = ports {
+            out.push((*ip, serde_json::from_str(&p).unwrap_or_default()));
+        }
+    }
+    Ok(out)
 }
 
 // ---------------------------------------------------------------- export

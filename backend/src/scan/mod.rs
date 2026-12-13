@@ -8,8 +8,10 @@ pub mod netinfo;
 pub mod nmap;
 pub mod nmap_xml;
 pub mod omada;
+pub mod probes;
 pub mod runner;
 pub mod scheduler;
+pub mod x509;
 
 use std::net::Ipv4Addr;
 

@@ -139,7 +139,8 @@ fn ago(secs: i64) -> String {
     match secs {
         s if s < 120 => format!("{s} s"),
         s if s < 7200 => format!("{} min", s / 60),
-        s => format!("{} h", s / 3600),
+        s if s < 2 * 86_400 => format!("{} h", s / 3600),
+        s => format!("{} jours", s / 86_400),
     }
 }
 
@@ -406,6 +407,52 @@ fn rule_arp(tx: &Transaction, now: i64, window: i64) -> rusqlite::Result<Vec<Con
     Ok(out)
 }
 
+/// Certificates seen in the last week expire soon: D-30 info, D-7 warning, D-1 or expired
+/// critical.
+fn rule_cert_expiry(tx: &Transaction, now: i64) -> rusqlite::Result<Vec<Condition>> {
+    let rows: Vec<(String, i64, Option<String>, i64)> = tx
+        .prepare(
+            "SELECT device_id, port, subject, not_after FROM tls_certs
+             WHERE last_seen >= ?1 AND not_after <= ?2",
+        )?
+        .query_map(params![now - 7 * 86_400, now + 30 * 86_400], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+        })?
+        .collect::<Result<_, _>>()?;
+    let mut out = Vec::new();
+    for (dev, port, subject, not_after) in rows {
+        let left = not_after - now;
+        let days = (left + 86_399).div_euclid(86_400);
+        let severity = match left {
+            l if l <= 86_400 => Severity::Critical,
+            l if l <= 7 * 86_400 => Severity::Warning,
+            _ => Severity::Info,
+        };
+        let name = name_of(tx, &dev)?;
+        let cn = subject.map(|s| format!(" ({s})")).unwrap_or_default();
+        out.push(Condition {
+            key: format!("cert_expiry:{dev}:{port}"),
+            kind: "cert_expiry",
+            severity,
+            device_id: Some(dev),
+            title: if left <= 0 {
+                format!("Certificat expiré sur {name}, port {port}")
+            } else {
+                format!("Certificat de {name}, port {port} : expire dans {days} j (J-{days})")
+            },
+            detail: if left <= 0 {
+                format!(
+                    "Le certificat{cn} a expiré il y a {}. Les navigateurs le refusent.",
+                    ago(-left)
+                )
+            } else {
+                format!("Le certificat{cn} expire bientôt : pensez à le renouveler.")
+            },
+        });
+    }
+    Ok(out)
+}
+
 /// Every live condition, all rules together.
 pub fn conditions(tx: &Transaction, now: i64, window: i64) -> rusqlite::Result<Vec<Condition>> {
     let mut all = rule_critical_down(tx, now)?;
@@ -413,6 +460,7 @@ pub fn conditions(tx: &Transaction, now: i64, window: i64) -> rusqlite::Result<V
     all.extend(rule_risky_port(tx, now)?);
     all.extend(rule_service_down(tx, now)?);
     all.extend(rule_arp(tx, now, window)?);
+    all.extend(rule_cert_expiry(tx, now)?);
     Ok(all)
 }
 
@@ -912,5 +960,58 @@ mod tests {
         assert_eq!(counts(&c).unwrap().warning, 1);
         annotate(&c, "rogue", false, true);
         assert_eq!(evaluate(&mut c, 1100, W).unwrap().resolved, 1);
+    }
+
+    #[test]
+    fn certificate_expiry_countdown() {
+        let mut c = db();
+        host(&c, "nas", "10.0.0.10", "online", "[]");
+        let day = 86_400;
+        let now = 100 * day;
+        c.execute(
+            "INSERT INTO tls_certs (device_id, port, subject, not_before, not_after, self_signed, sha256, first_seen, last_seen)
+             VALUES ('nas', 5001, 'nas.home.lan', 0, ?1, 1, 'aa', ?2, ?2)",
+            params![now + 40 * day, now],
+        )
+        .unwrap();
+        assert!(evaluate(&mut c, now, W).unwrap().opened.is_empty());
+        let at = |c: &mut Connection, t: i64| evaluate(c, t, W).unwrap();
+        // Keep the certificate "seen" while time passes.
+        let seen = |c: &Connection, t: i64| {
+            c.execute("UPDATE tls_certs SET last_seen = ?1", [t])
+                .unwrap();
+        };
+        let t30 = now + 10 * day + 1; // 29.99 days left
+        seen(&c, t30);
+        let ev = at(&mut c, t30);
+        assert_eq!(ev.opened.len(), 1);
+        assert_eq!(ev.opened[0].severity, Severity::Info);
+        assert!(
+            ev.opened[0].title.contains("J-30"),
+            "{}",
+            ev.opened[0].title
+        );
+        let t7 = now + 33 * day + 1;
+        seen(&c, t7);
+        let ev = at(&mut c, t7);
+        assert_eq!(ev.opened.len(), 1, "escalation is reported");
+        assert_eq!(ev.opened[0].severity, Severity::Warning);
+        let t1 = now + 39 * day + 1;
+        seen(&c, t1);
+        assert_eq!(at(&mut c, t1).opened[0].severity, Severity::Critical);
+        let expired = now + 41 * day;
+        seen(&c, expired);
+        let rows = list(&c, true, 10).unwrap();
+        at(&mut c, expired);
+        let rows2 = list(&c, true, 10).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert!(rows2[0].title.contains("expiré"));
+        // Renewed: resolved.
+        c.execute(
+            "UPDATE tls_certs SET not_after = ?1, sha256 = 'bb'",
+            [expired + 90 * day],
+        )
+        .unwrap();
+        assert_eq!(at(&mut c, expired + 10).resolved, 1);
     }
 }

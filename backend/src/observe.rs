@@ -44,6 +44,29 @@ pub enum Observation {
         mac: String,
         source: ArpSource,
     },
+    /// Certificate served on `ip:port`.
+    TlsCert(CertObs),
+    /// Landing page of a web service on `ip:port`.
+    WebPage(WebObs),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CertObs {
+    pub ip: Ipv4Addr,
+    pub port: u16,
+    pub cert: crate::scan::x509::CertInfo,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WebObs {
+    pub ip: Ipv4Addr,
+    pub port: u16,
+    pub tls: bool,
+    pub status: u16,
+    pub title: Option<String>,
+    pub server: Option<String>,
+    /// Shodan-compatible favicon hash.
+    pub favicon_mmh3: Option<i32>,
 }
 
 /// What one collector saw during one pass.
