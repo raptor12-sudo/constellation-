@@ -5,6 +5,7 @@ pub mod announce;
 pub mod arp;
 pub mod demo;
 pub mod docker;
+pub mod docker_labels;
 pub mod netinfo;
 pub mod nmap;
 pub mod nmap_xml;
@@ -166,6 +167,8 @@ pub struct ContainerObs {
     pub published: Vec<String>,
     /// Deep analysis from `docker inspect` (runtime, security, mounts, limits); `Null` if unknown.
     pub details: serde_json::Value,
+    /// Display labels and Traefik routes (see `docker_labels`).
+    pub links: docker_labels::ContainerLinks,
 }
 
 #[derive(Debug, Clone, Default)]

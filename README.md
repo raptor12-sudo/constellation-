@@ -225,6 +225,25 @@ passerelle, les sous-réseaux et leurs appareils.
 - `AUTO_UPDATE` : mise à jour automatique chaque nuit *(défaut : `true`)*
 - `UPDATE_REPO` : dépôt GitHub des releases *(défaut : `raptor12-sudo/constellation-`)*
 
+### 🏷️ Libellés des conteneurs
+
+Ajoutez ces libellés à vos conteneurs pour régler leur affichage (vue **Tableau → Conteneurs**
+et fiche du conteneur). Les noms `dockpeek.*` sont acceptés aussi, pour reprendre vos fichiers
+compose tels quels.
+
+```yaml
+labels:
+  - "constellation.link=https://grafana.maison.lan"   # le nom du conteneur devient un lien
+  - "constellation.https=3001,8443"                    # ports à ouvrir en https
+  - "constellation.ports=8080,9090"                    # ports à afficher en plus des ports publiés
+  - "constellation.tags=supervision,prod"              # étiquettes (cliquables pour filtrer)
+  - "constellation.port-range-grouping=false"          # ne pas regrouper les plages de ports
+```
+
+Les routes Traefik (`traefik.http.routers.*.rule` avec `Host(...)` et `PathPrefix(...)`) sont
+lues automatiquement et affichées comme liens, en https si le routeur a du TLS ou l'entrée
+`websecure`. Les autres libellés ne sont jamais lus ni enregistrés.
+
 ---
 
 ## 🔐 Authentification
@@ -375,6 +394,8 @@ demandent l'en-tête `Authorization: Bearer <jeton>`.
 - `PUT    /api/devices/{id}/notes` : notes, responsable, étiquettes, machine critique, validation
 - `GET    /api/devices/{id}/events?limit=` : historique de l'appareil
 - `POST   /api/devices/{id}/wake` : réveil (Wake-on-LAN)
+- `GET    /api/devices/{id}/logs?tail=&follow=` : journaux d'un conteneur en direct (flux SSE,
+  événements `line`, `error`, `end` ; rien n'est enregistré)
 - `POST   /api/devices/approve` : valider tous les nouveaux appareils
 - `POST   /api/scans` : lancer un scan, `{ "type": "fast" | "deep" | "docker" | "all", "targets"?: [...] }`
 - `GET    /api/alerts?all=` : alertes en cours (`all=true` : avec l'historique)
@@ -481,6 +502,9 @@ curl -N "http://localhost:8080/api/events?token=$TOKEN"
 - [x] Certificats TLS : émetteur, noms (SAN), compte à rebours J-30 / J-7 / J-1 avec alertes
 - [x] Inventaire des interfaces web (titre de la page, serveur, empreinte du favicon)
 - [x] Annonces mDNS (Bonjour) et SSDP (UPnP) : modèle, fabricant, services, catégorie et nom déduits
+- [x] Vue Conteneurs : accès en un clic aux ports publiés, routes Traefik, lien vers le registre de l'image
+- [x] Journaux des conteneurs en direct (filtre, pause, téléchargement)
+- [x] Libellés `constellation.*` (compatibles `dockpeek.*`) : lien, https, ports, étiquettes, plages de ports
 - [ ] Événements Docker en temps réel
 - [ ] Image Docker et `docker compose`
 - [ ] Regroupement des appareils hors ligne sur la carte

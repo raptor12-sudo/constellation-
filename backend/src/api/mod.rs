@@ -2,6 +2,7 @@
 
 pub mod alerts;
 pub mod auth;
+pub mod containers;
 pub mod devices;
 pub mod events;
 pub mod logs;
@@ -82,7 +83,9 @@ pub fn router(state: AppState) -> Router {
         ));
 
     // SSE must not be subject to the request timeout.
-    let streaming = Router::new().route("/api/events", get(events::sse));
+    let streaming = Router::new()
+        .route("/api/events", get(events::sse))
+        .route("/api/devices/{id}/logs", get(containers::logs));
 
     let authed = protected
         .merge(streaming)

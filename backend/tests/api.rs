@@ -544,3 +544,43 @@ async fn sse_sends_current_state_version_first() {
         seen.push_str(&String::from_utf8_lossy(&chunk));
     }
 }
+
+#[tokio::test]
+async fn container_logs_stream_and_labels() {
+    let app = app();
+    call(
+        &app,
+        "POST",
+        "/api/scans",
+        Some(json!({ "type": "docker" })),
+        None,
+    )
+    .await;
+    wait_idle(&app, None).await;
+    let (_, s) = call(&app, "GET", "/api/state", None, None).await;
+    let devices = s["devices"].as_array().unwrap();
+    let grafana = devices.iter().find(|d| d["name"] == "grafana").unwrap();
+    assert_eq!(
+        grafana["meta"]["links"]["traefik"],
+        json!(["https://grafana.home.lan"])
+    );
+    let id = grafana["id"].as_str().unwrap();
+    let (st, body) = call(
+        &app,
+        "GET",
+        &format!("/api/devices/{id}/logs?tail=5&follow=false"),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let text = body.as_str().unwrap();
+    assert_eq!(text.matches("event: line").count(), 5);
+    assert!(text.contains("event: end"));
+
+    // Hosts have no logs.
+    let host = devices.iter().find(|d| d["kind"] == "host").unwrap();
+    let hid = host["id"].as_str().unwrap();
+    let (st, _) = call(&app, "GET", &format!("/api/devices/{hid}/logs"), None, None).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+}

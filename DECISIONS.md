@@ -353,3 +353,31 @@ SSDP, passive capture, SNMP, Docker image. Map colours from real backend states 
   without a DNS name takes its announced name (UPnP friendly name, cast name, then instance).
 - **UI**: "Annonces réseau" in the device card.
 
+## Container access, Traefik, labels and live logs — dockpeek features, lot A (2026-12-13)
+
+Request: "add dockpeek's features". Split in three lots; this one has no new permission and no
+outbound call.
+- **Labels**: `constellation.{link,https,ports,tags,port-range-grouping}`, with the `dockpeek.*`
+  names accepted as a fallback so existing compose files work. Parsed in the scanner
+  (`scan/docker_labels.rs`) and stored as `meta.links`; only these labels and the Traefik router
+  rules are read, because other labels can hold secrets (basic-auth hashes). A `link` must be
+  http(s).
+- **Traefik**: `Host(...)` (several hosts, backticks or quotes) and a single `PathPrefix(...)` of
+  `traefik.http.routers.*.rule`; https when the router has TLS options or a `websecure`-style
+  entrypoint; `traefik.enable=false` hides them. `HostRegexp` / `HostSNI` are ignored.
+- **One-click ports**: computed in the browser from the published ports: wildcard binds open on
+  the Docker host's IP (the `self` device), loopback binds are shown but not linked, IPv4 and
+  IPv6 duplicates are merged, 5+ consecutive ports become a range (dockpeek's default).
+  443 / 8443 / 9443 or a `https` label open in https.
+- **Registry link**: Docker Hub, ghcr.io, quay.io, lscr.io, mcr; the browser opens it, the server
+  makes no call.
+- **Live logs**: `GET /api/devices/{id}/logs` streams the Docker logs API as SSE (tail 300 by
+  default, at most 5000, follow). Lines are cleaned of ANSI sequences, capped at 4 KB, never
+  stored; the stream stops when the browser closes the viewer. Outside the request timeout, like
+  `/api/events`, and behind the same authentication.
+- **UI**: a "Conteneurs" view in the Tableau (project, image, state, port links, Traefik routes,
+  tags as search filters, logs button), an "Accès" section and a "Journaux" button in the card.
+- **Next lots**: multiple Docker hosts (v0.8.0), then opt-in image update checks
+  (`IMAGE_UPDATE_CHECK=false` by default, the only outbound call) and opt-in container actions
+  (`DOCKER_ACTIONS=false` by default, needs write access to the socket).
+

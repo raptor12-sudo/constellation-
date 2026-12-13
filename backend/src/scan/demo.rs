@@ -349,6 +349,130 @@ fn containers() -> Vec<DemoCtr> {
     ]
 }
 
+/// Simulated output of a container: `tail` past lines, then one line every two seconds while
+/// `follow` is set. Lines are made up from the container's role; nothing is read anywhere.
+pub fn container_logs(
+    name: String,
+    tail: usize,
+    follow: bool,
+) -> impl futures_util::Stream<Item = super::docker::LogLine> + Send + 'static {
+    use futures_util::{StreamExt, stream};
+    let line = move |name: &str, i: u64, ts: i64| {
+        let msgs: &[(&str, &str)] = match name {
+            "caddy" => &[
+                (
+                    "stdout",
+                    r#"{"level":"info","logger":"http.log.access","msg":"handled request","status":200,"duration":0.0021}"#,
+                ),
+                (
+                    "stdout",
+                    r#"{"level":"info","logger":"tls","msg":"certificate is valid","remaining":5356800}"#,
+                ),
+            ],
+            "grafana" => &[
+                (
+                    "stdout",
+                    "logger=context t=now level=info msg=\"Request Completed\" method=GET path=/api/health status=200",
+                ),
+                (
+                    "stdout",
+                    "logger=cleanup level=info msg=\"Completed cleanup jobs\" duration=4.2ms",
+                ),
+            ],
+            "prometheus" => &[
+                (
+                    "stdout",
+                    "level=INFO source=head.go msg=\"Head GC completed\" duration=3.1ms",
+                ),
+                (
+                    "stderr",
+                    "level=WARN source=scrape.go msg=\"Scrape failed\" target=http://10.10.20.61:80/metrics err=\"context deadline exceeded\"",
+                ),
+            ],
+            "adguard" => &[
+                (
+                    "stdout",
+                    "[info] dnsproxy: upstream 9.9.9.9:53 answered in 14ms",
+                ),
+                ("stdout", "[info] filtering: 3 rules updated"),
+            ],
+            _ => &[
+                ("stdout", "INFO service healthy"),
+                ("stderr", "WARN slow request (812 ms)"),
+            ],
+        };
+        let (stream, text) = msgs[(i as usize) % msgs.len()];
+        let secs = ts.rem_euclid(86_400);
+        super::docker::LogLine {
+            ts: Some(format!(
+                "{}T{:02}:{:02}:{:02}Z",
+                crate::store::iso_date(ts),
+                secs / 3600,
+                (secs / 60) % 60,
+                secs % 60
+            )),
+            stream,
+            text: format!("{text} #{i}"),
+        }
+    };
+    let now = crate::store::now();
+    let n = name.clone();
+    let past: Vec<_> = (0..tail.min(200) as u64)
+        .map(|i| line(&n, i, now - 7 * (tail.min(200) as i64 - i as i64)))
+        .collect();
+    let start = tail.min(200) as u64;
+    let live = stream::unfold(start, move |i| {
+        let name = name.clone();
+        async move {
+            if !follow {
+                return None;
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+            Some((line(&name, i, crate::store::now()), i + 1))
+        }
+    });
+    stream::iter(past).chain(live)
+}
+
+/// Labels of the simulated containers: Traefik routes behind the proxy, dockpeek-style display
+/// labels on the others.
+fn demo_labels(name: &str) -> std::collections::HashMap<String, String> {
+    let pairs: &[(&str, &str)] = match name {
+        "grafana" => &[
+            ("traefik.enable", "true"),
+            (
+                "traefik.http.routers.grafana.rule",
+                "Host(`grafana.home.lan`)",
+            ),
+            ("traefik.http.routers.grafana.entrypoints", "websecure"),
+            ("constellation.tags", "monitoring"),
+        ],
+        "prometheus" => &[
+            (
+                "traefik.http.routers.prom.rule",
+                "Host(`prometheus.home.lan`)",
+            ),
+            ("traefik.http.routers.prom.tls", "true"),
+            ("constellation.tags", "monitoring"),
+        ],
+        "portainer" => &[("dockpeek.https", "9443"), ("dockpeek.tags", "admin")],
+        "adguard" => &[
+            ("dockpeek.link", "https://adguard.home.lan"),
+            ("dockpeek.ports", "3000"),
+            ("dockpeek.tags", "dns,réseau"),
+        ],
+        "omada-controller" => &[
+            ("constellation.https", "8043"),
+            ("constellation.tags", "réseau"),
+        ],
+        _ => &[],
+    };
+    pairs
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect()
+}
+
 const DOCKER_NETS: &[(&str, [u8; 2])] = &[
     ("bridge", [172, 17]),
     ("proxy", [172, 20]),
@@ -928,6 +1052,7 @@ impl DemoNet {
                 compose_project: demo_project(c.name).map(String::from),
                 compose_service: demo_project(c.name).map(|_| c.name.into()),
                 published: c.published.iter().map(|s| s.to_string()).collect(),
+                links: super::docker_labels::links(&demo_labels(c.name)),
                 details: demo_details(c.name, c.host_mode, c.running),
             })
             .collect();

@@ -6,12 +6,14 @@ use std::collections::HashMap;
 
 use bollard::{
     ClientVersion, Docker,
+    container::LogOutput,
     models::{ContainerInspectResponse, ContainerSummary, ImageInspect, Network},
     query_parameters::{
         InspectContainerOptions, InspectImageOptions, ListContainersOptionsBuilder,
-        ListNetworksOptions,
+        ListNetworksOptions, LogsOptionsBuilder,
     },
 };
+use futures_util::{Stream, StreamExt, stream};
 use serde_json::json;
 
 use super::{ContainerNet, ContainerObs, DockerNetwork, DockerResult, normalize_mac};
@@ -120,6 +122,112 @@ pub async fn scan(cfg: &Config) -> Result<DockerResult, DockerError> {
     })
 }
 
+/// Longest log line sent to the browser.
+const MAX_LOG_LINE: usize = 4096;
+
+/// One line of a container's output, as streamed to the browser (never stored).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct LogLine {
+    /// RFC 3339 timestamp written by the Docker daemon.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ts: Option<String>,
+    /// stdout | stderr
+    pub stream: &'static str,
+    pub text: String,
+}
+
+/// Removes ANSI escape sequences and control characters (tabs kept), and caps the length.
+pub fn clean_log_text(s: &str) -> String {
+    let mut out = String::with_capacity(s.len().min(MAX_LOG_LINE));
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' {
+            // CSI: ESC [ params final-byte; other escapes: ESC + one char.
+            if chars.peek() == Some(&'[') {
+                chars.next();
+                for n in chars.by_ref() {
+                    if ('@'..='~').contains(&n) {
+                        break;
+                    }
+                }
+            } else {
+                chars.next();
+            }
+            continue;
+        }
+        if c == '\t' || !c.is_control() {
+            out.push(c);
+            if out.len() >= MAX_LOG_LINE {
+                break;
+            }
+        }
+    }
+    out
+}
+
+/// Splits one Docker log frame into lines; with `timestamps`, each line starts with an RFC 3339
+/// date followed by a space.
+pub fn frame_lines(stream: &'static str, frame: &[u8]) -> Vec<LogLine> {
+    String::from_utf8_lossy(frame)
+        .split('\n')
+        .map(|l| l.strip_suffix('\r').unwrap_or(l))
+        .filter(|l| !l.is_empty())
+        .map(|l| {
+            let (ts, text) = match l.split_once(' ') {
+                Some((t, rest)) if t.len() >= 20 && t.as_bytes()[4] == b'-' && t.contains('T') => {
+                    (Some(t.to_string()), rest)
+                }
+                _ => (None, l),
+            };
+            LogLine {
+                ts,
+                stream,
+                text: clean_log_text(text),
+            }
+        })
+        .collect()
+}
+
+/// Output of a container: the last `tail` lines, then new ones while `follow` is set.
+pub async fn log_stream(
+    cfg: &Config,
+    container: &str,
+    tail: u32,
+    follow: bool,
+) -> Result<impl Stream<Item = Result<LogLine, String>> + Send + 'static, DockerError> {
+    let (docker, target) = connect(cfg)?;
+    let docker = docker
+        .negotiate_version()
+        .await
+        .map_err(|e| DockerError::Unavailable(format!("{target} ({e})")))?;
+    let opts = LogsOptionsBuilder::default()
+        .follow(follow)
+        .stdout(true)
+        .stderr(true)
+        .timestamps(true)
+        .tail(&tail.to_string())
+        .build();
+    let s = docker.logs(container, Some(opts)).flat_map(|item| {
+        let lines: Vec<Result<LogLine, String>> = match item {
+            Ok(LogOutput::StdErr { message }) => frame_lines("stderr", &message)
+                .into_iter()
+                .map(Ok)
+                .collect(),
+            Ok(
+                LogOutput::StdOut { message }
+                | LogOutput::Console { message }
+                | LogOutput::StdIn { message },
+            ) => frame_lines("stdout", &message)
+                .into_iter()
+                .map(Ok)
+                .collect(),
+            Err(e) => vec![Err(e.to_string())],
+        };
+        stream::iter(lines)
+    });
+    Ok(s)
+}
+
 fn non_empty(s: Option<String>) -> Option<String> {
     s.filter(|v| !v.trim().is_empty())
 }
@@ -208,6 +316,7 @@ fn map_container(c: ContainerSummary) -> Option<ContainerObs> {
         compose_service: label("com.docker.compose.service"),
         published,
         details: serde_json::Value::Null,
+        links: super::docker_labels::links(&labels),
     })
 }
 
@@ -313,7 +422,9 @@ mod tests {
             "State": "running",
             "Labels": {
                 "com.docker.compose.project": "monitoring",
-                "com.docker.compose.service": "grafana"
+                "com.docker.compose.service": "grafana",
+                "traefik.http.routers.grafana.rule": "Host(`grafana.lan`)",
+                "dockpeek.tags": "monitoring"
             },
             "Ports": [
                 {"IP": "0.0.0.0", "PrivatePort": 3000, "PublicPort": 3000, "Type": "tcp"},
@@ -331,6 +442,8 @@ mod tests {
         .unwrap();
         let o = map_container(c).unwrap();
         assert_eq!(o.name, "grafana");
+        assert_eq!(o.links.traefik, ["http://grafana.lan"]);
+        assert_eq!(o.links.tags, ["monitoring"]);
         assert_eq!(o.status, "running");
         assert_eq!(o.compose_project.as_deref(), Some("monitoring"));
         assert_eq!(o.networks.len(), 1);
@@ -390,6 +503,25 @@ mod tests {
         assert_eq!(a["memory_limit"], 268435456);
         assert_eq!(a["restart_policy"], "unless-stopped");
         assert_eq!(a["user"], "root");
+    }
+
+    #[test]
+    fn splits_frames_and_cleans_lines() {
+        let lines = frame_lines(
+            "stdout",
+            b"2026-12-13T10:00:00.123456789Z \x1b[32mINFO\x1b[0m started\r\n2026-12-13T10:00:01Z second\ttab\x07\n",
+        );
+        assert_eq!(lines.len(), 2);
+        assert_eq!(
+            lines[0].ts.as_deref(),
+            Some("2026-12-13T10:00:00.123456789Z")
+        );
+        assert_eq!(lines[0].text, "INFO started");
+        assert_eq!(lines[1].text, "second\ttab");
+        let raw = frame_lines("stderr", b"no timestamp here");
+        assert_eq!(raw[0].ts, None);
+        assert_eq!(raw[0].text, "no timestamp here");
+        assert_eq!(clean_log_text(&"x".repeat(10_000)).len(), MAX_LOG_LINE);
     }
 
     #[tokio::test]

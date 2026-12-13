@@ -1273,6 +1273,7 @@ pub fn ingest_docker(
             "network_mode": c.network_mode,
             "base_image": c.base_image,
             "analysis": c.details,
+            "links": c.links,
         });
         tx.execute(
             "INSERT INTO devices (id, kind, name, image, os, os_family, status, meta, first_seen, last_seen)
@@ -1913,6 +1914,7 @@ mod tests {
             base_image: None,
             compose_project: Some("homelab".into()),
             compose_service: Some(name.into()),
+            links: Default::default(),
             published: vec![],
             details: serde_json::Value::Null,
         }

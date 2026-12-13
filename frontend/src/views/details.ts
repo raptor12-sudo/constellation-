@@ -1,4 +1,4 @@
-import { Boxes, Container, Info, Layers, Network, ScanSearch, Trash, X } from 'lucide';
+import { Boxes, Container, ExternalLink, Info, Layers, Network, ScanSearch, ScrollText, Trash, X } from 'lucide';
 import { api, ApiError } from '../api';
 import { ICONS, deviceVisual } from '../graph/icons';
 import { runningTypes, state, toggleGroup, update } from '../state';
@@ -10,6 +10,8 @@ import { confirmDialog } from './dialog';
 import { toast } from './toast';
 import { announcementsSection, historySection, isNew, notesEditor, quickActions, servicesSection } from './device-extras';
 import { alertItem, alertsFor } from './alerts';
+import { openContainerLogs } from './container-logs';
+import { dockerHostAddress, linksOf, portLinks, registryUrl } from '../util/docker';
 
 export function deviceIcon(d: Device, large = false): HTMLElement {
   const v = deviceVisual(d);
@@ -223,12 +225,19 @@ export function renderDetails(d: Device | undefined, onClose: () => void): HTMLE
       h('div', { style: 'min-width:0' }, h('h2', {}, deviceName(d)), h('div.sub', {}, statusBadge(d), typeLabel(d), d.hostname && d.hostname !== d.name ? h('span.mono', {}, d.hostname) : null)),
       h('button.btn.btn-ghost.btn-icon.btn-sm.close', { 'aria-label': 'Fermer les détails', onclick: onClose }, icon(X)),
     ),
-    h('div.details-actions', {}, scanBtn, forgetBtn),
+    h(
+      'div.details-actions',
+      {},
+      d.kind === 'container' ? h('button.btn', { onclick: () => openContainerLogs(d) }, icon(ScrollText), 'Journaux') : null,
+      scanBtn,
+      forgetBtn,
+    ),
     d.health?.alert ? deviceAlerts(d) : null,
     quickActions(d),
     d.role !== 'self' ? notesEditor(d) : null,
     h('section.section', {}, h('h3', {}, h('span', {}, `Interfaces (${d.interfaces.length})`)), ...ifaces),
     h('section.section', {}, h('h3', {}, h('span', {}, `Ports ouverts (${d.ports.length})`)), ports),
+    d.kind === 'container' ? containerAccess(d) : null,
     servicesSection(d),
     announcementsSection(d),
     h(
@@ -238,7 +247,7 @@ export function renderDetails(d: Device | undefined, onClose: () => void): HTMLE
       kv(
         d.kind === 'container'
           ? [
-              ['Image', h('span.mono', {}, d.image ?? '—')],
+              ['Image', imageCell(d.image)],
               ['Plateforme', d.os],
               ['Santé', str('health') ? h(`span.badge.${str('health') === 'healthy' ? 'ok' : str('health') === 'unhealthy' ? 'err' : 'warn'}`, {}, str('health') ?? '') : null],
               ['Projet', str('compose_project') ? h('button.link', { title: 'Voir le projet', onclick: () => update({ selected: groupIdOf(str('compose_project') ?? '') }) }, str('compose_project') ?? '') : null],
@@ -273,6 +282,35 @@ export function renderDetails(d: Device | undefined, onClose: () => void): HTMLE
   );
 }
 
+
+/** Image name, linked to its registry page when the registry is known. */
+export function imageCell(image: string | null): HTMLElement {
+  const url = registryUrl(image);
+  return url
+    ? h('a.mono', { href: url, target: '_blank', rel: 'noopener noreferrer', title: 'Ouvrir la page de l’image sur son registre', onclick: (e: Event) => e.stopPropagation() }, image ?? '')
+    : h('span.mono', {}, image ?? '—');
+}
+
+/** One-click access to a container: published ports, Traefik routes, its own link and tags. */
+function containerAccess(d: Device): HTMLElement | null {
+  const l = linksOf(d);
+  const ports = portLinks(d, dockerHostAddress(state.snapshot));
+  const ext = (url: string, label = url): HTMLElement =>
+    h('a.access-link', { href: url, target: '_blank', rel: 'noopener noreferrer', title: url }, icon(ExternalLink), h('span', {}, label));
+  const items = [
+    l.link ? ext(l.link, `${deviceName(d)} (lien)`) : null,
+    ...(l.traefik ?? []).map((u) => ext(u, u.replace(/^https?:\/\//, ''))),
+    ...ports.map((p) => (p.url ? ext(p.url, `:${p.label}`) : h('span.access-link.static', { title: p.title }, h('span', {}, p.label)))),
+  ].filter((x): x is HTMLElement => !!x);
+  if (!items.length && !l.tags?.length) return null;
+  return h(
+    'section.section',
+    {},
+    h('h3', {}, h('span', { title: 'Ports publiés, routes Traefik et libellés constellation.* / dockpeek.*' }, 'Accès')),
+    items.length ? h('div.access', {}, ...items) : null,
+    l.tags?.length ? h('div.tags', {}, ...l.tags.map((t) => h('span.tag', {}, t))) : null,
+  );
+}
 
 /** Live alerts of a device, loaded from the alert centre (cached per state version). */
 function deviceAlerts(d: Device): HTMLElement {

@@ -1,10 +1,12 @@
-import { ArrowDown, ArrowUp, ArrowUpDown, Boxes, ChevronDown, ChevronRight, SearchX } from 'lucide';
+import { ArrowDown, ArrowUp, ArrowUpDown, Boxes, ChevronDown, ChevronRight, ExternalLink, ScrollText, SearchX } from 'lucide';
 import { state, toggleGroup } from '../state';
 import type { Device, Iface, Net } from '../types';
 import { h, icon } from '../util/dom';
 import { deviceName, ifaceVendor, ipKey, isOnline, netLabel, portsSummary, timeAgo, typeLabel } from '../util/format';
 import { composeGroups, groupOfDevice, type ComposeGroup } from '../util/groups';
-import { deviceIcon, groupBadge, statusBadge } from './details';
+import { deviceIcon, groupBadge, imageCell, statusBadge } from './details';
+import { openContainerLogs } from './container-logs';
+import { containerSearchText, dockerHostAddress, linksOf, portLinks } from '../util/docker';
 import { certCountdown } from './device-extras';
 
 interface Row {
@@ -29,13 +31,98 @@ const COLS: { key: Col; label: string }[] = [
 ];
 
 let sort: { key: Col; dir: 1 | -1 } = { key: 'ip', dir: 1 };
-/** Interfaces (one row per interface) or web services (one row per web endpoint). */
-let mode: 'ifaces' | 'web' = 'ifaces';
+/** Interfaces (one row per interface), web services (one row per web endpoint) or containers. */
+let mode: 'ifaces' | 'web' | 'docker' = 'ifaces';
 
 function modeSwitch(root: HTMLElement, onOpen: (id: string) => void): HTMLElement {
   const b = (m: typeof mode, label: string): HTMLElement =>
     h('button', { 'aria-pressed': String(mode === m), onclick: () => ((mode = m), renderTable(root, onOpen)) }, label);
-  return h('div.segmented.table-mode', { role: 'group', 'aria-label': 'Vue du tableau' }, b('ifaces', 'Interfaces'), b('web', 'Services web'));
+  return h('div.segmented.table-mode', { role: 'group', 'aria-label': 'Vue du tableau' }, b('ifaces', 'Interfaces'), b('web', 'Services web'), b('docker', 'Conteneurs'));
+}
+
+/** Puts `text` in the toolbar search (used by tag chips). */
+function searchFor(text: string): void {
+  const input = document.querySelector<HTMLInputElement>('.toolbar input[type="search"]');
+  if (!input) return;
+  input.value = text;
+  input.dispatchEvent(new Event('input'));
+}
+
+const stop = (e: Event): void => e.stopPropagation();
+
+/** Containers with one-click access: published ports, Traefik routes, labels, logs. */
+function renderDocker(root: HTMLElement, onOpen: (id: string) => void): void {
+  const q = state.filters.query.trim().toLowerCase();
+  const snap = state.snapshot;
+  const host = dockerHostAddress(snap);
+  const all = (snap?.devices ?? []).filter((d) => d.kind === 'container');
+  const project = (d: Device): string => (typeof d.meta.compose_project === 'string' ? d.meta.compose_project : '');
+  const shown = all
+    .filter((d) => !q || `${deviceName(d)} ${project(d)} ${containerSearchText(d)} ${d.status}`.toLowerCase().includes(q))
+    .sort((a, b) => project(a).localeCompare(project(b)) || deviceName(a).localeCompare(deviceName(b)));
+  const running = all.filter(isOnline).length;
+  const body = h(
+    'tbody',
+    {},
+    shown.map((d) => {
+      const l = linksOf(d);
+      const ports = portLinks(d, host);
+      const name = l.link
+        ? h('a', { href: l.link, target: '_blank', rel: 'noopener noreferrer', onclick: stop, title: l.link }, deviceName(d))
+        : deviceName(d);
+      const link = (url: string, label: string): HTMLElement =>
+        h('a.access-link', { href: url, target: '_blank', rel: 'noopener noreferrer', title: url, onclick: stop }, icon(ExternalLink), h('span', {}, label));
+      return h(
+        'tr',
+        { class: isOnline(d) ? '' : 'off', tabindex: 0, onclick: () => onOpen(d.id), onkeydown: ((e: KeyboardEvent) => e.key === 'Enter' && onOpen(d.id)) as EventListener },
+        h(
+          'td',
+          {},
+          h(
+            'div.cell-name',
+            {},
+            deviceIcon(d),
+            h(
+              'div',
+              {},
+              h('div.t', {}, name),
+              l.tags?.length
+                ? h('div.tags', { style: 'margin-top:2px' }, ...l.tags.map((t) => h('button.tag', { title: `Filtrer sur « ${t} »`, onclick: (e: Event) => (stop(e), searchFor(t)) }, t)))
+                : null,
+            ),
+          ),
+        ),
+        h('td', {}, project(d) || '—'),
+        h('td', {}, imageCell(d.image)),
+        h('td', {}, statusBadge(d)),
+        h('td', {}, ports.length ? h('div.cell-links', {}, ...ports.map((p) => (p.url ? link(p.url, p.label) : h('span.access-link.static', { title: p.title }, h('span', {}, p.label))))) : '—'),
+        h('td', {}, l.traefik?.length ? h('div.cell-links', {}, ...l.traefik.map((u) => link(u, u.replace(/^https?:\/\//, '')))) : '—'),
+        h(
+          'td',
+          {},
+          h('button.btn.btn-ghost.btn-icon.btn-sm', { 'aria-label': `Journaux de ${deviceName(d)}`, title: 'Journaux en direct', onclick: (e: Event) => (stop(e), openContainerLogs(d)) }, icon(ScrollText)),
+        ),
+      );
+    }),
+  );
+  const empty = shown.length
+    ? null
+    : h('div.empty', {}, icon(SearchX), h('div', {}, all.length ? 'Aucun résultat pour cette recherche.' : 'Aucun conteneur : Docker est-il accessible ?'));
+  root.replaceChildren(
+    h('div.table-head-row', {}, modeSwitch(root, onOpen), h('span.hint', {}, `${running} en cours · ${all.length - running} arrêté${all.length - running > 1 ? 's' : ''}`)),
+    h(
+      'div.table-wrap',
+      {},
+      h(
+        'table.data',
+        {},
+        h('caption.sr-only', {}, 'Conteneurs Docker'),
+        h('thead', {}, h('tr', {}, ['Conteneur', 'Projet', 'Image', 'État', 'Ports publiés', 'Traefik', ''].map((l) => h('th', { scope: 'col' }, l)))),
+        body,
+      ),
+      empty,
+    ),
+  );
 }
 
 /** Inventory of web admin interfaces: URL, page title, server, certificate and its expiry. */
@@ -150,6 +237,7 @@ export function tableRows(): Row[] {
 
 export function renderTable(root: HTMLElement, onOpen: (id: string) => void): void {
   if (mode === 'web') return renderWeb(root, onOpen);
+  if (mode === 'docker') return renderDocker(root, onOpen);
   const rows = tableRows();
   const total = state.snapshot?.stats.interfaces ?? 0;
   const head = h(

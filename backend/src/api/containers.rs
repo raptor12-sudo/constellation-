@@ -1,0 +1,88 @@
+//! Container endpoints: live logs (`GET /api/devices/{id}/logs`, Server-Sent Events).
+//! Logs are streamed from the Docker API to the browser and never stored.
+
+use std::{convert::Infallible, time::Duration};
+
+use axum::{
+    extract::{Path, Query, State},
+    response::{
+        IntoResponse,
+        sse::{Event, KeepAlive, Sse},
+    },
+};
+use futures_util::{StreamExt, stream, stream::BoxStream};
+use serde::Deserialize;
+use serde_json::json;
+
+use super::AppState;
+use crate::{
+    error::{AppError, AppResult},
+    scan::{demo, docker},
+    store::query,
+};
+
+const DEFAULT_TAIL: u32 = 300;
+const MAX_TAIL: u32 = 5000;
+
+#[derive(Debug, Deserialize)]
+pub struct LogQuery {
+    tail: Option<u32>,
+    follow: Option<bool>,
+}
+
+fn line_event(l: &docker::LogLine) -> Event {
+    Event::default()
+        .event("line")
+        .data(serde_json::to_string(l).unwrap_or_default())
+}
+
+pub async fn logs(
+    State(st): State<AppState>,
+    Path(id): Path<String>,
+    Query(q): Query<LogQuery>,
+) -> AppResult<impl IntoResponse> {
+    let dev = st
+        .store
+        .call(move |c| query::get_device(c, &id))
+        .await?
+        .ok_or(AppError::NotFound)?;
+    if dev.kind != "container" {
+        return Err(AppError::BadRequest(
+            "les journaux ne concernent que les conteneurs".into(),
+        ));
+    }
+    let name = dev.name.clone().unwrap_or_else(|| dev.id.clone());
+    let tail = q.tail.unwrap_or(DEFAULT_TAIL).clamp(1, MAX_TAIL);
+    let follow = q.follow.unwrap_or(true);
+
+    let lines: BoxStream<'static, Result<Event, Infallible>> = if st.cfg.demo {
+        demo::container_logs(name, tail as usize, follow)
+            .map(|l| Ok(line_event(&l)))
+            .boxed()
+    } else {
+        let target = dev
+            .meta
+            .get("container_id")
+            .and_then(|v| v.as_str())
+            .map(String::from)
+            .unwrap_or(name);
+        let s = docker::log_stream(&st.cfg, &target, tail, follow)
+            .await
+            .map_err(|e| AppError::Conflict(e.to_string()))?;
+        s.map(|item| {
+            Ok(match item {
+                Ok(l) => line_event(&l),
+                Err(e) => Event::default()
+                    .event("error")
+                    .data(json!({ "error": e }).to_string()),
+            })
+        })
+        .boxed()
+    };
+    let end = stream::once(async { Ok(Event::default().event("end").data("{}")) });
+    Ok(Sse::new(lines.chain(end).boxed()).keep_alive(
+        KeepAlive::new()
+            .interval(Duration::from_secs(15))
+            .event(Event::default().event("ping").data("")),
+    ))
+}
