@@ -173,7 +173,9 @@ pub struct ContainerObs {
 
 #[derive(Debug, Clone, Default)]
 pub struct DockerResult {
-    /// Docker engine info, stored as `self.meta.docker`.
+    /// The daemon this result comes from.
+    pub host: crate::config::DockerHost,
+    /// Docker engine info, stored as `meta.docker` of the device running the daemon.
     pub info: serde_json::Value,
     pub networks: Vec<DockerNetwork>,
     pub containers: Vec<ContainerObs>,

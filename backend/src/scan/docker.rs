@@ -17,7 +17,7 @@ use futures_util::{Stream, StreamExt, stream};
 use serde_json::json;
 
 use super::{ContainerNet, ContainerObs, DockerNetwork, DockerResult, normalize_mac};
-use crate::config::Config;
+use crate::config::DockerHost;
 
 /// Seconds before a Docker API request is abandoned.
 const TIMEOUT_SECS: u64 = 15;
@@ -38,11 +38,8 @@ pub enum DockerError {
     Other(#[from] anyhow::Error),
 }
 
-fn connect(cfg: &Config) -> Result<(Docker, String), DockerError> {
-    let target = cfg
-        .docker_host
-        .clone()
-        .unwrap_or_else(|| "unix:///var/run/docker.sock".into());
+fn connect(host: &DockerHost) -> Result<(Docker, String), DockerError> {
+    let target = host.url.clone();
     let docker = if target.starts_with("tcp://") || target.starts_with("http://") {
         Docker::connect_with_http(&target, TIMEOUT_SECS, BASE_API)
     } else {
@@ -52,8 +49,8 @@ fn connect(cfg: &Config) -> Result<(Docker, String), DockerError> {
     Ok((docker, target))
 }
 
-pub async fn scan(cfg: &Config) -> Result<DockerResult, DockerError> {
-    let (docker, target) = connect(cfg)?;
+pub async fn scan(host: &DockerHost) -> Result<DockerResult, DockerError> {
+    let (docker, target) = connect(host)?;
     let docker = docker
         .negotiate_version()
         .await
@@ -108,6 +105,7 @@ pub async fn scan(cfg: &Config) -> Result<DockerResult, DockerError> {
     }
 
     Ok(DockerResult {
+        host: host.clone(),
         info: json!({
             "name": info.name,
             "operating_system": info.operating_system,
@@ -190,12 +188,12 @@ pub fn frame_lines(stream: &'static str, frame: &[u8]) -> Vec<LogLine> {
 
 /// Output of a container: the last `tail` lines, then new ones while `follow` is set.
 pub async fn log_stream(
-    cfg: &Config,
+    host: &DockerHost,
     container: &str,
     tail: u32,
     follow: bool,
 ) -> Result<impl Stream<Item = Result<LogLine, String>> + Send + 'static, DockerError> {
-    let (docker, target) = connect(cfg)?;
+    let (docker, target) = connect(host)?;
     let docker = docker
         .negotiate_version()
         .await
@@ -526,8 +524,13 @@ mod tests {
 
     #[tokio::test]
     async fn missing_socket_is_unavailable() {
-        let mut cfg = Config::from_lookup(|_| None).unwrap();
-        cfg.docker_host = Some("unix:///nonexistent/docker.sock".into());
-        assert!(matches!(scan(&cfg).await, Err(DockerError::Unavailable(_))));
+        let host = DockerHost {
+            url: "unix:///nonexistent/docker.sock".into(),
+            ..Default::default()
+        };
+        assert!(matches!(
+            scan(&host).await,
+            Err(DockerError::Unavailable(_))
+        ));
     }
 }

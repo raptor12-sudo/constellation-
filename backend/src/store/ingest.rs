@@ -560,6 +560,43 @@ pub(super) fn refresh_derived(tx: &Transaction) -> rusqlite::Result<()> {
     Ok(())
 }
 
+/// Inventory device running a remote Docker daemon: matched on the IP or host name of its URL,
+/// then on its public host name.
+fn docker_anchor(
+    tx: &Transaction,
+    host: &crate::config::DockerHost,
+) -> rusqlite::Result<Option<String>> {
+    for name in [host.url_host(), host.public_hostname.as_deref()]
+        .into_iter()
+        .flatten()
+    {
+        let found = if name.parse::<Ipv4Addr>().is_ok() {
+            tx.query_row(
+                "SELECT i.device_id FROM interfaces i JOIN devices d ON d.id = i.device_id
+                 WHERE i.ip = ?1 AND d.kind = 'host'
+                 ORDER BY (i.status = 'online') DESC, i.last_seen DESC LIMIT 1",
+                [name],
+                |r| r.get(0),
+            )
+            .optional()?
+        } else {
+            tx.query_row(
+                "SELECT id FROM devices WHERE kind = 'host'
+                   AND (lower(hostname) = lower(?1) OR lower(hostname) LIKE lower(?1) || '.%'
+                        OR lower(name) = lower(?1))
+                 ORDER BY last_seen DESC LIMIT 1",
+                [name],
+                |r| r.get(0),
+            )
+            .optional()?
+        };
+        if found.is_some() {
+            return Ok(found);
+        }
+    }
+    Ok(None)
+}
+
 fn device_name(tx: &Transaction, id: &str) -> rusqlite::Result<String> {
     tx.query_row(
         "SELECT COALESCE(name, id) FROM devices WHERE id = ?1",
@@ -1155,31 +1192,65 @@ pub fn ingest_docker(
 ) -> anyhow::Result<DockerSummary> {
     let tx = conn.transaction()?;
     let mut summary = DockerSummary::default();
+    let host = &r.host;
+    let prefix = host.id_prefix();
+    let local_daemon = host.is_local();
 
-    // Rule 4: self carries the Docker host info.
+    // Rule 4: the device running the daemon carries its info. A local daemon is `self`; a
+    // remote one is the LAN device at the address of its URL, when the inventory knows it.
     let docker_name = r.info.get("name").and_then(Value::as_str);
-    upsert_self(
-        &tx,
-        local.and_then(|l| l.hostname.as_deref()).or(docker_name),
-        now,
-    )?;
-    let meta: String = tx.query_row("SELECT meta FROM devices WHERE id = 'self'", [], |r| {
-        r.get(0)
-    })?;
-    let mut meta: Value = serde_json::from_str(&meta).unwrap_or_else(|_| json!({}));
-    if !meta.is_object() {
-        meta = json!({});
+    let anchor: Option<String> = if local_daemon {
+        upsert_self(
+            &tx,
+            local.and_then(|l| l.hostname.as_deref()).or(docker_name),
+            now,
+        )?;
+        Some(SELF_ID.into())
+    } else {
+        docker_anchor(&tx, host)?
+    };
+    if let Some(a) = &anchor {
+        let meta: String =
+            tx.query_row("SELECT meta FROM devices WHERE id = ?1", [a], |r| r.get(0))?;
+        let mut meta: Value = serde_json::from_str(&meta).unwrap_or_else(|_| json!({}));
+        if !meta.is_object() {
+            meta = json!({});
+        }
+        meta["docker"] = r.info.clone();
+        tx.execute(
+            "UPDATE devices SET meta = ?1 WHERE id = ?2",
+            params![meta.to_string(), a],
+        )?;
     }
-    meta["docker"] = r.info.clone();
-    tx.execute(
-        "UPDATE devices SET meta = ?1 WHERE id = 'self'",
-        [meta.to_string()],
-    )?;
+    // Where the published ports of this daemon are reached from the browser.
+    let address = host.public_hostname.clone().or_else(|| {
+        (!local_daemon)
+            .then(|| host.url_host().map(String::from))
+            .flatten()
+    });
+    let host_meta = json!({
+        "key": host.key,
+        "name": host.name.as_deref().or(docker_name),
+        "address": address,
+        "anchor": anchor,
+    });
+    let net_meta = |extra: Value| {
+        let mut m = json!({
+            "docker_host": host.key,
+            "docker_host_name": host.name.as_deref().or(docker_name),
+            "anchor": anchor,
+        });
+        if let (Some(m), Some(e)) = (m.as_object_mut(), extra.as_object()) {
+            m.extend(e.clone());
+        }
+        m
+    };
 
     // Networks
+    let host_net = docker_network_id(&format!("{prefix}host"));
     let mut keep_nets: HashSet<String> = HashSet::new();
     for n in r.networks.iter().filter(|n| n.name != "none") {
-        let id = docker_network_id(&n.name);
+        let id = docker_network_id(&format!("{prefix}{}", n.name));
         upsert_network(
             &tx,
             &id,
@@ -1188,7 +1259,7 @@ pub fn ingest_docker(
             n.cidr.as_deref(),
             n.driver.as_deref(),
             n.gateway.as_deref(),
-            &json!({ "internal": n.internal }),
+            &net_meta(json!({ "internal": n.internal })),
             now,
         )?;
         keep_nets.insert(id);
@@ -1197,24 +1268,34 @@ pub fn ingest_docker(
         .containers
         .iter()
         .any(|c| c.network_mode.as_deref() == Some("host"));
-    if needs_host && !keep_nets.contains("docker:host") {
+    if needs_host && !keep_nets.contains(&host_net) {
         upsert_network(
             &tx,
-            "docker:host",
+            &host_net,
             "docker",
             Some("host"),
             None,
             Some("host"),
             None,
-            &json!({}),
+            &net_meta(json!({})),
             now,
         )?;
-        keep_nets.insert("docker:host".into());
+        keep_nets.insert(host_net.clone());
     }
+    // Only this daemon's networks and containers are pruned; rows written before multi-host
+    // support have no `docker_host` and belong to the primary daemon.
+    let owned = |col: &str| {
+        format!(
+            "(json_extract(meta, '{col}') = ?1 OR (?2 AND json_extract(meta, '{col}') IS NULL))"
+        )
+    };
     {
         let existing: Vec<String> = tx
-            .prepare("SELECT id FROM networks WHERE kind = 'docker'")?
-            .query_map([], |r| r.get(0))?
+            .prepare(&format!(
+                "SELECT id FROM networks WHERE kind = 'docker' AND {}",
+                owned("$.docker_host")
+            ))?
+            .query_map(params![host.key, host.primary], |r| r.get(0))?
             .collect::<Result<_, _>>()?;
         for id in existing.iter().filter(|id| !keep_nets.contains(*id)) {
             tx.execute("DELETE FROM networks WHERE id = ?1", [id])?;
@@ -1222,15 +1303,28 @@ pub fn ingest_docker(
     }
     summary.networks = keep_nets.len();
 
-    let self_ip: Option<String> = match local.and_then(LocalInfo::primary_ip) {
-        Some(ip) => Some(ip.to_string()),
-        None => tx
+    // Address of host-mode containers: the address of the machine running the daemon.
+    let local_ip = if local_daemon {
+        local
+            .and_then(LocalInfo::primary_ip)
+            .map(|ip| ip.to_string())
+    } else {
+        None
+    };
+    let host_ip: Option<String> = match (local_ip, &anchor) {
+        (Some(ip), _) => Some(ip),
+        (None, Some(a)) => tx
             .query_row(
-                "SELECT ip FROM interfaces WHERE device_id = 'self' AND ip IS NOT NULL ORDER BY id LIMIT 1",
-                [],
+                "SELECT ip FROM interfaces WHERE device_id = ?1 AND ip IS NOT NULL
+                 ORDER BY (status = 'online') DESC, id LIMIT 1",
+                [a],
                 |r| r.get(0),
             )
             .optional()?,
+        (None, None) => host
+            .url_host()
+            .filter(|h| h.parse::<Ipv4Addr>().is_ok())
+            .map(String::from),
     };
 
     // Containers (rules 3, 5, 8)
@@ -1238,7 +1332,7 @@ pub fn ingest_docker(
     let mut ctr_ips: HashSet<String> = HashSet::new();
     let mut ctr_macs: HashSet<String> = HashSet::new();
     for c in &r.containers {
-        let id = format!("ctr:{}", c.name);
+        let id = format!("ctr:{prefix}{}", c.name);
         let existed = device_exists(&tx, &id)?;
         let prev_status: Option<String> = tx
             .query_row("SELECT status FROM devices WHERE id = ?1", [&id], |r| {
@@ -1274,6 +1368,7 @@ pub fn ingest_docker(
             "base_image": c.base_image,
             "analysis": c.details,
             "links": c.links,
+            "docker_host": host_meta,
         });
         tx.execute(
             "INSERT INTO devices (id, kind, name, image, os, os_family, status, meta, first_seen, last_seen)
@@ -1294,8 +1389,8 @@ pub fn ingest_docker(
                 &tx,
                 &IfaceIn {
                     device: &id,
-                    network: "docker:host",
-                    ip: self_ip.as_deref(),
+                    network: &host_net,
+                    ip: host_ip.as_deref(),
                     ipv6: None,
                     mac: None,
                     vendor: None,
@@ -1307,7 +1402,7 @@ pub fn ingest_docker(
             )?;
         } else {
             for n in c.networks.iter().filter(|n| n.network != "none") {
-                let net_id = docker_network_id(&n.network);
+                let net_id = docker_network_id(&format!("{prefix}{}", n.network));
                 if !keep_nets.contains(&net_id) {
                     upsert_network(
                         &tx,
@@ -1317,7 +1412,7 @@ pub fn ingest_docker(
                         None,
                         None,
                         None,
-                        &json!({}),
+                        &net_meta(json!({})),
                         now,
                     )?;
                     keep_nets.insert(net_id.clone());
@@ -1337,8 +1432,11 @@ pub fn ingest_docker(
                     },
                     now,
                 )?;
-                ctr_ips.extend(n.ip.clone());
-                ctr_macs.extend(n.mac.clone());
+                // Rule 6 only for local containers: remote bridge addresses are not on this LAN.
+                if local_daemon {
+                    ctr_ips.extend(n.ip.clone());
+                    ctr_macs.extend(n.mac.clone());
+                }
             }
         }
         if c.status == "running" {
@@ -1357,8 +1455,11 @@ pub fn ingest_docker(
     summary.containers = r.containers.len();
     {
         let existing: Vec<String> = tx
-            .prepare("SELECT id FROM devices WHERE kind = 'container'")?
-            .query_map([], |r| r.get(0))?
+            .prepare(&format!(
+                "SELECT id FROM devices WHERE kind = 'container' AND {}",
+                owned("$.docker_host.key")
+            ))?
+            .query_map(params![host.key, host.primary], |r| r.get(0))?
             .collect::<Result<_, _>>()?;
         for id in existing.iter().filter(|id| !keep_ctrs.contains(*id)) {
             tx.execute("DELETE FROM devices WHERE id = ?1", [id])?;
@@ -1932,6 +2033,7 @@ mod tests {
 
     fn docker_result(containers: Vec<ContainerObs>) -> DockerResult {
         DockerResult {
+            host: Default::default(),
             info: json!({ "name": "pi5", "server_version": "29.1" }),
             networks: vec![
                 dnet("bridge", "172.17.0.0/16"),
@@ -1941,6 +2043,71 @@ mod tests {
             ],
             containers,
         }
+    }
+
+    #[test]
+    fn each_docker_host_prunes_only_its_own_containers() {
+        let mut c = db();
+        let primary = docker_result(vec![container(
+            "grafana",
+            "a1",
+            &[("bridge", "172.17.0.3", "02:42:ac:11:00:03")],
+        )]);
+        ingest_docker(&mut c, &primary, None, 100).unwrap();
+        let mut remote = docker_result(vec![container(
+            "grafana",
+            "b1",
+            &[("bridge", "172.17.0.3", "02:42:ac:11:00:03")],
+        )]);
+        remote.host = crate::config::DockerHost {
+            key: "h2".into(),
+            url: "tcp://192.0.2.50:2375".into(),
+            name: Some("vps".into()),
+            public_hostname: None,
+            primary: false,
+        };
+        ingest_docker(&mut c, &remote, None, 110).unwrap();
+        let ids = |c: &Connection| -> Vec<String> {
+            c.prepare("SELECT id FROM devices WHERE kind = 'container' ORDER BY id")
+                .unwrap()
+                .query_map([], |r| r.get(0))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap()
+        };
+        // Same name on two daemons: two containers, two bridge networks.
+        assert_eq!(ids(&c), ["ctr:grafana", "ctr:h2/grafana"]);
+        assert_eq!(
+            count(
+                &c,
+                "SELECT COUNT(*) FROM networks WHERE id IN ('docker:bridge', 'docker:h2/bridge')"
+            ),
+            2
+        );
+        // The remote daemon now runs nothing: only its own rows go.
+        remote.containers.clear();
+        remote.networks.clear();
+        ingest_docker(&mut c, &remote, None, 120).unwrap();
+        assert_eq!(ids(&c), ["ctr:grafana"]);
+        assert_eq!(
+            count(
+                &c,
+                "SELECT COUNT(*) FROM networks WHERE id LIKE 'docker:h2/%'"
+            ),
+            0
+        );
+        assert_eq!(
+            count(
+                &c,
+                "SELECT COUNT(*) FROM networks WHERE id = 'docker:bridge'"
+            ),
+            1
+        );
+        // And the primary daemon does not touch the remote rows either.
+        remote.containers = vec![container("redis", "b2", &[])];
+        ingest_docker(&mut c, &remote, None, 130).unwrap();
+        ingest_docker(&mut c, &primary, None, 140).unwrap();
+        assert_eq!(ids(&c), ["ctr:grafana", "ctr:h2/redis"]);
     }
 
     #[test]

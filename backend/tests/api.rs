@@ -100,9 +100,9 @@ async fn demo_full_scan_populates_state() {
         .filter(|d| d["kind"] == "container")
         .collect();
     assert_eq!(hosts.len(), 14, "13 demo devices + self");
-    assert_eq!(ctrs.len(), 8);
+    assert_eq!(ctrs.len(), 11, "8 on this machine + 3 on the NAS daemon");
     assert_eq!(s["stats"]["hosts"], 14);
-    assert_eq!(s["stats"]["containers"], 8);
+    assert_eq!(s["stats"]["containers"], 11);
     assert!(s["stats"]["open_ports"].as_u64().unwrap() > 30);
 
     // Networks: the LAN and the Docker networks.
@@ -118,9 +118,27 @@ async fn demo_full_scan_populates_state() {
         "docker:proxy",
         "docker:monitoring",
         "docker:host",
+        "docker:h1/media",
+        "docker:h1/bridge",
     ] {
         assert!(nets.contains(&n), "{n} missing");
     }
+
+    // The second daemon: prefixed ids, attached to the NAS found in the inventory.
+    let jellyfin = ctrs.iter().find(|d| d["id"] == "ctr:h1/jellyfin").unwrap();
+    let nas_id = hosts.iter().find(|d| d["name"] == "nas").unwrap()["id"].clone();
+    assert_eq!(jellyfin["meta"]["docker_host"]["name"], "nas");
+    assert_eq!(jellyfin["meta"]["docker_host"]["address"], "10.10.20.10");
+    assert_eq!(jellyfin["meta"]["docker_host"]["anchor"], nas_id);
+    let media = s["networks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["id"] == "docker:h1/media")
+        .unwrap();
+    assert_eq!(media["meta"]["anchor"], nas_id);
+    let grafana = ctrs.iter().find(|d| d["id"] == "ctr:grafana").unwrap();
+    assert_eq!(grafana["meta"]["docker_host"]["anchor"], "self");
 
     // A container on 3 networks has 3 interfaces with distinct IPs and MACs.
     let omada = ctrs

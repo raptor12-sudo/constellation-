@@ -750,9 +750,14 @@ pub fn deep_targets(
     with_containers: bool,
 ) -> anyhow::Result<Vec<std::net::Ipv4Addr>> {
     let mut st = c.prepare(
+        // Containers of a remote daemon sit on bridges of another machine: not reachable, not
+        // in scope. Host-mode interfaces carry the IP of their host, already a target.
         "SELECT DISTINCT i.ip FROM interfaces i JOIN devices d ON d.id = i.device_id
-         WHERE i.status = 'online' AND i.ip IS NOT NULL AND i.network_id != 'docker:host'
-           AND (d.kind = 'host' OR ?1)",
+         WHERE i.status = 'online' AND i.ip IS NOT NULL
+           AND i.network_id != 'docker:host' AND i.network_id NOT LIKE 'docker:%/host'
+           AND (d.kind = 'host'
+                OR (?1 AND (json_extract(d.meta, '$.docker_host') IS NULL
+                            OR json_extract(d.meta, '$.docker_host.anchor') = 'self')))",
     )?;
     let mut ips: Vec<std::net::Ipv4Addr> = st
         .query_map([with_containers], |r| r.get::<_, String>(0))?

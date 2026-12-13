@@ -66,7 +66,19 @@ pub async fn logs(
             .and_then(|v| v.as_str())
             .map(String::from)
             .unwrap_or(name);
-        let s = docker::log_stream(&st.cfg, &target, tail, follow)
+        let key = dev
+            .meta
+            .pointer("/docker_host/key")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let host = st
+            .cfg
+            .docker_hosts
+            .iter()
+            .find(|h| h.key == key)
+            .or_else(|| st.cfg.docker_hosts.iter().find(|h| h.primary))
+            .ok_or_else(|| AppError::Conflict("aucun hôte Docker configuré".into()))?;
+        let s = docker::log_stream(host, &target, tail, follow)
             .await
             .map_err(|e| AppError::Conflict(e.to_string()))?;
         s.map(|item| {

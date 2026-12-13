@@ -202,7 +202,21 @@ changent aussi **depuis l'interface** (roue dentée), sans redémarrer.
 - `DEEPSCAN_ARGS` : arguments nmap personnalisés (les options qui écrivent des fichiers et les
   scripts NSE sont refusées)
 - `DEEPSCAN_CONTAINERS` : scanner aussi les conteneurs *(défaut : `true`)*
-- `DOCKER_HOST` : socket Docker à utiliser
+- `DOCKER_HOST` : socket Docker à utiliser *(défaut : `unix:///var/run/docker.sock`)*
+- `DOCKER_HOST_NAME`, `DOCKER_HOST_PUBLIC_HOSTNAME` : nom affiché de cet hôte Docker et adresse
+  utilisée dans les liens vers ses ports publiés *(défaut : nom donné par Docker, IP de la machine)*
+
+**Plusieurs hôtes Docker** *(mêmes variables que dockpeek)* : chaque hôte distant n'a besoin que
+de l'API Docker exposée en TCP, de préférence derrière un *socket proxy* en lecture seule
+(`CONTAINERS=1`, `NETWORKS=1`, `IMAGES=1`, `INFO=1`, `PING=1`, `VERSION=1`).
+
+- `DOCKER_HOST_N_URL` : adresse de l'hôte n° N (1 à 32), par exemple `tcp://192.168.1.100:2375`
+- `DOCKER_HOST_N_NAME` : nom affiché *(défaut : nom donné par Docker)*
+- `DOCKER_HOST_N_PUBLIC_HOSTNAME` : nom ou IP utilisé dans les liens *(défaut : l'adresse de l'URL)*
+
+Si seuls des `DOCKER_HOST_N_URL` sont définis, le socket local n'est pas lu en plus. Les
+conteneurs d'un hôte distant sont rattachés sur la carte à l'appareil qui a son adresse ; ils ne
+sont pas analysés par nmap (leurs réseaux internes ne sont pas sur votre LAN).
 - `STALE_DAYS` : nombre de jours avant d'oublier un appareil disparu *(défaut : `7`)*
 - `LAN_DISCOVERY` : interroger mDNS (Bonjour) et SSDP (UPnP) après chaque scan rapide, sur les
   interfaces des sous-réseaux autorisés uniquement *(défaut : `true`)*. Les réponses arrivent en
@@ -505,6 +519,7 @@ curl -N "http://localhost:8080/api/events?token=$TOKEN"
 - [x] Vue Conteneurs : accès en un clic aux ports publiés, routes Traefik, lien vers le registre de l'image
 - [x] Journaux des conteneurs en direct (filtre, pause, téléchargement)
 - [x] Libellés `constellation.*` (compatibles `dockpeek.*`) : lien, https, ports, étiquettes, plages de ports
+- [x] Plusieurs hôtes Docker (`DOCKER_HOST_N_URL`, socket proxy), rattachés à leur machine sur la carte
 - [ ] Événements Docker en temps réel
 - [ ] Image Docker et `docker compose`
 - [ ] Regroupement des appareils hors ligne sur la carte

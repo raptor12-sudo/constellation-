@@ -6,7 +6,7 @@ import { deviceName, ifaceVendor, ipKey, isOnline, netLabel, portsSummary, timeA
 import { composeGroups, groupOfDevice, type ComposeGroup } from '../util/groups';
 import { deviceIcon, groupBadge, imageCell, statusBadge } from './details';
 import { openContainerLogs } from './container-logs';
-import { containerSearchText, dockerHostAddress, linksOf, portLinks } from '../util/docker';
+import { containerSearchText, dockerHostAddress, dockerHostName, hostMetaOf, linksOf, portLinks } from '../util/docker';
 import { certCountdown } from './device-extras';
 
 interface Row {
@@ -54,19 +54,20 @@ const stop = (e: Event): void => e.stopPropagation();
 function renderDocker(root: HTMLElement, onOpen: (id: string) => void): void {
   const q = state.filters.query.trim().toLowerCase();
   const snap = state.snapshot;
-  const host = dockerHostAddress(snap);
   const all = (snap?.devices ?? []).filter((d) => d.kind === 'container');
+  const hostKeys = new Set(all.map((d) => hostMetaOf(d)?.key ?? 'local'));
+  const multi = hostKeys.size > 1;
   const project = (d: Device): string => (typeof d.meta.compose_project === 'string' ? d.meta.compose_project : '');
   const shown = all
     .filter((d) => !q || `${deviceName(d)} ${project(d)} ${containerSearchText(d)} ${d.status}`.toLowerCase().includes(q))
-    .sort((a, b) => project(a).localeCompare(project(b)) || deviceName(a).localeCompare(deviceName(b)));
+    .sort((a, b) => (multi ? dockerHostName(a).localeCompare(dockerHostName(b)) : 0) || project(a).localeCompare(project(b)) || deviceName(a).localeCompare(deviceName(b)));
   const running = all.filter(isOnline).length;
   const body = h(
     'tbody',
     {},
     shown.map((d) => {
       const l = linksOf(d);
-      const ports = portLinks(d, host);
+      const ports = portLinks(d, dockerHostAddress(snap, d));
       const name = l.link
         ? h('a', { href: l.link, target: '_blank', rel: 'noopener noreferrer', onclick: stop, title: l.link }, deviceName(d))
         : deviceName(d);
@@ -92,6 +93,7 @@ function renderDocker(root: HTMLElement, onOpen: (id: string) => void): void {
             ),
           ),
         ),
+        multi ? h('td', {}, dockerHostName(d)) : null,
         h('td', {}, project(d) || '—'),
         h('td', {}, imageCell(d.image)),
         h('td', {}, statusBadge(d)),
@@ -109,7 +111,7 @@ function renderDocker(root: HTMLElement, onOpen: (id: string) => void): void {
     ? null
     : h('div.empty', {}, icon(SearchX), h('div', {}, all.length ? 'Aucun résultat pour cette recherche.' : 'Aucun conteneur : Docker est-il accessible ?'));
   root.replaceChildren(
-    h('div.table-head-row', {}, modeSwitch(root, onOpen), h('span.hint', {}, `${running} en cours · ${all.length - running} arrêté${all.length - running > 1 ? 's' : ''}`)),
+    h('div.table-head-row', {}, modeSwitch(root, onOpen), h('span.hint', {}, `${running} en cours · ${all.length - running} arrêté${all.length - running > 1 ? 's' : ''}${multi ? ` · ${hostKeys.size} hôtes Docker` : ''}`)),
     h(
       'div.table-wrap',
       {},
@@ -117,7 +119,7 @@ function renderDocker(root: HTMLElement, onOpen: (id: string) => void): void {
         'table.data',
         {},
         h('caption.sr-only', {}, 'Conteneurs Docker'),
-        h('thead', {}, h('tr', {}, ['Conteneur', 'Projet', 'Image', 'État', 'Ports publiés', 'Traefik', ''].map((l) => h('th', { scope: 'col' }, l)))),
+        h('thead', {}, h('tr', {}, ['Conteneur', ...(multi ? ['Hôte'] : []), 'Projet', 'Image', 'État', 'Ports publiés', 'Traefik', ''].map((l) => h('th', { scope: 'col' }, l)))),
         body,
       ),
       empty,

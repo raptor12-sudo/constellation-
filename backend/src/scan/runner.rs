@@ -15,7 +15,7 @@ use ipnet::Ipv4Net;
 use tokio::{sync::RwLock, task::JoinSet};
 
 use super::{
-    DeepResult, FastResult, LocalInfo, ScanType, announce, arp,
+    DeepResult, DockerResult, FastResult, LocalInfo, ScanType, announce, arp,
     demo::DemoNet,
     docker::{self, DockerError},
     netinfo, nmap, omada, probes,
@@ -127,6 +127,8 @@ pub struct Runner {
     /// Last Omada status line, so a scan only logs when it changes.
     omada_last: Mutex<String>,
     docker_unavailable: AtomicBool,
+    /// Docker hosts whose last scan failed (logged once until they come back).
+    docker_down: Mutex<HashSet<String>>,
     nonroot_warned: AtomicBool,
     /// UPnP device descriptions already fetched.
     upnp_cache: announce::DescCache,
@@ -167,6 +169,7 @@ impl Runner {
             last_warnings: Mutex::new(Vec::new()),
             omada_last: Mutex::new(String::new()),
             docker_unavailable: AtomicBool::new(false),
+            docker_down: Mutex::new(HashSet::new()),
             nonroot_warned: AtomicBool::new(false),
             upnp_cache: announce::DescCache::default(),
             cfg,
@@ -729,53 +732,107 @@ impl Runner {
     }
 
     async fn run_docker(&self) -> anyhow::Result<Outcome> {
-        let dr = if self.demo.is_some() {
+        let mut results: Vec<DockerResult> = Vec::new();
+        let mut down: Vec<String> = Vec::new();
+        let mut failure: Option<anyhow::Error> = None;
+        if self.demo.is_some() {
             self.pace().await;
-            self.with_demo(DemoNet::docker)
-                .unwrap_or_else(|| Ok(Default::default()))?
+            results = self
+                .with_demo(DemoNet::docker_hosts)
+                .unwrap_or_else(|| Ok(Vec::new()))?;
         } else {
-            match docker::scan(&self.cfg).await {
-                Ok(r) => {
-                    self.docker_unavailable.store(false, Ordering::Relaxed);
-                    r
-                }
-                Err(DockerError::Unavailable(msg)) => {
-                    if !self.docker_unavailable.swap(true, Ordering::Relaxed) {
-                        self.store
-                            .log(
-                                &self.bus,
-                                "warn",
-                                "docker",
-                                format!("Docker indisponible ({msg}) : scan Docker désactivé"),
-                            )
-                            .await;
+            let several = self.cfg.docker_hosts.len() > 1;
+            for host in &self.cfg.docker_hosts {
+                let label = host
+                    .name
+                    .clone()
+                    .unwrap_or_else(|| host.url_host().unwrap_or(&host.key).to_string());
+                match docker::scan(host).await {
+                    Ok(r) => {
+                        if let Ok(mut d) = self.docker_down.lock() {
+                            d.remove(&host.key);
+                        }
+                        results.push(r);
                     }
-                    return Ok(Outcome {
-                        status: "skipped",
-                        summary: "Docker indisponible".into(),
-                    });
+                    Err(e) => {
+                        let first = self
+                            .docker_down
+                            .lock()
+                            .map(|mut d| d.insert(host.key.clone()))
+                            .unwrap_or(false);
+                        if first {
+                            let msg = match &e {
+                                DockerError::Unavailable(m) => {
+                                    if several {
+                                        format!("Docker indisponible sur {label} ({m})")
+                                    } else {
+                                        format!("Docker indisponible ({m}) : scan Docker désactivé")
+                                    }
+                                }
+                                DockerError::Other(err) => {
+                                    format!("Lecture de Docker sur {label} impossible : {err:#}")
+                                }
+                            };
+                            self.store.log(&self.bus, "warn", "docker", msg).await;
+                        }
+                        if let DockerError::Other(err) = e {
+                            failure = Some(err);
+                        }
+                        down.push(label);
+                    }
                 }
-                Err(DockerError::Other(e)) => return Err(e),
             }
-        };
-        let local = self.local.lock().ok().and_then(|l| l.clone());
-        let sum = self
-            .store
-            .call(move |c| ingest::ingest_docker(c, &dr, local.as_ref(), now()))
-            .await?;
-        for d in &sum.new_devices {
-            self.store
-                .log(
-                    &self.bus,
-                    "info",
-                    "docker",
-                    format!("Nouveau conteneur : {}", d.name),
-                )
-                .await;
+        }
+        self.docker_unavailable
+            .store(results.is_empty() && failure.is_none(), Ordering::Relaxed);
+        if results.is_empty() {
+            if let Some(e) = failure {
+                return Err(e);
+            }
+            return Ok(Outcome {
+                status: "skipped",
+                summary: "Docker indisponible".into(),
+            });
+        }
+        let several = results.len() + down.len() > 1;
+        let mut texts = Vec::new();
+        for dr in results {
+            let label = dr
+                .host
+                .name
+                .clone()
+                .or_else(|| {
+                    dr.info
+                        .get("name")
+                        .and_then(|v| v.as_str())
+                        .map(String::from)
+                })
+                .unwrap_or_else(|| dr.host.key.clone());
+            let local = self.local.lock().ok().and_then(|l| l.clone());
+            let sum = self
+                .store
+                .call(move |c| ingest::ingest_docker(c, &dr, local.as_ref(), now()))
+                .await?;
+            for d in &sum.new_devices {
+                let msg = if several {
+                    format!("Nouveau conteneur : {} (sur {label})", d.name)
+                } else {
+                    format!("Nouveau conteneur : {}", d.name)
+                };
+                self.store.log(&self.bus, "info", "docker", msg).await;
+            }
+            texts.push(if several {
+                format!("{label} : {}", sum.text())
+            } else {
+                sum.text()
+            });
+        }
+        if !down.is_empty() {
+            texts.push(format!("indisponible : {}", down.join(", ")));
         }
         Ok(Outcome {
             status: "done",
-            summary: sum.text(),
+            summary: texts.join(" · "),
         })
     }
 }

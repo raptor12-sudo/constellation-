@@ -2,7 +2,7 @@ import cytoscape from 'cytoscape';
 import fcose from 'cytoscape-fcose';
 import type { Filters, MapMode } from '../state';
 import type { Device, Health, Severity, StateSnapshot } from '../types';
-import { deviceName, isOnline, isUnhealthy, primaryIp } from '../util/format';
+import { deviceName, isOnline, isUnhealthy, netLabel, primaryIp } from '../util/format';
 import { composeGroups, groupOfDevice, isGroupId, type ComposeGroup } from '../util/groups';
 import { highlight, pulse, stopEffects } from './effects';
 import { isNew } from '../views/device-extras';
@@ -104,7 +104,7 @@ function build(snap: StateSnapshot, expandedIn: Set<string>, mode: MapMode): Bui
     colorKeys.add(v.color);
     combos.add(`${v.color}|${v.icon}`);
     hubColor.set(n.id, v.color);
-    const title = n.kind === 'subnet' ? (n.cidr ?? n.id) : (n.name ?? n.id);
+    const title = n.kind === 'subnet' ? (n.cidr ?? n.id) : netLabel(n, n.id);
     const sub = n.kind === 'subnet' ? (n.name ?? '') : (n.cidr ?? '');
     elements.push({
       group: 'nodes',
@@ -124,7 +124,13 @@ function build(snap: StateSnapshot, expandedIn: Set<string>, mode: MapMode): Bui
     combos.add(`${ck}|internet`);
     elements.push({ group: 'nodes', data: { id: INTERNET, label: 'Internet', ck, ic: 'internet', search: 'internet' }, classes: 'hub internet' });
   }
-  const selfColor = self ? deviceVisual(self).color : '';
+  const byId = new Map(snap.devices.map((x) => [x.id, x]));
+  /** Device running the Docker daemon of a container (remote daemons only). */
+  const hostOf = (d: Device): Device | undefined => {
+    if (d.kind !== 'container') return undefined;
+    const a = (d.meta.docker_host as { anchor?: string } | undefined)?.anchor;
+    return a ? byId.get(a) : undefined;
+  };
   const seenPairs = new Map<string, cytoscape.ElementDefinition>();
 
   const addEdge = (source: string, target: string, sKey: string, tKey: string, ip: string, off: boolean, cls = ''): void => {
@@ -180,7 +186,8 @@ function build(snap: StateSnapshot, expandedIn: Set<string>, mode: MapMode): Bui
           linked = true;
         }
       }
-      if (!linked && self) addEdge(devNode(self.id), folded, selfColor, v.color, '', !isOnline(d));
+      const ownerF = hostOf(d) ?? self;
+      if (!linked && ownerF) addEdge(devNode(ownerF.id), folded, deviceVisual(ownerF).color, v.color, '', !isOnline(d));
       continue;
     }
     const parent = d.kind === 'container' ? groupOfDevice(groups, d.id)?.id : undefined;
@@ -228,8 +235,9 @@ function build(snap: StateSnapshot, expandedIn: Set<string>, mode: MapMode): Bui
         linked = true;
       }
     }
-    if (!linked && self && d.id !== self.id) {
-      addEdge(devNode(self.id), devNode(d.id), selfColor, v.color, d.interfaces.find((i) => i.ip)?.ip ?? '', !isOnline(d));
+    const owner = hostOf(d) ?? self;
+    if (!linked && owner && d.id !== owner.id) {
+      addEdge(devNode(owner.id), devNode(d.id), deviceVisual(owner).color, v.color, d.interfaces.find((i) => i.ip)?.ip ?? '', !isOnline(d));
     }
   }
 
@@ -238,12 +246,13 @@ function build(snap: StateSnapshot, expandedIn: Set<string>, mode: MapMode): Bui
     for (const n of snap.networks) if (n.kind === 'subnet' && hubColor.has(n.id)) addEdge(INTERNET, netNode(n.id), '', '', '', false, 'uplink');
   }
 
-  // Docker host → its Docker networks (dashed trunks).
-  if (self) {
-    for (const n of snap.networks) {
-      const hub = hubColor.get(n.id);
-      if (n.kind === 'docker' && hub) addEdge(devNode(self.id), netNode(n.id), selfColor, hub, n.gateway ?? '', false, 'trunk');
-    }
+  // Docker host → its Docker networks (dashed trunks). Networks of a remote daemon hang from
+  // the device running it; older rows without that information belong to this machine.
+  for (const n of snap.networks) {
+    const hub = hubColor.get(n.id);
+    if (n.kind !== 'docker' || !hub) continue;
+    const owner = dockerOwner(snap, n.meta) ?? (n.meta.docker_host === undefined ? self : undefined);
+    if (owner) addEdge(devNode(owner.id), netNode(n.id), deviceVisual(owner).color, hub, n.gateway ?? '', false, 'trunk');
   }
   return { elements, colorKeys, combos, groups };
 }
@@ -538,3 +547,9 @@ export function createGraph(container: HTMLElement, opts: GraphOptions): GraphAp
 }
 
 export type { Device };
+
+/** Device running the daemon of a Docker network, from its `anchor` meta. */
+function dockerOwner(snap: StateSnapshot, meta: Record<string, unknown>): Device | undefined {
+  const a = meta.anchor;
+  return typeof a === 'string' ? snap.devices.find((d) => d.id === a) : undefined;
+}

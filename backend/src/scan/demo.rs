@@ -970,6 +970,11 @@ impl DemoNet {
     }
 
     /// Docker: portainer gets stopped/started, Home Assistant flips health.
+    /// Both simulated Docker daemons: this machine and the NAS.
+    pub fn docker_hosts(&mut self) -> Vec<DockerResult> {
+        vec![self.docker(), remote_docker()]
+    }
+
     pub fn docker(&mut self) -> DockerResult {
         for c in &mut self.containers {
             if c.name == "portainer" && self.rng.chance(0.15) {
@@ -1057,6 +1062,7 @@ impl DemoNet {
             })
             .collect();
         DockerResult {
+            host: crate::config::DockerHost::default(),
             info: json!({
                 "name": "constellation-pi",
                 "operating_system": "Debian GNU/Linux 12 (bookworm)",
@@ -1069,6 +1075,101 @@ impl DemoNet {
             networks,
             containers,
         }
+    }
+}
+
+/// Second simulated Docker daemon: the NAS, read through a socket proxy over TCP.
+fn remote_docker() -> DockerResult {
+    let host = crate::config::DockerHost {
+        key: "h1".into(),
+        url: "tcp://10.10.20.10:2375".into(),
+        name: Some("nas".into()),
+        public_hostname: None,
+        primary: false,
+    };
+    let net = |name: &str, cidr: &str, gw: &str| DockerNetwork {
+        name: name.into(),
+        driver: Some("bridge".into()),
+        cidr: Some(cidr.into()),
+        gateway: Some(gw.into()),
+        internal: false,
+    };
+    let ctr = |name: &str, image: &str, ip: u8, published: &[&str], labels: &[(&str, &str)]| {
+        let labels: std::collections::HashMap<String, String> = labels
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        ContainerObs {
+            name: name.into(),
+            id: format!("{:012x}", 0x00da_7a00_0000_u64 + u64::from(ip)),
+            image: image.into(),
+            status: "running".into(),
+            health: None,
+            network_mode: Some("media".into()),
+            networks: vec![ContainerNet {
+                network: "media".into(),
+                ip: Some(format!("172.30.0.{ip}")),
+                ipv6: None,
+                mac: Some(format!("02:42:ac:1e:00:{ip:02x}")),
+                gateway: Some("172.30.0.1".into()),
+                aliases: vec![name.into()],
+            }],
+            os: Some("linux".into()),
+            arch: Some("amd64".into()),
+            base_image: None,
+            compose_project: Some("media".into()),
+            compose_service: Some(name.into()),
+            published: published.iter().map(|s| s.to_string()).collect(),
+            details: demo_details(name, false, true),
+            links: super::docker_labels::links(&labels),
+        }
+    };
+    DockerResult {
+        host,
+        info: json!({
+            "name": "nas",
+            "operating_system": "Synology DSM 7.2",
+            "kernel_version": "4.4.302+",
+            "architecture": "x86_64",
+            "ncpu": 4,
+            "mem_total": 8_254_455_808_u64,
+            "server_version": "24.0.2",
+        }),
+        networks: vec![
+            net("bridge", "172.17.0.0/16", "172.17.0.1"),
+            net("media", "172.30.0.0/16", "172.30.0.1"),
+        ],
+        containers: vec![
+            ctr(
+                "jellyfin",
+                "jellyfin/jellyfin:10.11",
+                2,
+                &["0.0.0.0:8096->8096/tcp"],
+                &[("dockpeek.tags", "média")],
+            ),
+            ctr(
+                "immich-server",
+                "ghcr.io/immich-app/immich-server:v2.3",
+                3,
+                &["0.0.0.0:2283->2283/tcp"],
+                &[("constellation.tags", "photos,média")],
+            ),
+            ctr(
+                "qbittorrent",
+                "lscr.io/linuxserver/qbittorrent:5.1",
+                4,
+                &[
+                    "0.0.0.0:8080->8080/tcp",
+                    "0.0.0.0:6881->6881/tcp",
+                    "0.0.0.0:6882->6882/tcp",
+                    "0.0.0.0:6883->6883/tcp",
+                    "0.0.0.0:6884->6884/tcp",
+                    "0.0.0.0:6885->6885/tcp",
+                    "0.0.0.0:6881->6881/udp",
+                ],
+                &[("dockpeek.tags", "média")],
+            ),
+        ],
     }
 }
 

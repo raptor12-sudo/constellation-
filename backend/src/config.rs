@@ -6,6 +6,115 @@ use anyhow::{Context, bail};
 use ipnet::Ipv4Net;
 use serde::{Deserialize, Serialize};
 
+/// Most numbered Docker hosts read (`DOCKER_HOST_1_URL` … `DOCKER_HOST_32_URL`).
+pub const MAX_DOCKER_HOSTS: usize = 32;
+const DEFAULT_DOCKER_SOCKET: &str = "unix:///var/run/docker.sock";
+
+/// A Docker daemon to read, local socket or remote API (socket proxy over TCP).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DockerHost {
+    /// Stable key: `local` for `DOCKER_HOST`, `hN` for `DOCKER_HOST_N_URL`.
+    pub key: String,
+    pub url: String,
+    /// Display name (`…_NAME`); the daemon's own name when unset.
+    pub name: Option<String>,
+    /// Host name or IP used in the links to published ports (`…_PUBLIC_HOSTNAME`).
+    pub public_hostname: Option<String>,
+    /// First host of the list: its containers keep the historical ids (`ctr:<name>`), the others
+    /// are prefixed with their key (`ctr:<key>/<name>`).
+    pub primary: bool,
+}
+
+impl Default for DockerHost {
+    fn default() -> Self {
+        Self {
+            key: "local".into(),
+            url: DEFAULT_DOCKER_SOCKET.into(),
+            name: None,
+            public_hostname: None,
+            primary: true,
+        }
+    }
+}
+
+impl DockerHost {
+    /// Prefix of the container and network ids of this host.
+    pub fn id_prefix(&self) -> String {
+        if self.primary {
+            String::new()
+        } else {
+            format!("{}/", self.key)
+        }
+    }
+
+    /// Whether this daemon runs on the Constellation machine itself: the `DOCKER_HOST` socket
+    /// (or socket proxy) and any unix socket.
+    pub fn is_local(&self) -> bool {
+        self.key == "local" || self.url.starts_with("unix://")
+    }
+
+    /// Host part of a `tcp://` / `http://` URL.
+    pub fn url_host(&self) -> Option<&str> {
+        let rest = self
+            .url
+            .strip_prefix("tcp://")
+            .or_else(|| self.url.strip_prefix("http://"))?;
+        let host = rest.split(['/', '?']).next()?;
+        let host = match host.strip_prefix('[') {
+            Some(v6) => v6.split(']').next()?,
+            None => host.rsplit_once(':').map_or(host, |(h, _)| h),
+        };
+        (!host.is_empty()).then_some(host)
+    }
+}
+
+fn docker_hosts(get: &impl Fn(&str) -> Option<String>) -> anyhow::Result<Vec<DockerHost>> {
+    let clean = |v: Option<String>| v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    let mut hosts = Vec::new();
+    for n in 1..=MAX_DOCKER_HOSTS {
+        let Some(url) = clean(get(&format!("DOCKER_HOST_{n}_URL"))) else {
+            continue;
+        };
+        hosts.push(DockerHost {
+            key: format!("h{n}"),
+            url,
+            name: clean(get(&format!("DOCKER_HOST_{n}_NAME"))),
+            public_hostname: clean(get(&format!("DOCKER_HOST_{n}_PUBLIC_HOSTNAME"))),
+            primary: false,
+        });
+    }
+    // `DOCKER_HOST` (or the default socket) comes first, unless only numbered hosts are set.
+    let primary = clean(get("DOCKER_HOST"));
+    if primary.is_some() || hosts.is_empty() {
+        hosts.insert(
+            0,
+            DockerHost {
+                key: "local".into(),
+                url: primary.unwrap_or_else(|| DEFAULT_DOCKER_SOCKET.into()),
+                name: clean(get("DOCKER_HOST_NAME")),
+                public_hostname: clean(get("DOCKER_HOST_PUBLIC_HOSTNAME")),
+                primary: false,
+            },
+        );
+    }
+    for h in &hosts {
+        if !["unix://", "tcp://", "http://"]
+            .iter()
+            .any(|p| h.url.starts_with(p))
+        {
+            bail!(
+                "invalid Docker URL {:?} for host {}: expected unix://, tcp:// or http://",
+                h.url,
+                h.key
+            );
+        }
+    }
+    if let Some(first) = hosts.first_mut() {
+        first.primary = true;
+    }
+    Ok(hosts)
+}
+
 /// Immutable configuration read once from the environment at startup.
 #[derive(Debug, Clone)]
 pub struct Config {
@@ -20,7 +129,8 @@ pub struct Config {
     pub exclude_ifaces: Vec<String>,
     pub min_auto_prefix: u8,
     pub deep_args: Option<Vec<String>>,
-    pub docker_host: Option<String>,
+    /// Docker daemons to read: `DOCKER_HOST` and `DOCKER_HOST_N_URL` (see [`DockerHost`]).
+    pub docker_hosts: Vec<DockerHost>,
     pub stale_days: u64,
     pub demo: bool,
     /// mDNS / SSDP announcement discovery after each fast scan (`LAN_DISCOVERY`).
@@ -116,7 +226,7 @@ impl Config {
             min_auto_prefix,
             deep_args: get("DEEPSCAN_ARGS")
                 .map(|s| s.split_whitespace().map(str::to_string).collect()),
-            docker_host: get("DOCKER_HOST"),
+            docker_hosts: docker_hosts(&get)?,
             stale_days: num(get("STALE_DAYS"), "STALE_DAYS", 7)?,
             demo: boolean(get("DEMO"), "DEMO", false)?,
             lan_discovery: boolean(get("LAN_DISCOVERY"), "LAN_DISCOVERY", true)?,
@@ -266,5 +376,41 @@ mod tests {
         assert!(parse_subnet("10.1.0.0/15").is_err());
         assert!(parse_subnet("10.1.0.0/16").is_ok());
         assert!(parse_subnet("10.1.0.0/24; rm -rf /").is_err());
+    }
+
+    #[test]
+    fn docker_hosts_follow_the_dockpeek_variables() {
+        let c = cfg(&[]).unwrap();
+        assert_eq!(c.docker_hosts.len(), 1);
+        assert_eq!(c.docker_hosts[0].url, "unix:///var/run/docker.sock");
+        assert!(c.docker_hosts[0].primary && c.docker_hosts[0].is_local());
+        assert_eq!(c.docker_hosts[0].id_prefix(), "");
+
+        let c = cfg(&[
+            ("DOCKER_HOST", "tcp://socket-proxy:2375"),
+            ("DOCKER_HOST_2_URL", "tcp://192.168.1.100:2375"),
+            ("DOCKER_HOST_2_NAME", "Production"),
+            ("DOCKER_HOST_2_PUBLIC_HOSTNAME", "prod.lan"),
+            ("DOCKER_HOST_3_URL", "http://[fd00::5]:2375"),
+        ])
+        .unwrap();
+        let keys: Vec<&str> = c.docker_hosts.iter().map(|h| h.key.as_str()).collect();
+        assert_eq!(keys, ["local", "h2", "h3"]);
+        assert!(c.docker_hosts[0].is_local(), "DOCKER_HOST is this machine");
+        let prod = &c.docker_hosts[1];
+        assert!(!prod.primary && !prod.is_local());
+        assert_eq!(prod.url_host(), Some("192.168.1.100"));
+        assert_eq!(prod.id_prefix(), "h2/");
+        assert_eq!(prod.name.as_deref(), Some("Production"));
+        assert_eq!(prod.public_hostname.as_deref(), Some("prod.lan"));
+        assert_eq!(c.docker_hosts[2].url_host(), Some("fd00::5"));
+
+        // Only numbered hosts: no implicit local socket, the first one is primary.
+        let c = cfg(&[("DOCKER_HOST_1_URL", "unix:///var/run/docker.sock")]).unwrap();
+        assert_eq!(c.docker_hosts.len(), 1);
+        assert_eq!(c.docker_hosts[0].key, "h1");
+        assert!(c.docker_hosts[0].primary);
+
+        assert!(cfg(&[("DOCKER_HOST_1_URL", "ssh://pi@nas")]).is_err());
     }
 }

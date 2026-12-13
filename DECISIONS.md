@@ -381,3 +381,27 @@ outbound call.
   (`IMAGE_UPDATE_CHECK=false` by default, the only outbound call) and opt-in container actions
   (`DOCKER_ACTIONS=false` by default, needs write access to the socket).
 
+## Multiple Docker hosts — dockpeek features, lot B (2026-12-13)
+
+- **Configuration**: dockpeek's variables, `DOCKER_HOST_N_{URL,NAME,PUBLIC_HOSTNAME}` (N = 1…32),
+  next to `DOCKER_HOST` (+ `_NAME`, `_PUBLIC_HOSTNAME`). When only numbered hosts are set, the
+  default socket is not added. URLs: `unix://`, `tcp://`, `http://` (TLS client certificates are
+  not supported yet).
+- **Identity without migration**: the first host keeps the historical ids (`ctr:<name>`,
+  `docker:<net>`), the others are prefixed with their stable key (`ctr:h2/<name>`,
+  `docker:h2/<net>`), so two daemons can run containers or networks with the same name. Each row
+  records its daemon (`meta.docker_host`); pruning after a scan only touches that daemon's rows
+  (rows without the field belong to the primary daemon). Keys come from the variable number, not
+  from the display name, so renaming a host keeps its history.
+- **Anchor**: `DOCKER_HOST` and unix sockets run on this machine (`self`). A remote daemon is
+  attached to the inventory device holding the IP (or host name) of its URL, else of its public
+  host name; its engine info goes to that device's `meta.docker`, its networks hang from it on
+  the map, and its host-mode containers get its IP. Unknown machine: the networks float.
+- **Scope**: containers of a remote daemon are never nmap targets (their bridge addresses are on
+  another machine); the deep-scan target query excludes them, and rule 6 (a "host" that is really
+  a container) only uses local container addresses.
+- **Failures**: each daemon is read on its own; an unreachable one is logged once until it comes
+  back and does not stop the others. The Docker scan is "skipped" only when every daemon is down.
+- **Links**: published ports open on the daemon's public host name, else its anchor's IP.
+- **Demo**: a second daemon on the NAS (Jellyfin, Immich, qBittorrent with a port range).
+

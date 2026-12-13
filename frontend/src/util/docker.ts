@@ -27,11 +27,40 @@ export function linksOf(d: Device): ContainerLinks {
   return l && typeof l === 'object' ? (l as ContainerLinks) : {};
 }
 
-/** Address to open published ports on: the Docker host's own IP, else the page's host. */
-export function dockerHostAddress(snap: StateSnapshot | null): string {
-  const self = snap?.devices.find((x) => x.role === 'self');
-  const ip = self?.interfaces.find((i) => i.ip && i.status === 'online')?.ip ?? self?.interfaces.find((i) => i.ip)?.ip;
-  return ip ?? location.hostname;
+/** Daemon a container runs on (see backend `ingest_docker`). */
+export interface DockerHostMeta {
+  key: string;
+  name: string | null;
+  /** Public host name, or the address of a remote daemon's URL. */
+  address: string | null;
+  /** Inventory device running the daemon. */
+  anchor: string | null;
+}
+
+export function hostMetaOf(d: Device): DockerHostMeta | null {
+  const h = d.meta.docker_host;
+  return h && typeof h === 'object' ? (h as DockerHostMeta) : null;
+}
+
+function deviceIp(d: Device | undefined): string | undefined {
+  return d?.interfaces.find((i) => i.ip && i.status === 'online')?.ip ?? d?.interfaces.find((i) => i.ip)?.ip ?? undefined;
+}
+
+/**
+ * Address to open a container's published ports on: the public host name of its daemon, the
+ * IP of the machine running it, else (local daemon) this machine's IP, else the page's host.
+ */
+export function dockerHostAddress(snap: StateSnapshot | null, d?: Device): string {
+  const hm = d ? hostMetaOf(d) : null;
+  if (hm?.address) return hm.address;
+  const anchor = hm?.anchor ? snap?.devices.find((x) => x.id === hm.anchor) : snap?.devices.find((x) => x.role === 'self');
+  return deviceIp(anchor) ?? location.hostname;
+}
+
+/** Name of the Docker host shown next to a container. */
+export function dockerHostName(d: Device): string {
+  const hm = hostMetaOf(d);
+  return hm?.name ?? hm?.key ?? '—';
 }
 
 interface Published {
@@ -78,7 +107,8 @@ export function portLinks(d: Device, host: string): PortLink[] {
       ports.push({ bind: '*', pub: x, priv: x, proto: 'tcp' });
     }
   }
-  ports.sort((a, b) => a.pub - b.pub || a.proto.localeCompare(b.proto));
+  // Grouped by protocol and bind address first, so that ranges are contiguous.
+  ports.sort((a, b) => a.proto.localeCompare(b.proto) || a.bind.localeCompare(b.bind) || a.pub - b.pub);
 
   const out: PortLink[] = [];
   const grouping = links.port_ranges !== false;
@@ -136,5 +166,5 @@ export function registryUrl(image: string | null): string | null {
 /** Every URL of a container, for search. */
 export function containerSearchText(d: Device): string {
   const l = linksOf(d);
-  return [l.link, ...(l.traefik ?? []), ...(l.tags ?? []), d.image ?? ''].filter(Boolean).join(' ');
+  return [l.link, ...(l.traefik ?? []), ...(l.tags ?? []), d.image ?? '', hostMetaOf(d)?.name ?? ''].filter(Boolean).join(' ');
 }

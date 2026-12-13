@@ -76,7 +76,9 @@ export function statusLabel(d: Device): string {
 export function netLabel(n: Net | undefined, id: string): string {
   if (!n) return id.replace(/^(subnet|docker):/, '');
   if (n.kind === 'subnet') return n.cidr ?? n.name ?? id;
-  return n.name ?? id;
+  // Networks of another Docker daemon (`docker:h2/media`) carry the name of their host.
+  const host = n.id.includes('/') && typeof n.meta.docker_host_name === 'string' ? n.meta.docker_host_name : '';
+  return host ? `${n.name ?? id} · ${host}` : (n.name ?? id);
 }
 
 export function primaryIp(d: Device): string | null {

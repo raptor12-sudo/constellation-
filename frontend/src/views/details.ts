@@ -11,7 +11,7 @@ import { toast } from './toast';
 import { announcementsSection, historySection, isNew, notesEditor, quickActions, servicesSection } from './device-extras';
 import { alertItem, alertsFor } from './alerts';
 import { openContainerLogs } from './container-logs';
-import { dockerHostAddress, linksOf, portLinks, registryUrl } from '../util/docker';
+import { dockerHostAddress, dockerHostName, hostMetaOf, linksOf, portLinks, registryUrl } from '../util/docker';
 
 export function deviceIcon(d: Device, large = false): HTMLElement {
   const v = deviceVisual(d);
@@ -248,6 +248,7 @@ export function renderDetails(d: Device | undefined, onClose: () => void): HTMLE
         d.kind === 'container'
           ? [
               ['Image', imageCell(d.image)],
+              ['Hôte Docker', hostMetaOf(d) ? dockerHostName(d) : null],
               ['Plateforme', d.os],
               ['Santé', str('health') ? h(`span.badge.${str('health') === 'healthy' ? 'ok' : str('health') === 'unhealthy' ? 'err' : 'warn'}`, {}, str('health') ?? '') : null],
               ['Projet', str('compose_project') ? h('button.link', { title: 'Voir le projet', onclick: () => update({ selected: groupIdOf(str('compose_project') ?? '') }) }, str('compose_project') ?? '') : null],
@@ -294,7 +295,7 @@ export function imageCell(image: string | null): HTMLElement {
 /** One-click access to a container: published ports, Traefik routes, its own link and tags. */
 function containerAccess(d: Device): HTMLElement | null {
   const l = linksOf(d);
-  const ports = portLinks(d, dockerHostAddress(state.snapshot));
+  const ports = portLinks(d, dockerHostAddress(state.snapshot, d));
   const ext = (url: string, label = url): HTMLElement =>
     h('a.access-link', { href: url, target: '_blank', rel: 'noopener noreferrer', title: url }, icon(ExternalLink), h('span', {}, label));
   const items = [
