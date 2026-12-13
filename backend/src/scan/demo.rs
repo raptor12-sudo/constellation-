@@ -346,6 +346,18 @@ fn containers() -> Vec<DemoCtr> {
             &["0.0.0.0:8043->8043/tcp"][..],
             false,
         ),
+        // Stopped: its host port is taken by Constellation itself (a port conflict to show).
+        DemoCtr {
+            running: false,
+            ..c(
+                "uptime-kuma",
+                "louislam/uptime-kuma:1",
+                &[("monitoring", 10)][..],
+                &[(3001, "http", "Uptime Kuma")][..],
+                &["0.0.0.0:8080->3001/tcp"][..],
+                false,
+            )
+        },
     ]
 }
 
@@ -997,6 +1009,45 @@ impl DemoNet {
         out
     }
 
+    /// Listening sockets of the simulated Constellation host (`/proc/net/*` in real mode).
+    pub fn listeners(&self) -> Vec<super::listeners::Listener> {
+        use super::listeners::Listener;
+        let l = |proto: &str, port: u16, addrs: &[&str], process: &str, pid: u32| Listener {
+            proto: proto.into(),
+            port,
+            addrs: addrs.iter().map(|s| s.to_string()).collect(),
+            process: Some(process.into()),
+            pid: Some(pid),
+            local_only: addrs.iter().all(|a| *a == "127.0.0.1" || *a == "::1"),
+        };
+        let mut out = vec![
+            l("tcp", 22, &["0.0.0.0", "::"], "sshd", 612),
+            l("tcp", 631, &["127.0.0.1", "::1"], "cupsd", 701),
+            l("tcp", 5432, &["127.0.0.1"], "postgres", 845),
+            l("tcp", 8080, &["0.0.0.0", "::"], "constellation", 1032),
+            l("udp", 123, &["0.0.0.0"], "chronyd", 590),
+            l("udp", 5353, &["0.0.0.0"], "avahi-daemon", 577),
+            l("udp", 41641, &["0.0.0.0", "::"], "tailscaled", 655),
+        ];
+        // docker-proxy holds the published ports of running containers.
+        let mut pid = 2100;
+        for c in self.containers.iter().filter(|c| c.running) {
+            for p in c.published {
+                let Some((host, rest)) = p.split_once("->") else {
+                    continue;
+                };
+                let port = host.rsplit(':').next().and_then(|p| p.parse().ok());
+                let proto = rest.rsplit('/').next().unwrap_or("tcp");
+                if let Some(port) = port {
+                    out.push(l(proto, port, &["0.0.0.0", "::"], "docker-proxy", pid));
+                    pid += 1;
+                }
+            }
+        }
+        out.sort_by(|a, b| (a.port, &a.proto).cmp(&(b.port, &b.proto)));
+        out
+    }
+
     /// Simulated container action (`DOCKER_ACTIONS` in demo).
     pub fn act(
         &mut self,
@@ -1114,9 +1165,25 @@ impl DemoNet {
                 base_image: None,
                 compose_project: demo_project(c.name).map(String::from),
                 compose_service: demo_project(c.name).map(|_| c.name.into()),
-                published: c.published.iter().map(|s| s.to_string()).collect(),
+                published: if c.running {
+                    c.published.iter().map(|s| s.to_string()).collect()
+                } else {
+                    Vec::new()
+                },
                 links: super::docker_labels::links(&demo_labels(c.name)),
                 repo_digests: demo_repo_digests(c.image),
+                exposed: c
+                    .ports
+                    .iter()
+                    .flat_map(|(p, svc, _)| {
+                        let mut v = vec![format!("{p}/tcp")];
+                        if *svc == "domain" {
+                            v.push(format!("{p}/udp"));
+                        }
+                        v
+                    })
+                    .collect(),
+                bindings: c.published.iter().map(|s| s.to_string()).collect(),
                 details: demo_details(c.name, c.host_mode, c.running),
             })
             .collect();
@@ -1215,6 +1282,11 @@ fn remote_docker() -> DockerResult {
             details: demo_details(name, false, true),
             links: super::docker_labels::links(&labels),
             repo_digests: demo_repo_digests(image),
+            exposed: published
+                .iter()
+                .filter_map(|p| p.split_once("->").map(|(_, c)| c.to_string()))
+                .collect(),
+            bindings: published.iter().map(|s| s.to_string()).collect(),
         }
     };
     DockerResult {
@@ -1322,7 +1394,7 @@ mod tests {
         assert_eq!(f.subnets[0].to_string(), SUBNET);
         assert_eq!(f.hosts.len(), 14); // 13 devices + self
         let dk = d.docker();
-        assert_eq!(dk.containers.len(), 8);
+        assert_eq!(dk.containers.len(), 9);
         let multi = dk
             .containers
             .iter()

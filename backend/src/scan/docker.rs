@@ -29,6 +29,57 @@ const BASE_API: &ClientVersion = &ClientVersion {
     minor_version: 41,
 };
 
+/// Declared ports and configured host bindings of a container (`docker inspect`).
+fn port_config(ins: &ContainerInspectResponse) -> (Vec<String>, Vec<String>) {
+    let norm = |p: &str| {
+        if p.contains('/') {
+            p.to_string()
+        } else {
+            format!("{p}/tcp")
+        }
+    };
+    let mut exposed: Vec<String> = ins
+        .config
+        .as_ref()
+        .and_then(|c| c.exposed_ports.clone())
+        .unwrap_or_default()
+        .iter()
+        .map(|p| norm(p))
+        .collect();
+    let mut bindings = Vec::new();
+    for (ctr, list) in ins
+        .host_config
+        .as_ref()
+        .and_then(|h| h.port_bindings.clone())
+        .unwrap_or_default()
+    {
+        let ctr = norm(&ctr);
+        if !exposed.contains(&ctr) {
+            exposed.push(ctr.clone());
+        }
+        let (cport, proto) = ctr.split_once('/').unwrap_or((&ctr, "tcp"));
+        for b in list.unwrap_or_default() {
+            let ip = b
+                .host_ip
+                .filter(|i| !i.is_empty())
+                .unwrap_or_else(|| "0.0.0.0".into());
+            // An empty host port means "any free port": known only once running.
+            if let Some(hp) = b.host_port.filter(|p| !p.is_empty()) {
+                bindings.push(format!("{ip}:{hp}->{cport}/{proto}"));
+            }
+        }
+    }
+    exposed.sort_by_key(|p| {
+        let (n, proto) = p.split_once('/').unwrap_or((p, ""));
+        (n.parse::<u32>().unwrap_or(u32::MAX), proto.to_string())
+    });
+    exposed.dedup();
+    exposed.truncate(100);
+    bindings.sort();
+    bindings.dedup();
+    (exposed, bindings)
+}
+
 /// Why a Docker scan could not run.
 #[derive(Debug, thiserror::Error)]
 pub enum DockerError {
@@ -110,6 +161,7 @@ pub async fn scan(host: &DockerHost) -> Result<DockerResult, DockerError> {
             c.arch = non_empty(i.architecture.clone());
             c.repo_digests = i.repo_digests.clone().unwrap_or_default();
         }
+        (c.exposed, c.bindings) = port_config(&ins);
         c.details = analyze(&ins, img);
     }
 
@@ -325,6 +377,8 @@ fn map_container(c: ContainerSummary) -> Option<ContainerObs> {
         details: serde_json::Value::Null,
         links: super::docker_labels::links(&labels),
         repo_digests: Vec::new(),
+        exposed: Vec::new(),
+        bindings: Vec::new(),
     })
 }
 

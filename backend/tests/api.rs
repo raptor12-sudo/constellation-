@@ -100,10 +100,33 @@ async fn demo_full_scan_populates_state() {
         .filter(|d| d["kind"] == "container")
         .collect();
     assert_eq!(hosts.len(), 14, "13 demo devices + self");
-    assert_eq!(ctrs.len(), 11, "8 on this machine + 3 on the NAS daemon");
+    assert_eq!(ctrs.len(), 12, "9 on this machine + 3 on the NAS daemon");
     assert_eq!(s["stats"]["hosts"], 14);
-    assert_eq!(s["stats"]["containers"], 11);
+    assert_eq!(s["stats"]["containers"], 12);
     assert!(s["stats"]["open_ports"].as_u64().unwrap() > 30);
+
+    // Ports: this machine's listeners survive the Docker scan; containers carry their declared
+    // ports and configured bindings, even when stopped.
+    let me = devices.iter().find(|d| d["id"] == "self").unwrap();
+    let listeners = me["meta"]["listeners"].as_array().unwrap();
+    assert!(
+        listeners
+            .iter()
+            .any(|l| l["port"] == 8080 && l["process"] == "constellation")
+    );
+    assert!(
+        listeners
+            .iter()
+            .any(|l| l["port"] == 5432 && l["local_only"] == true)
+    );
+    let kuma = ctrs.iter().find(|d| d["name"] == "uptime-kuma").unwrap();
+    assert_eq!(kuma["status"], "exited");
+    assert_eq!(kuma["meta"]["published"], json!([]));
+    assert_eq!(
+        kuma["meta"]["port_bindings"],
+        json!(["0.0.0.0:8080->3001/tcp"])
+    );
+    assert_eq!(kuma["meta"]["exposed"], json!(["3001/tcp"]));
 
     // Networks: the LAN and the Docker networks.
     let nets: Vec<&str> = s["networks"]
@@ -359,7 +382,16 @@ async fn export_delete_and_logs() {
     let (st, _) = call(&app, "DELETE", "/api/devices/self", None, None).await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
 
-    let (_, all) = call(&app, "GET", "/api/logs?limit=1000", None, None).await;
+    // Alert evaluation logs right after a scan is marked done: wait for the journal to settle.
+    let mut all = Value::Null;
+    for _ in 0..50 {
+        let (_, a) = call(&app, "GET", "/api/logs?limit=1000", None, None).await;
+        if a == all {
+            break;
+        }
+        all = a;
+        tokio::time::sleep(Duration::from_millis(40)).await;
+    }
     let all = all.as_array().unwrap();
     assert!(
         all.iter()

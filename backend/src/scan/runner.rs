@@ -559,6 +559,7 @@ impl Runner {
         if self.cfg.lan_discovery {
             self.discover_announcements(&ifaces, &scope).await;
         }
+        self.record_listeners().await;
         for d in &sum.new_devices {
             let ip = d.ip.as_deref().unwrap_or("?");
             self.store
@@ -670,6 +671,23 @@ impl Runner {
 
     /// mDNS / SSDP announcements, asked on the interfaces of the authorized subnets only.
     /// Independent of the passive sniffer: these are active, one-shot queries.
+    /// Ports this machine listens on (`/proc/net/*`), stored on its own device.
+    async fn record_listeners(&self) {
+        let list = match self.with_demo(|d| d.listeners()) {
+            Some(r) => r.unwrap_or_default(),
+            None => tokio::task::spawn_blocking(super::listeners::collect)
+                .await
+                .unwrap_or_default(),
+        };
+        if let Err(e) = self
+            .store
+            .call(move |c| ingest::set_listeners(c, &list, now()))
+            .await
+        {
+            tracing::warn!("cannot store listening ports: {e:#}");
+        }
+    }
+
     async fn discover_announcements(&self, ifaces: &[(Ipv4Addr, u8)], scope: &[Ipv4Net]) {
         let obs = match self.with_demo(|d| d.announcements()) {
             Some(r) => r.unwrap_or_default(),

@@ -7,6 +7,7 @@ pub mod demo;
 pub mod docker;
 pub mod docker_actions;
 pub mod docker_labels;
+pub mod listeners;
 pub mod netinfo;
 pub mod nmap;
 pub mod nmap_xml;
@@ -173,6 +174,10 @@ pub struct ContainerObs {
     pub links: docker_labels::ContainerLinks,
     /// `RepoDigests` of the container's image (`name@sha256:…`), for the update check.
     pub repo_digests: Vec<String>,
+    /// Ports the image or the container declares (`80/tcp`), published or not.
+    pub exposed: Vec<String>,
+    /// Configured host port bindings, kept while the container is stopped (`0.0.0.0:8080->80/tcp`).
+    pub bindings: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default)]

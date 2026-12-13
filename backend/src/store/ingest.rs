@@ -462,6 +462,20 @@ fn load_announced(tx: &Transaction) -> rusqlite::Result<HashMap<String, Announce
 }
 
 /// Recomputes display name and category of every host.
+/// Stores the ports this machine listens on in its own device (`meta.listeners`).
+pub fn set_listeners(
+    c: &mut rusqlite::Connection,
+    list: &[crate::scan::listeners::Listener],
+    now: i64,
+) -> anyhow::Result<()> {
+    c.execute(
+        "UPDATE devices SET meta = json_set(COALESCE(meta, '{}'), '$.listeners', json(?1),
+           '$.listeners_at', ?2) WHERE id = ?3",
+        params![serde_json::to_string(list)?, now, SELF_ID],
+    )?;
+    Ok(())
+}
+
 pub(super) fn refresh_derived(tx: &Transaction) -> rusqlite::Result<()> {
     type Row = (
         String,
@@ -1370,6 +1384,8 @@ pub fn ingest_docker(
             "links": c.links,
             "docker_host": host_meta,
             "repo_digests": c.repo_digests,
+            "exposed": c.exposed,
+            "port_bindings": c.bindings,
         });
         tx.execute(
             "INSERT INTO devices (id, kind, name, image, os, os_family, status, meta, first_seen, last_seen)
@@ -2018,6 +2034,8 @@ mod tests {
             compose_service: Some(name.into()),
             links: Default::default(),
             repo_digests: vec![],
+            exposed: vec![],
+            bindings: vec![],
             published: vec![],
             details: serde_json::Value::Null,
         }
