@@ -11,6 +11,7 @@ pub mod nmap;
 pub mod nmap_xml;
 pub mod omada;
 pub mod probes;
+pub mod registry;
 pub mod runner;
 pub mod scheduler;
 pub mod x509;
