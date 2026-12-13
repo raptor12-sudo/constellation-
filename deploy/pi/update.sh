@@ -40,7 +40,18 @@ esac
 PORT="$(conf PORT)"
 health() { curl -fsS --max-time 5 "http://127.0.0.1:${PORT:-8080}/api/health" 2>/dev/null | grep -o '"version":"[^"]*"' | cut -d'"' -f4 || true; }
 CURRENT="$(health)"
-LATEST="$(curl -fsSL --max-time 30 "https://api.github.com/repos/$REPO/releases/latest" | grep -m1 '"tag_name"' | cut -d'"' -f4 || true)"
+# The latest tag is read from the redirect of github.com/<repo>/releases/latest: unlike
+# api.github.com (60 anonymous calls per hour, then HTTP 403), it has no rate limit.
+latest_tag() {
+  local url
+  url="$(curl -fsSIL --max-time 30 -o /dev/null -w '%{url_effective}' "https://github.com/$REPO/releases/latest" 2>/dev/null || true)"
+  case "$url" in
+    */releases/tag/*) echo "${url##*/releases/tag/}" ;;
+    *) curl -fsSL --max-time 30 "https://api.github.com/repos/$REPO/releases/latest" 2>/dev/null \
+         | grep -m1 '"tag_name"' | cut -d'"' -f4 || true ;;
+  esac
+}
+LATEST="$(latest_tag)"
 if [ -z "$LATEST" ]; then echo "Aucune version publiée sur github.com/$REPO (ou GitHub injoignable)." >&2; exit 1; fi
 echo "Version installée : ${CURRENT:-inconnue} — dernière version : ${LATEST#v}"
 if [ "${CURRENT}" = "${LATEST#v}" ] && [ "$MODE" != "--force" ]; then
@@ -66,10 +77,37 @@ done
 systemctl daemon-reload
 systemctl restart constellation
 
+# What changed between the installed version and this one (sections of CHANGELOG.md newer than
+# the installed version, up to the new one).
+show_changes() {
+  local file="$TMP/$ASSET/CHANGELOG.md"
+  [ -f "$file" ] || return 0
+  install -d /usr/local/share/doc/constellation
+  install -m 0644 "$file" /usr/local/share/doc/constellation/CHANGELOG.md
+  echo
+  echo "Nouveautés :"
+  awk -v from="${CURRENT:-0}" -v to="${LATEST#v}" '
+    function cmp(a, b,   x, y, i, n) {
+      n = split(a, x, "."); split(b, y, ".")
+      for (i = 1; i <= 3; i++) { if (x[i] + 0 != y[i] + 0) return (x[i] + 0 < y[i] + 0) ? -1 : 1 }
+      return 0
+    }
+    /^## / { v = $2; show = (cmp(v, from) > 0 && cmp(v, to) <= 0); if (show) print "\n  Version " v; next }
+    /^# / { next }
+    show && NF { sub(/^/, "  "); print }
+  ' "$file"
+  echo
+  echo "(Toutes les versions : /usr/local/share/doc/constellation/CHANGELOG.md)"
+}
+
 # Health check: restore the previous binary if the new one does not answer within 30 s.
 for _ in $(seq 1 15); do
   sleep 2
-  if [ "$(health)" = "${LATEST#v}" ]; then echo "Constellation mis à jour en ${LATEST#v}."; exit 0; fi
+  if [ "$(health)" = "${LATEST#v}" ]; then
+    echo "Constellation mis à jour en ${LATEST#v}."
+    show_changes
+    exit 0
+  fi
 done
 echo "La nouvelle version ne répond pas : retour à la version précédente." >&2
 if [ -f /usr/local/bin/constellation.previous ]; then

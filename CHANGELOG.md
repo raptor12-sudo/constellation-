@@ -1,0 +1,59 @@
+# Nouveautés de Constellation
+
+Chaque version publiée a sa section. `sudo constellation-update` affiche les sections des
+versions installées par la mise à jour.
+
+## 0.9.0
+
+- Mise à jour réparée : `constellation-update` ne passe plus par l'API GitHub (limitée à 60
+  appels par heure, d'où l'erreur 403) mais par le lien « dernière version » de GitHub.
+- Après chaque mise à jour, la liste des nouveautés de toutes les versions installées s'affiche.
+  Elle est aussi copiée dans `/usr/local/share/doc/constellation/CHANGELOG.md`.
+
+## 0.8.0
+
+- Plusieurs hôtes Docker, avec les variables de dockpeek (`DOCKER_HOST_N_URL`,
+  `DOCKER_HOST_N_NAME`, `DOCKER_HOST_N_PUBLIC_HOSTNAME`) : socket local et API distantes
+  (socket proxy en TCP).
+- Les réseaux et conteneurs d'un hôte distant sont rattachés à sa machine sur la carte. Les
+  conteneurs distants ne sont pas analysés par nmap.
+- Un hôte Docker injoignable n'empêche pas de lire les autres.
+- Colonne « Hôte » dans la vue Conteneurs dès qu'il y a plusieurs hôtes.
+
+## 0.7.0
+
+- Vue **Tableau → Conteneurs** : accès en un clic aux ports publiés, routes Traefik, projet,
+  état, lien vers la page de l'image sur son registre.
+- Journaux des conteneurs en direct : filtre, pause, horodatage, téléchargement. Rien n'est
+  enregistré.
+- Libellés `constellation.*` (les `dockpeek.*` sont acceptés) : lien, ports en https, ports en
+  plus, étiquettes, regroupement des plages de ports.
+
+## 0.6.0
+
+- Découverte mDNS (Bonjour) et SSDP (UPnP) : modèle, fabricant et services annoncés par les
+  appareils, avec une section « Annonces réseau » dans leur fiche.
+- Ce que les appareils annoncent sert à leur catégorie (imprimante, TV, routeur, objet
+  connecté…) et à leur nom quand ils n'ont pas de nom DNS.
+- `LAN_DISCOVERY=false` désactive cette découverte.
+
+## 0.5.0
+
+- Certificats TLS des appareils : émetteur, noms, date d'expiration, avec des alertes à J-30,
+  J-7 et J-1.
+- Inventaire des interfaces web : titre de la page, serveur, empreinte du favicon (vue
+  **Tableau → Services web**).
+
+## 0.4.0
+
+- Centre d'alertes : machine critique injoignable, service arrêté, port sensible ouvert,
+  appareil inconnu sur un réseau critique, conflit d'IP, usurpation ARP de la passerelle.
+- Notifications du navigateur (rien ne sort de Constellation).
+- Couleurs de la carte selon les alertes réelles.
+- Détection des adresses MAC privées et des équipements Proxy-ARP.
+
+## 0.3.0
+
+- Notes, responsable, étiquettes et machines critiques.
+- Historique par appareil, appareils à valider, réveil Wake-on-LAN.
+- Raccourcis vers l'interface web et SSH, export `~/.ssh/config`.

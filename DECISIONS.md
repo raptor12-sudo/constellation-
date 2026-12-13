@@ -405,3 +405,13 @@ outbound call.
 - **Links**: published ports open on the daemon's public host name, else its anchor's IP.
 - **Demo**: a second daemon on the NAS (Jellyfin, Immich, qBittorrent with a port range).
 
+## Updater without the GitHub API, changelog after each update (2026-12-13)
+
+- `constellation-update` failed with HTTP 403: `api.github.com` allows 60 anonymous calls per hour
+  and per IP. The latest tag is now read from the redirect of
+  `github.com/<repo>/releases/latest` (no rate limit), with the API only as a fallback; assets
+  were already downloaded from `releases/download`, which is not rate limited either.
+- `CHANGELOG.md` (French, user-facing) is shipped in each archive and used as the release notes.
+  After a successful update the script prints every section newer than the installed version, up
+  to the new one, and keeps the file in `/usr/local/share/doc/constellation/`.
+

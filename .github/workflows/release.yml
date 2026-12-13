@@ -64,7 +64,7 @@ jobs:
             target=${pair%%:*}; name=constellation-${pair##*:}
             mkdir -p dist/$name
             cp backend/target/$target/release/constellation dist/$name/
-            cp deploy/pi/* dist/$name/
+            cp deploy/pi/* CHANGELOG.md dist/$name/
             tar -C dist -czf $name.tar.gz $name
           done
           sha256sum constellation-*.tar.gz > SHA256SUMS
@@ -74,5 +74,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           tag="${{ steps.version.outputs.tag }}"
+          # Release notes: the CHANGELOG.md section of this version.
+          awk -v v="${tag#v}" '/^## /{show=($2==v); next} show' CHANGELOG.md > notes.md
+          [ -s notes.md ] || echo "Voir CHANGELOG.md." > notes.md
           gh release create "$tag" constellation-*.tar.gz SHA256SUMS \
-            --target "$GITHUB_SHA" --title "Constellation $tag" --generate-notes
+            --target "$GITHUB_SHA" --title "Constellation $tag" --notes-file notes.md
