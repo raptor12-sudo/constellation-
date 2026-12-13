@@ -1,0 +1,9 @@
+[Unit]
+Description=Constellation automatic update
+Documentation=https://github.com/raptor12-sudo/constellation-
+After=network-online.target constellation.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/constellation-update --auto

@@ -1,0 +1,10 @@
+[Unit]
+Description=Nightly check for a new Constellation release
+
+[Timer]
+OnCalendar=*-*-* 03:30
+RandomizedDelaySec=45min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

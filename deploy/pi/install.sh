@@ -40,6 +40,15 @@ SCAN_SUBNETS=
 DEMO=false
 # Dépôt GitHub utilisé par « sudo constellation-update ».
 UPDATE_REPO=raptor12-sudo/constellation-
+# Mise à jour automatique chaque nuit (false pour la désactiver).
+AUTO_UPDATE=true
+# Contrôleur Omada (logiciel 5.x ou OC200/OC300), facultatif. Créez une application
+# « Open API » en mode client dans Paramètres > Plateforme d'intégration.
+OMADA_URL=
+OMADA_CLIENT_ID=
+OMADA_CLIENT_SECRET=
+# Accepte le certificat auto-signé du contrôleur (réseau local uniquement).
+OMADA_INSECURE_TLS=true
 LOG_LEVEL=info
 CONF
   NEW_PASS="$PASS"
@@ -50,8 +59,14 @@ fi
 
 echo "→ Service systemd"
 install -m 0644 constellation.service /etc/systemd/system/constellation.service
+install -m 0644 constellation-update.service /etc/systemd/system/constellation-update.service
+install -m 0644 constellation-update.timer /etc/systemd/system/constellation-update.timer
 systemctl daemon-reload
 systemctl enable --now constellation
+if ! grep -q '^AUTO_UPDATE=false' /etc/constellation.env; then
+  systemctl enable --now constellation-update.timer
+  echo "→ Mise à jour automatique : chaque nuit (AUTO_UPDATE=false dans /etc/constellation.env pour l'arrêter)"
+fi
 systemctl restart constellation
 sleep 2
 systemctl --no-pager --lines=0 status constellation || true
@@ -64,4 +79,4 @@ if [ -n "$NEW_PASS" ]; then
   echo "Mot de passe : $NEW_PASS   (modifiable dans /etc/constellation.env)"
 fi
 echo "Journal du service : journalctl -u constellation -f"
-echo "Mise à jour       : sudo constellation-update"
+echo "Mise à jour       : automatique chaque nuit, ou sudo constellation-update"
