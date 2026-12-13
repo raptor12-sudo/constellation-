@@ -6,7 +6,7 @@
 //! `store::observe::record` persists a batch. This keeps discovery independent of passive
 //! capture: each one feeds the same sink on its own and works without the other.
 
-use std::net::Ipv4Addr;
+use std::{collections::BTreeMap, net::Ipv4Addr};
 
 use serde::{Deserialize, Serialize};
 
@@ -48,6 +48,38 @@ pub enum Observation {
     TlsCert(CertObs),
     /// Landing page of a web service on `ip:port`.
     WebPage(WebObs),
+    /// A service the device announces itself on the LAN (mDNS / DNS-SD, SSDP / UPnP).
+    Announcement(AnnounceObs),
+}
+
+/// Discovery protocol of an [`AnnounceObs`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AnnounceProto {
+    Mdns,
+    Ssdp,
+}
+
+impl AnnounceProto {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AnnounceProto::Mdns => "mdns",
+            AnnounceProto::Ssdp => "ssdp",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AnnounceObs {
+    /// Source address of the answer (the device that announces).
+    pub ip: Ipv4Addr,
+    pub proto: AnnounceProto,
+    /// DNS-SD service type (`_ipp._tcp`) or UPnP device type (`urn:…:device:…:1`).
+    pub service: String,
+    /// DNS-SD instance name or UPnP device UUID; empty when unknown.
+    pub instance: String,
+    /// Whitelisted technical fields only (model, manufacturer, port…).
+    pub fields: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

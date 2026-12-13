@@ -259,6 +259,46 @@ pub struct DeviceDto {
     pub health: DeviceHealth,
     /// Web services found by the application probes (title, certificate…), by port.
     pub services: Vec<WebServiceDto>,
+    /// What the device announces on the LAN (mDNS / SSDP).
+    pub announcements: Vec<AnnouncementDto>,
+}
+
+/// A service announced by a device (mDNS / DNS-SD or SSDP / UPnP).
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct AnnouncementDto {
+    pub proto: String,
+    pub service: String,
+    pub instance: String,
+    pub fields: Value,
+    pub last_seen: i64,
+}
+
+/// Announcements by device (one device if `id` is given).
+fn load_announcements(
+    c: &Connection,
+    id: Option<&str>,
+) -> anyhow::Result<HashMap<String, Vec<AnnouncementDto>>> {
+    let mut out: HashMap<String, Vec<AnnouncementDto>> = HashMap::new();
+    let mut st = c.prepare(
+        "SELECT device_id, proto, service, instance, data, last_seen FROM announcements
+         WHERE ?1 IS NULL OR device_id = ?1 ORDER BY proto, service, instance",
+    )?;
+    for row in st.query_map([id], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            AnnouncementDto {
+                proto: r.get(1)?,
+                service: r.get(2)?,
+                instance: r.get(3)?,
+                fields: json_col(r.get(4)?, Value::Object(Default::default())),
+                last_seen: r.get(5)?,
+            },
+        ))
+    })? {
+        let (dev, a) = row?;
+        out.entry(dev).or_default().push(a);
+    }
+    Ok(out)
 }
 
 /// Certificate served by a device.
@@ -532,6 +572,7 @@ fn device_row(r: &Row) -> rusqlite::Result<DeviceDto> {
         notes: Annotations::default(),
         health: DeviceHealth::default(),
         services: Vec::new(),
+        announcements: Vec::new(),
     })
 }
 
@@ -578,7 +619,11 @@ pub fn load_devices(c: &Connection) -> anyhow::Result<Vec<DeviceDto>> {
     let mut notes = load_annotations(c, None)?;
     let mut health = alerts::device_health(c)?;
     let mut services = load_services(c, None)?;
+    let mut announced = load_announcements(c, None)?;
     for d in &mut devices {
+        if let Some(a) = announced.remove(&d.id) {
+            d.announcements = a;
+        }
         if let Some(s) = services.remove(&d.id) {
             d.services = s;
         }
@@ -635,6 +680,9 @@ pub fn get_device(c: &Connection, id: &str) -> anyhow::Result<Option<DeviceDto>>
     }
     if let Some(s) = load_services(c, Some(id))?.remove(id) {
         d.services = s;
+    }
+    if let Some(a) = load_announcements(c, Some(id))?.remove(id) {
+        d.announcements = a;
     }
     Ok(Some(d))
 }

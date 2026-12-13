@@ -204,6 +204,10 @@ changent aussi **depuis l'interface** (roue dentée), sans redémarrer.
 - `DEEPSCAN_CONTAINERS` : scanner aussi les conteneurs *(défaut : `true`)*
 - `DOCKER_HOST` : socket Docker à utiliser
 - `STALE_DAYS` : nombre de jours avant d'oublier un appareil disparu *(défaut : `7`)*
+- `LAN_DISCOVERY` : interroger mDNS (Bonjour) et SSDP (UPnP) après chaque scan rapide, sur les
+  interfaces des sous-réseaux autorisés uniquement *(défaut : `true`)*. Les réponses arrivent en
+  UDP vers un port éphémère : un pare-feu local qui bloque l'UDP entrant les ignore. Dans un
+  conteneur, il faut `network_mode: host` (le multicast ne traverse pas le réseau bridge).
 
 **Contrôleur Omada** *(facultatif ; logiciel 5.1 ou plus, OC200, OC300)*
 
@@ -476,6 +480,7 @@ curl -N "http://localhost:8080/api/events?token=$TOKEN"
 - [x] Couleurs de la carte selon les alertes réelles (avertissement, critique, sécurité)
 - [x] Certificats TLS : émetteur, noms (SAN), compte à rebours J-30 / J-7 / J-1 avec alertes
 - [x] Inventaire des interfaces web (titre de la page, serveur, empreinte du favicon)
+- [x] Annonces mDNS (Bonjour) et SSDP (UPnP) : modèle, fabricant, services, catégorie et nom déduits
 - [ ] Événements Docker en temps réel
 - [ ] Image Docker et `docker compose`
 - [ ] Regroupement des appareils hors ligne sur la carte

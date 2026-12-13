@@ -15,7 +15,7 @@ use ipnet::Ipv4Net;
 use tokio::{sync::RwLock, task::JoinSet};
 
 use super::{
-    DeepResult, FastResult, LocalInfo, ScanType, arp,
+    DeepResult, FastResult, LocalInfo, ScanType, announce, arp,
     demo::DemoNet,
     docker::{self, DockerError},
     netinfo, nmap, omada, probes,
@@ -24,7 +24,7 @@ use crate::{
     config::{Config, Settings},
     error::{AppError, AppResult},
     events::{BusEvent, EventBus, ScanEvent},
-    observe::{ArpSource, Batch},
+    observe::{ArpSource, Batch, Observation},
     store::{
         Store,
         alerts::{self, Severity},
@@ -128,6 +128,8 @@ pub struct Runner {
     omada_last: Mutex<String>,
     docker_unavailable: AtomicBool,
     nonroot_warned: AtomicBool,
+    /// UPnP device descriptions already fetched.
+    upnp_cache: announce::DescCache,
 }
 
 impl Runner {
@@ -166,6 +168,7 @@ impl Runner {
             omada_last: Mutex::new(String::new()),
             docker_unavailable: AtomicBool::new(false),
             nonroot_warned: AtomicBool::new(false),
+            upnp_cache: announce::DescCache::default(),
             cfg,
         })
     }
@@ -527,6 +530,9 @@ impl Runner {
         }
         let stale = self.cfg.stale_days;
         let bindings = arp::bindings(&fr.hosts, ArpSource::Sweep);
+        let ifaces: Vec<(Ipv4Addr, u8)> =
+            fr.local.ifaces.iter().map(|i| (i.ip, i.prefix)).collect();
+        let scope = fr.subnets.clone();
         let sum = self
             .store
             .call(move |c| ingest::ingest_fast(c, &fr, now(), stale))
@@ -539,6 +545,9 @@ impl Runner {
             .await
         {
             tracing::error!("cannot record ARP observations: {e}");
+        }
+        if self.cfg.lan_discovery {
+            self.discover_announcements(&ifaces, &scope).await;
         }
         for d in &sum.new_devices {
             let ip = d.ip.as_deref().unwrap_or("?");
@@ -647,6 +656,34 @@ impl Runner {
             status: "done",
             summary: sum.text(),
         })
+    }
+
+    /// mDNS / SSDP announcements, asked on the interfaces of the authorized subnets only.
+    /// Independent of the passive sniffer: these are active, one-shot queries.
+    async fn discover_announcements(&self, ifaces: &[(Ipv4Addr, u8)], scope: &[Ipv4Net]) {
+        let obs = match self.with_demo(|d| d.announcements()) {
+            Some(r) => r.unwrap_or_default(),
+            None => {
+                let senders = announce::query_ifaces(ifaces, scope);
+                if senders.is_empty() {
+                    return;
+                }
+                announce::discover(&senders, scope, &self.upnp_cache, now()).await
+            }
+        };
+        if obs.is_empty() {
+            return;
+        }
+        let gap = self.observation_window().await;
+        let items = obs.into_iter().map(Observation::Announcement).collect();
+        match self
+            .store
+            .call(move |c| store_observe::record(c, &Batch::local(now(), items), gap))
+            .await
+        {
+            Ok(n) => tracing::debug!("{n} announcement(s) recorded"),
+            Err(e) => tracing::error!("cannot record announcements: {e}"),
+        }
     }
 
     /// Application probes (TLS certificate, page title, favicon) on the web ports of the IPs a

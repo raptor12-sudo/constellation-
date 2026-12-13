@@ -23,6 +23,8 @@ pub struct Config {
     pub docker_host: Option<String>,
     pub stale_days: u64,
     pub demo: bool,
+    /// mDNS / SSDP announcement discovery after each fast scan (`LAN_DISCOVERY`).
+    pub lan_discovery: bool,
     /// Initial values for the runtime settings (env defaults).
     pub env_settings: Settings,
 }
@@ -117,6 +119,7 @@ impl Config {
             docker_host: get("DOCKER_HOST"),
             stale_days: num(get("STALE_DAYS"), "STALE_DAYS", 7)?,
             demo: boolean(get("DEMO"), "DEMO", false)?,
+            lan_discovery: boolean(get("LAN_DISCOVERY"), "LAN_DISCOVERY", true)?,
             env_settings,
         })
     }

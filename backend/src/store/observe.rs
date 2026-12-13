@@ -5,7 +5,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde_json::json;
 
 use super::ingest::event;
-use crate::observe::{Batch, CertObs, Observation, WebObs};
+use crate::observe::{AnnounceObs, Batch, CertObs, Observation, WebObs};
 
 /// Days of IP↔MAC bindings kept.
 pub const ARP_RETENTION_DAYS: i64 = 7;
@@ -117,12 +117,34 @@ fn store_web(tx: &Transaction, o: &WebObs, ts: i64) -> rusqlite::Result<bool> {
     Ok(true)
 }
 
+fn store_announce(tx: &Transaction, o: &AnnounceObs, ts: i64) -> rusqlite::Result<bool> {
+    let Some(dev) = device_at(tx, &o.ip.to_string())? else {
+        return Ok(false);
+    };
+    tx.execute(
+        "INSERT INTO announcements (device_id, proto, service, instance, data, first_seen, last_seen)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)
+         ON CONFLICT(device_id, proto, service, instance) DO UPDATE SET data = excluded.data,
+           last_seen = excluded.last_seen",
+        params![
+            dev,
+            o.proto.as_str(),
+            o.service,
+            o.instance,
+            serde_json::to_string(&o.fields).unwrap_or_else(|_| "{}".into()),
+            ts
+        ],
+    )?;
+    Ok(true)
+}
+
 /// Stores a batch. A binding not seen for more than `episode_gap` seconds starts a new episode
 /// (its `first_seen` restarts), so a MAC coming back weeks later is not mistaken for a MAC that
 /// answered at the same time as another one. Returns the number of observations stored.
 pub fn record(conn: &mut Connection, batch: &Batch, episode_gap: i64) -> anyhow::Result<usize> {
     let tx = conn.transaction()?;
     let mut n = 0;
+    let mut announced = false;
     {
         let mut arp = tx.prepare(
             "INSERT INTO arp_observations (ip, mac, source, collector, first_seen, last_seen, hits)
@@ -150,6 +172,11 @@ pub fn record(conn: &mut Connection, batch: &Batch, episode_gap: i64) -> anyhow:
                 }
                 Observation::TlsCert(c) => n += usize::from(store_cert(&tx, c, batch.ts)?),
                 Observation::WebPage(w) => n += usize::from(store_web(&tx, w, batch.ts)?),
+                Observation::Announcement(a) => {
+                    let stored = store_announce(&tx, a, batch.ts)?;
+                    announced |= stored;
+                    n += usize::from(stored);
+                }
             }
         }
     }
@@ -160,6 +187,11 @@ pub fn record(conn: &mut Connection, batch: &Batch, episode_gap: i64) -> anyhow:
     let cutoff = batch.ts - SERVICE_RETENTION_DAYS * 86_400;
     tx.execute("DELETE FROM tls_certs WHERE last_seen < ?1", [cutoff])?;
     tx.execute("DELETE FROM web_services WHERE last_seen < ?1", [cutoff])?;
+    let expired = tx.execute("DELETE FROM announcements WHERE last_seen < ?1", [cutoff])?;
+    if announced || expired > 0 {
+        // Announcements feed the category and the display name.
+        super::ingest::refresh_derived(&tx)?;
+    }
     tx.commit()?;
     Ok(n)
 }
@@ -299,5 +331,44 @@ mod tests {
         assert_eq!(date(0), "01/01/1970");
         assert_eq!(date(1_798_675_200), "31/12/2026");
         assert_eq!(date(951_782_400), "29/02/2000");
+    }
+
+    #[test]
+    fn announcements_name_and_classify_unnamed_hosts() {
+        use crate::observe::{AnnounceObs, AnnounceProto};
+        let mut c = db();
+        c.execute_batch(
+            "INSERT INTO networks (id, kind, last_seen) VALUES ('subnet:x', 'subnet', 0);
+             INSERT INTO devices (id, kind, status, first_seen, last_seen) VALUES ('p', 'host', 'online', 0, 0);
+             INSERT INTO interfaces (device_id, network_id, ip, status, last_seen)
+               VALUES ('p', 'subnet:x', '10.0.0.20', 'online', 0);",
+        )
+        .unwrap();
+        let ipp = Observation::Announcement(AnnounceObs {
+            ip: "10.0.0.20".parse().unwrap(),
+            proto: AnnounceProto::Mdns,
+            service: "_ipp._tcp".into(),
+            instance: "Brother HL-L2350DW series".into(),
+            fields: [("port".to_string(), "631".to_string())].into(),
+        });
+        let n = record(&mut c, &Batch::local(1000, vec![ipp]), 900).unwrap();
+        assert_eq!(n, 1);
+        let d = crate::store::query::get_device(&c, "p").unwrap().unwrap();
+        assert_eq!(d.name.as_deref(), Some("Brother HL-L2350DW series"));
+        assert_eq!(d.category.as_deref(), Some("printer"));
+        assert_eq!(d.announcements.len(), 1);
+        assert_eq!(d.announcements[0].fields["port"], "631");
+        // A host name from DNS still wins over the announced name.
+        c.execute(
+            "UPDATE devices SET hostname = 'brw001.home.lan' WHERE id = 'p'",
+            [],
+        )
+        .unwrap();
+        let later = 1000 + SERVICE_RETENTION_DAYS * 86_400 + 1;
+        record(&mut c, &Batch::local(later, vec![]), 900).unwrap();
+        let d = crate::store::query::get_device(&c, "p").unwrap().unwrap();
+        assert!(d.announcements.is_empty(), "expired");
+        assert_eq!(d.name.as_deref(), Some("brw001"));
+        assert_eq!(d.category.as_deref(), Some("unknown"));
     }
 }

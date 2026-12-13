@@ -3,7 +3,7 @@
 import { Copy, ExternalLink, History, Power, ShieldCheck, Star } from 'lucide';
 import { api, ApiError } from '../api';
 import { state } from '../state';
-import type { Device, DeviceEvent, Notes, Port, WebService } from '../types';
+import type { Announcement, Device, DeviceEvent, Notes, Port, WebService } from '../types';
 import { h, icon } from '../util/dom';
 import { dateTime, deviceName, isOnline, timeAgo } from '../util/format';
 import { toast } from './toast';
@@ -248,4 +248,90 @@ export function servicesSection(d: Device): HTMLElement | null {
     );
   });
   return h('section.section', {}, h('h3', {}, h('span', {}, `Services web (${d.services.length})`)), ...items);
+}
+
+/** Readable names of common DNS-SD service types. */
+const MDNS_LABELS: Record<string, string> = {
+  '_ipp._tcp': 'Impression IPP',
+  '_ipps._tcp': 'Impression IPP (TLS)',
+  '_printer._tcp': 'Impression LPD',
+  '_pdl-datastream._tcp': 'Impression brute (9100)',
+  '_scanner._tcp': 'Scanner',
+  '_uscan._tcp': 'Scanner (eSCL)',
+  '_airplay._tcp': 'AirPlay',
+  '_raop._tcp': 'AirPlay audio',
+  '_googlecast._tcp': 'Google Cast',
+  '_amzn-wplay._tcp': 'Amazon Fire TV',
+  '_androidtvremote2._tcp': 'Android TV',
+  '_spotify-connect._tcp': 'Spotify Connect',
+  '_sonos._tcp': 'Sonos',
+  '_hap._tcp': 'HomeKit',
+  '_hap._udp': 'HomeKit (Thread)',
+  '_matter._tcp': 'Matter',
+  '_esphomelib._tcp': 'ESPHome',
+  '_home-assistant._tcp': 'Home Assistant',
+  '_smb._tcp': 'Partage SMB',
+  '_afpovertcp._tcp': 'Partage AFP',
+  '_adisk._tcp': 'Time Machine',
+  '_nfs._tcp': 'Partage NFS',
+  '_ssh._tcp': 'SSH',
+  '_sftp-ssh._tcp': 'SFTP',
+  '_device-info._tcp': 'Informations appareil',
+  '_companion-link._tcp': 'Appareil Apple',
+  '_axis-video._tcp': 'Caméra Axis',
+  '_rtsp._tcp': 'Flux RTSP',
+  '_http._tcp': 'Interface web',
+  '_workstation._tcp': 'Poste de travail',
+};
+
+/** `urn:schemas-upnp-org:device:MediaRenderer:1` → `MediaRenderer`. */
+function upnpType(t: string): string {
+  const m = /:device:([^:]+)/.exec(t);
+  return m ? m[1] : t;
+}
+
+const ANNOUNCE_FIELDS: [string, string][] = [
+  ['friendly_name', 'Nom'],
+  ['fn', 'Nom'],
+  ['manufacturer', 'Fabricant'],
+  ['usb_mfg', 'Fabricant'],
+  ['model_name', 'Modèle'],
+  ['model', 'Modèle'],
+  ['md', 'Modèle'],
+  ['ty', 'Modèle'],
+  ['usb_mdl', 'Modèle'],
+  ['model_number', 'Référence'],
+  ['port', 'Port'],
+  ['host', 'Hôte'],
+  ['server', 'Serveur'],
+];
+
+function announceItem(a: Announcement): HTMLElement {
+  const title = a.proto === 'ssdp' ? `UPnP · ${upnpType(a.service)}` : `mDNS · ${MDNS_LABELS[a.service] ?? a.service}`;
+  const seen = new Set<string>();
+  const rows = ANNOUNCE_FIELDS.flatMap(([k, label]) => {
+    const v = a.fields[k];
+    if (!v || seen.has(label)) return [];
+    seen.add(label);
+    return [h('div.row', {}, h('span', {}, label), h(k === 'port' || k === 'host' ? 'span.mono' : 'span', {}, v))];
+  });
+  const showInstance = a.proto === 'mdns' && a.instance && a.instance !== a.fields.fn;
+  return h(
+    'div.service.card',
+    {},
+    h('div.top', {}, h('span', { title: a.service }, title), h('span.hint', { title: dateTime(a.last_seen) }, timeAgo(a.last_seen))),
+    showInstance ? h('div.t', {}, a.instance) : null,
+    ...rows,
+  );
+}
+
+/** What the device announces about itself on the LAN (mDNS, SSDP). */
+export function announcementsSection(d: Device): HTMLElement | null {
+  if (!d.announcements?.length) return null;
+  return h(
+    'section.section',
+    {},
+    h('h3', {}, h('span', { title: 'Services annoncés par l’appareil lui-même en mDNS (Bonjour) ou SSDP (UPnP)' }, `Annonces réseau (${d.announcements.length})`)),
+    ...d.announcements.map(announceItem),
+  );
 }

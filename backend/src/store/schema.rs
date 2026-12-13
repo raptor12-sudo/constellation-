@@ -172,6 +172,19 @@ CREATE TABLE web_services (
   PRIMARY KEY (device_id, port)
 );
 "#,
+    // v5: services the devices announce themselves (mDNS / DNS-SD, SSDP / UPnP).
+    r#"
+CREATE TABLE announcements (
+  device_id  TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+  proto      TEXT NOT NULL,
+  service    TEXT NOT NULL,
+  instance   TEXT NOT NULL DEFAULT '',
+  data       TEXT NOT NULL DEFAULT '{}',
+  first_seen INTEGER NOT NULL,
+  last_seen  INTEGER NOT NULL,
+  PRIMARY KEY (device_id, proto, service, instance)
+);
+"#,
 ];
 
 pub const LATEST_VERSION: i64 = MIGRATIONS.len() as i64;

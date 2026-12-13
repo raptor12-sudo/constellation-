@@ -397,6 +397,175 @@ impl DemoNet {
         }
     }
 
+    /// What the simulated devices announce over mDNS and SSDP (online hosts only).
+    pub fn announcements(&self) -> Vec<crate::observe::AnnounceObs> {
+        use crate::observe::{AnnounceObs, AnnounceProto};
+        let mut out = Vec::new();
+        let mut push =
+            |ip: Ipv4Addr, proto, service: &str, instance: &str, fields: &[(&str, &str)]| {
+                out.push(AnnounceObs {
+                    ip,
+                    proto,
+                    service: service.into(),
+                    instance: instance.into(),
+                    fields: fields
+                        .iter()
+                        .map(|(k, v)| (k.to_string(), v.to_string()))
+                        .collect(),
+                });
+            };
+        const MDNS: AnnounceProto = AnnounceProto::Mdns;
+        const SSDP: AnnounceProto = AnnounceProto::Ssdp;
+        for h in self.hosts.iter().filter(|h| h.online) {
+            let ip = Ipv4Addr::new(10, 10, 20, h.ip);
+            let name = h.hostname.split('.').next().unwrap_or(h.hostname);
+            match name {
+                "opnsense" => push(
+                    ip,
+                    SSDP,
+                    "urn:schemas-upnp-org:device:InternetGatewayDevice:1",
+                    "6b2a8e1c-0d4f-4b8e-9a51-000db95a1001",
+                    &[
+                        ("server", "FreeBSD/14.0 UPnP/1.1 MiniUPnPd/2.3.3"),
+                        ("friendly_name", "OPNsense router"),
+                        ("manufacturer", "OPNsense"),
+                        ("model_name", "MiniUPnPd"),
+                    ],
+                ),
+                "nas" => {
+                    push(
+                        ip,
+                        MDNS,
+                        "_smb._tcp",
+                        "nas",
+                        &[("port", "445"), ("host", "nas")],
+                    );
+                    push(
+                        ip,
+                        MDNS,
+                        "_http._tcp",
+                        "nas",
+                        &[("port", "5000"), ("host", "nas")],
+                    );
+                    push(ip, MDNS, "_device-info._tcp", "nas", &[("model", "Xserve")]);
+                    push(
+                        ip,
+                        SSDP,
+                        "urn:schemas-upnp-org:device:Basic:1",
+                        "73796e6f-6c6f-6779-0011-3211aabb10",
+                        &[
+                            ("server", "Synology/DSM/10.10.20.10"),
+                            ("friendly_name", "nas (DS920+)"),
+                            ("manufacturer", "Synology"),
+                            ("model_name", "DS920+"),
+                        ],
+                    );
+                }
+                "brother-hl-l2350" => {
+                    let model = "Brother HL-L2350DW series";
+                    push(
+                        ip,
+                        MDNS,
+                        "_ipp._tcp",
+                        model,
+                        &[
+                            ("port", "631"),
+                            ("host", "BRW001BA97788"),
+                            ("ty", model),
+                            ("product", "(Brother HL-L2350DW series)"),
+                            ("usb_mfg", "Brother"),
+                            ("usb_mdl", "HL-L2350DW series"),
+                        ],
+                    );
+                    push(
+                        ip,
+                        MDNS,
+                        "_pdl-datastream._tcp",
+                        model,
+                        &[("port", "9100"), ("ty", model)],
+                    );
+                }
+                "iphone-awa" => {
+                    push(ip, MDNS, "_companion-link._tcp", "iPhone de Awa", &[]);
+                    push(
+                        ip,
+                        MDNS,
+                        "_device-info._tcp",
+                        "iPhone-de-Awa",
+                        &[("model", "iPhone15,2")],
+                    );
+                }
+                "ipad-maison" => {
+                    push(ip, MDNS, "_companion-link._tcp", "iPad de la maison", &[]);
+                    push(
+                        ip,
+                        MDNS,
+                        "_device-info._tcp",
+                        "iPad-maison",
+                        &[("model", "iPad13,18")],
+                    );
+                }
+                "macbook-air" => {
+                    push(
+                        ip,
+                        MDNS,
+                        "_airplay._tcp",
+                        "MacBook Air",
+                        &[("model", "Mac14,2")],
+                    );
+                    push(ip, MDNS, "_smb._tcp", "MacBook Air", &[("port", "445")]);
+                    push(
+                        ip,
+                        MDNS,
+                        "_device-info._tcp",
+                        "MacBook-Air",
+                        &[("model", "Mac14,2")],
+                    );
+                }
+                "esp-salon-temp" | "esp-arrosage" => push(
+                    ip,
+                    MDNS,
+                    "_esphomelib._tcp",
+                    name,
+                    &[("port", "6053"), ("host", name)],
+                ),
+                "chromecast-salon" => push(
+                    ip,
+                    MDNS,
+                    "_googlecast._tcp",
+                    "Chromecast-6f1c2b9a8d7e4f30",
+                    &[("port", "8009"), ("fn", "TV salon"), ("md", "Chromecast")],
+                ),
+                "tv-samsung" => {
+                    push(
+                        ip,
+                        SSDP,
+                        "urn:schemas-upnp-org:device:MediaRenderer:1",
+                        "0a1b2c3d-0071-1000-b000-fc039f710071",
+                        &[
+                            ("server", "SHP, UPnP/1.0, Samsung UPnP SDK/1.0"),
+                            ("friendly_name", "[TV] Samsung Q80 Series (55)"),
+                            ("manufacturer", "Samsung Electronics"),
+                            ("model_name", "QE55Q80C"),
+                        ],
+                    );
+                    push(ip, MDNS, "_airplay._tcp", "Samsung Q80 Series (55)", &[]);
+                }
+                "shelly-plug-bureau" => {
+                    push(
+                        ip,
+                        MDNS,
+                        "_http._tcp",
+                        "shellyplugs-bureau",
+                        &[("port", "80")],
+                    );
+                }
+                _ => {}
+            }
+        }
+        out
+    }
+
     /// What the web probes would read on the simulated network: page titles and, over TLS,
     /// certificates (some self-signed, a few close to expiry).
     pub fn web(&self, targets: &[super::probes::WebTarget]) -> Vec<crate::observe::Observation> {

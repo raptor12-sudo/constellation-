@@ -2,7 +2,7 @@
 
 Status: ✅ **approved** (answers in `DECISIONS.md`). Step 1 is implemented in v0.4.0: schema v3,
 `arp.rs`, observation engine, alert engine, map colours. Step 2 (TLS, HTTP title, favicon) in
-v0.5.0. The other steps are 🔜 planned. It answers the request
+v0.5.0. Step 3 (mDNS, SSDP) in v0.6.0. The other steps are 🔜 planned. It answers the request
 "inspect the repository and propose the `schema.rs` migration plan and the first modules" for the
 protocol mission covering ARP, p0f, DHCP, mDNS/SSDP, LLDP/CDP/SNMP, TLS/favicon and Blue Team checks.
 

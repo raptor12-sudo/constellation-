@@ -329,3 +329,27 @@ SSDP, passive capture, SNMP, Docker image. Map colours from real backend states 
   alert escalates (and notifies) at each threshold and resolves when the certificate is renewed.
 - **UI**: "Services web" in the device card, a "Services web" view of the Tableau (inventory of
   admin interfaces with title, server, issuer and countdown), page titles on the shortcut buttons.
+
+## mDNS and SSDP announcements — schema v5 (2026-12-13)
+
+- **Active, one-shot, independent of passive capture**: after each fast scan, a legacy unicast
+  mDNS query (RFC 6762 §6.7, from an ephemeral port, so no need to bind 5353 next to Avahi) and an
+  `M-SEARCH ssdp:all` are sent on each kept interface whose subnet is in the authorized scope
+  (`IP_MULTICAST_IF` via `socket2`, already in the dependency tree). Answers are collected for
+  1.5 s (+1 s for types learnt from `_services._dns-sd._udp`) and 2.6 s; only sources inside the
+  scope are kept. No capability needed. `LAN_DISCOVERY=false` turns it off.
+- **Parsing**: a small DNS parser (compression, loop and bounds checks) for PTR / SRV / TXT
+  instead of a DNS crate. SSDP headers parsed by hand; the UPnP description (root `<device>` only)
+  with quick-xml, already used for nmap.
+- **Scope of HTTP fetches**: a description is fetched only if its LOCATION is plain `http` on the
+  answering IP itself, no redirect, 2 s timeout, 64 KB, at most 24 per pass, cached 24 h.
+- **Minimization**: TXT records are reduced to a whitelist of technical keys (model, manufacturer,
+  type, friendly name, port, host); free text such as `note` or admin URLs is dropped. Rows are
+  kept 30 days after the last sighting.
+- **Use**: `announcements` table (schema v5) through the observation engine. Unambiguous hints
+  feed the category (IPP → printer, IGD → router, Google Cast / MediaRenderer → TV, HomeKit /
+  Matter / ESPHome → IoT, Apple model identifiers, Synology / QNAP); AirPlay or SMB alone are not
+  hints, Macs announce them too. The hint ranks after the gateway role and before ports. A host
+  without a DNS name takes its announced name (UPnP friendly name, cast name, then instance).
+- **UI**: "Annonces réseau" in the device card.
+

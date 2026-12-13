@@ -84,6 +84,16 @@ export interface Device {
   notes: Notes;
   health: Health;
   services: WebService[];
+  announcements: Announcement[];
+}
+
+/** A service the device announces on the LAN (mDNS / DNS-SD, SSDP / UPnP). */
+export interface Announcement {
+  proto: 'mdns' | 'ssdp';
+  service: string;
+  instance: string;
+  fields: Record<string, string>;
+  last_seen: number;
 }
 
 /** Certificate served by a device (read by the TLS probe). */

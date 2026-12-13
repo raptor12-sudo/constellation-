@@ -39,6 +39,8 @@ pub struct Input<'a> {
     pub vendor: Option<&'a str>,
     pub os: Option<&'a str>,
     pub os_family: Option<&'a str>,
+    /// Category the device gives away in its own announcements (see [`announce_hint`]).
+    pub hint: Option<Category>,
 }
 
 fn has(hay: Option<&str>, needles: &[&str]) -> bool {
@@ -61,10 +63,86 @@ const TV_VENDORS: &[&str] = &[
     "sharp",
 ];
 
-/// Ordered heuristic: role, then ports, then vendor (OUI), then OS.
+/// Category a device gives away in its mDNS / SSDP announcements: `services` are DNS-SD service
+/// types (`_ipp._tcp`) and UPnP device types, `models` the model / manufacturer strings. Only
+/// unambiguous signals count: a Mac also announces AirPlay and SMB, so neither is a hint.
+pub fn announce_hint(services: &[&str], models: &[&str]) -> Option<Category> {
+    let svc = |names: &[&str]| {
+        services
+            .iter()
+            .any(|s| names.iter().any(|n| s.eq_ignore_ascii_case(n)))
+    };
+    let upnp = |needle: &str| {
+        services
+            .iter()
+            .any(|s| s.starts_with("urn:") && s.contains(&format!(":device:{needle}")))
+    };
+    let model_starts = |prefixes: &[&str]| {
+        models
+            .iter()
+            .any(|m| prefixes.iter().any(|p| m.starts_with(p)))
+    };
+    let model_has = |needles: &[&str]| models.iter().any(|m| has(Some(m), needles));
+
+    if svc(&[
+        "_ipp._tcp",
+        "_ipps._tcp",
+        "_printer._tcp",
+        "_pdl-datastream._tcp",
+    ]) || upnp("Printer")
+    {
+        return Some(Category::Printer);
+    }
+    if upnp("InternetGatewayDevice") {
+        return Some(Category::Router);
+    }
+    if svc(&["_axis-video._tcp"]) || upnp("DigitalSecurityCamera") {
+        return Some(Category::Camera);
+    }
+    if model_has(&["synology", "qnap", "diskstation", "readynas", "truenas"]) {
+        return Some(Category::Nas);
+    }
+    if model_starts(&["AppleTV"]) {
+        return Some(Category::Tv);
+    }
+    if model_starts(&["iPhone", "iPad", "iPod"]) {
+        return Some(Category::Phone);
+    }
+    if model_starts(&["Mac", "iMac"]) {
+        return Some(Category::Computer);
+    }
+    if svc(&[
+        "_sonos._tcp",
+        "_hap._tcp",
+        "_hap._udp",
+        "_matter._tcp",
+        "_esphomelib._tcp",
+    ]) || model_has(&["nest", "google home", "echo"])
+    {
+        return Some(Category::Iot);
+    }
+    if svc(&[
+        "_googlecast._tcp",
+        "_amzn-wplay._tcp",
+        "_androidtvremote2._tcp",
+    ]) || upnp("MediaRenderer")
+    {
+        return Some(Category::Tv);
+    }
+    if svc(&["_home-assistant._tcp"]) {
+        return Some(Category::Server);
+    }
+    None
+}
+
+/// Ordered heuristic: role, then what the device announces, then ports, then vendor (OUI),
+/// then OS.
 pub fn classify(i: &Input) -> Category {
     if i.role == Some("gateway") {
         return Category::Router;
+    }
+    if let Some(h) = i.hint {
+        return h;
     }
 
     let p = |n: u16| i.ports.contains(&n);
@@ -136,6 +214,7 @@ mod tests {
             vendor,
             os,
             os_family: None,
+            hint: None,
         })
         .as_str()
     }
@@ -199,10 +278,47 @@ mod tests {
                 ports: &[],
                 vendor: None,
                 os: None,
-                os_family: Some("iOS")
+                os_family: Some("iOS"),
+                hint: None,
             })
             .as_str(),
             "phone"
         );
+    }
+
+    #[test]
+    fn announcements_give_unambiguous_hints() {
+        let h = |s: &[&str], m: &[&str]| announce_hint(s, m).map(Category::as_str);
+        assert_eq!(h(&["_ipp._tcp", "_http._tcp"], &[]), Some("printer"));
+        assert_eq!(
+            h(
+                &["urn:schemas-upnp-org:device:InternetGatewayDevice:1"],
+                &[]
+            ),
+            Some("router")
+        );
+        assert_eq!(h(&["_googlecast._tcp"], &["Chromecast"]), Some("tv"));
+        assert_eq!(h(&["_googlecast._tcp"], &["Google Nest Mini"]), Some("iot"));
+        assert_eq!(h(&["_airplay._tcp"], &["AppleTV14,1"]), Some("tv"));
+        assert_eq!(h(&["_companion-link._tcp"], &["iPhone15,2"]), Some("phone"));
+        assert_eq!(
+            h(&["_smb._tcp", "_airplay._tcp"], &["Mac14,2"]),
+            Some("computer")
+        );
+        assert_eq!(h(&["_smb._tcp"], &["DS920+", "Synology"]), Some("nas"));
+        assert_eq!(h(&["_hap._tcp"], &[]), Some("iot"));
+        // AirPlay and SMB alone say nothing: Macs, TVs and NAS all announce them.
+        assert_eq!(h(&["_airplay._tcp", "_smb._tcp", "_ssh._tcp"], &[]), None);
+        // The hint beats ports and vendor, not the gateway role.
+        let input = |role| Input {
+            role,
+            ports: &[22, 80, 443],
+            vendor: Some("Raspberry Pi Trading Ltd"),
+            os: Some("Linux 6.1"),
+            os_family: None,
+            hint: Some(Category::Printer),
+        };
+        assert_eq!(classify(&input(None)), Category::Printer);
+        assert_eq!(classify(&input(Some("gateway"))), Category::Router);
     }
 }

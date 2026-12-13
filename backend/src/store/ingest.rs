@@ -382,8 +382,87 @@ fn mark_proxy_arp(tx: &Transaction, proxy: &HashMap<String, usize>) -> rusqlite:
     Ok(())
 }
 
+/// What hosts announce about themselves (mDNS / SSDP), reduced to what naming and
+/// classification need.
+#[derive(Default)]
+struct Announced {
+    services: Vec<String>,
+    models: Vec<String>,
+    name: Option<(u8, String)>,
+}
+
+/// Service types whose instance name is not a human name (host names, MAC addresses, UUIDs).
+const UNNAMED_SERVICES: &[&str] = &[
+    "_device-info._tcp",
+    "_workstation._tcp",
+    "_sleep-proxy._udp",
+    "_googlecast._tcp",
+    "_raop._tcp",
+    "_matter._tcp",
+    "_matterc._udp",
+    "_ssh._tcp",
+    "_sftp-ssh._tcp",
+];
+
+fn load_announced(tx: &Transaction) -> rusqlite::Result<HashMap<String, Announced>> {
+    let mut out: HashMap<String, Announced> = HashMap::new();
+    let mut st = tx.prepare(
+        "SELECT device_id, proto, service, instance, data FROM announcements
+         ORDER BY device_id, proto, service, instance",
+    )?;
+    let rows = st.query_map([], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, String>(2)?,
+            r.get::<_, String>(3)?,
+            r.get::<_, String>(4)?,
+        ))
+    })?;
+    for row in rows {
+        let (dev, proto, service, instance, data) = row?;
+        let fields: HashMap<String, String> = serde_json::from_str(&data).unwrap_or_default();
+        let a = out.entry(dev).or_default();
+        for k in [
+            "md",
+            "model",
+            "ty",
+            "product",
+            "manufacturer",
+            "usb_mfg",
+            "usb_mdl",
+            "vendor",
+            "model_name",
+        ] {
+            if let Some(v) = fields.get(k) {
+                a.models.push(v.clone());
+            }
+        }
+        // Lower rank wins: UPnP friendly name, then a cast name, then a service instance.
+        let candidate = if let Some(n) = fields.get("friendly_name") {
+            Some((0, n.clone()))
+        } else if let Some(n) = fields.get("fn") {
+            Some((1, n.clone()))
+        } else if proto == "mdns"
+            && !instance.is_empty()
+            && !UNNAMED_SERVICES.contains(&service.as_str())
+        {
+            Some((2, instance))
+        } else {
+            None
+        };
+        if let Some(c) = candidate
+            && a.name.as_ref().is_none_or(|n| c.0 < n.0)
+        {
+            a.name = Some((c.0, c.1.chars().take(64).collect()));
+        }
+        a.services.push(service);
+    }
+    Ok(out)
+}
+
 /// Recomputes display name and category of every host.
-fn refresh_derived(tx: &Transaction) -> rusqlite::Result<()> {
+pub(super) fn refresh_derived(tx: &Transaction) -> rusqlite::Result<()> {
     type Row = (
         String,
         Option<String>,
@@ -421,7 +500,9 @@ fn refresh_derived(tx: &Transaction) -> rusqlite::Result<()> {
         })?
         .collect::<Result<_, _>>()?
     };
+    let announced = load_announced(tx)?;
     for (id, role, hostname, vendor, os, os_family, ports, old_name, old_cat, ip, meta) in rows {
+        let ann = announced.get(&id);
         // The Omada controller knows its own equipment for sure.
         let meta: Value = serde_json::from_str(&meta).unwrap_or(Value::Null);
         let l2_role = meta
@@ -441,6 +522,7 @@ fn refresh_derived(tx: &Transaction) -> rusqlite::Result<()> {
             _ => hostname
                 .as_deref()
                 .map(|h| short_hostname(h).to_string())
+                .or_else(|| ann.and_then(|a| a.name.as_ref()).map(|n| n.1.clone()))
                 .or(ip)
                 .unwrap_or_else(|| id.clone()),
         };
@@ -460,6 +542,11 @@ fn refresh_derived(tx: &Transaction) -> rusqlite::Result<()> {
                 vendor: vendor.as_deref(),
                 os: os.as_deref(),
                 os_family: os_family.as_deref(),
+                hint: ann.and_then(|a| {
+                    let services: Vec<&str> = a.services.iter().map(String::as_str).collect();
+                    let models: Vec<&str> = a.models.iter().map(String::as_str).collect();
+                    classify::announce_hint(&services, &models)
+                }),
             })
             .as_str()
         };
