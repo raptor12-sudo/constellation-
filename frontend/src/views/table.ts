@@ -10,6 +10,8 @@ import { checkImagesButton, updateBadge } from './container-actions';
 import { freePorts, portInventory, type PortRow, type PortSource } from '../util/ports';
 import { containerSearchText, dockerHostAddress, dockerHostName, hostMetaOf, linksOf, portLinks } from '../util/docker';
 import { certCountdown } from './device-extras';
+import { api, ApiError } from '../api';
+import { toast } from './toast';
 
 interface Row {
   d: Device;
@@ -37,16 +39,70 @@ let sort: { key: Col; dir: 1 | -1 } = { key: 'ip', dir: 1 };
 type TableMode = 'ifaces' | 'web' | 'docker' | 'ports';
 let mode: TableMode = 'ifaces';
 /** Each table route shows one inventory (they used to be sub-modes of one page). */
-const ROUTE_MODE: Partial<Record<string, TableMode>> = { table: 'ifaces', containers: 'docker', ports: 'ports', web: 'web' };
+const ROUTE_MODE: Partial<Record<string, TableMode>> = { devices: 'ifaces', containers: 'docker', ports: 'ports', web: 'web' };
 let portSource: PortSource | 'all' = 'all';
 let conflictsOnly = false;
 let freeFrom = 8000;
 let freeProto = 'tcp';
 
-/** Page title of the current inventory (the tabs replace the old mode switch). */
+/** Devices: one section, three inventories (interfaces, containers, web services). */
 function modeSwitch(_root: HTMLElement, _onOpen: (id: string) => void): HTMLElement {
-  const titles = { ifaces: 'Appareils', web: 'Services web', docker: 'Conteneurs', ports: 'Ports' };
-  return h('h2.page-title', {}, titles[mode]);
+  if (mode === 'ports') return h('p.page-desc', { style: 'margin:0' }, 'Ports en écoute, publiés et ouverts sur le réseau, conflits, ports libres et scan ciblé.');
+  const tab = (m: TableMode, route: string, label: string): HTMLElement =>
+    h('a.subtab', { href: `#/${route}`, 'aria-current': mode === m ? 'page' : null }, label);
+  return h(
+    'nav.subtabs',
+    { 'aria-label': 'Inventaires' },
+    tab('ifaces', 'devices', 'Appareils'),
+    tab('docker', 'containers', 'Conteneurs'),
+    tab('web', 'web', 'Services web'),
+  );
+}
+
+let scanTargets = '';
+let scanForm: HTMLElement | null = null;
+
+/** Deep scan of chosen IPs (ports, services, OS), from the Port Scanner page.
+ *  Built once and reused, so a live refresh never loses what is being typed. */
+function targetScanForm(): HTMLElement {
+  if (scanForm) return scanForm;
+  const input = h('input.input', {
+    value: scanTargets,
+    placeholder: '192.168.1.10, 192.168.1.20…',
+    'aria-label': 'Adresses IP à analyser',
+    spellcheck: 'false',
+    autocomplete: 'off',
+  }) as HTMLInputElement;
+  const err = h('span.field-error', { 'aria-live': 'polite' });
+  const btn = h('button.btn.btn-primary.btn-sm', { type: 'submit' }, 'Analyser les ports');
+  const form = h(
+    'form.scan-form',
+    {},
+    h('div', {}, h('div.t', {}, 'Scan approfondi ciblé'), h('div.hint', { style: 'margin:0' }, 'nmap sur les IP choisies : ports ouverts, services et système. Uniquement dans les sous-réseaux analysés.')),
+    h('div.scan-form-row', {}, input, btn),
+    err,
+  );
+  input.addEventListener('input', () => (scanTargets = input.value));
+  form.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const ips = input.value.split(/[\s,;]+/).map((x) => x.trim()).filter(Boolean);
+    const bad = ips.find((ip) => !/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.test(ip) || ip.split('.').some((o) => Number(o) > 255));
+    if (!ips.length || bad) {
+      err.textContent = bad ? `IP invalide : ${bad}` : 'Saisissez au moins une adresse IPv4.';
+      return;
+    }
+    err.textContent = '';
+    btn.disabled = true;
+    api
+      .startScan('deep', ips)
+      .then(() => toast('info', 'Scan approfondi lancé', `${ips.length} adresse${ips.length > 1 ? 's' : ''}`))
+      .catch((e: unknown) => {
+        err.textContent = e instanceof ApiError ? e.message : 'Scan non lancé';
+      })
+      .finally(() => (btn.disabled = false));
+  });
+  scanForm = form;
+  return form;
 }
 
 /** Puts `text` in the toolbar search (used by tag chips). */
@@ -229,6 +285,7 @@ function renderPorts(root: HTMLElement, onOpen: (id: string) => void): void {
   const empty = shown.length ? null : h('div.empty', {}, icon(SearchX), h('div', {}, all.length ? 'Aucun port pour ces critères.' : 'Aucun port connu : lancez un scan.'));
   root.replaceChildren(
     h('div.table-head-row', {}, modeSwitch(root, onOpen), h('span.hint', {}, `${all.length} ports${conflicts.length ? ` · ${conflicts.length} en conflit` : ''}`)),
+    targetScanForm(),
     h(
       'div.ports-tools',
       {},

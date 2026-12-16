@@ -11,10 +11,10 @@ if [ "$(uname -m)" != "aarch64" ]; then
 fi
 cd "$(dirname "$0")"
 
-echo "→ Dépendances (nmap, iproute2)"
-if ! command -v nmap >/dev/null || ! command -v ip >/dev/null; then
+echo "→ Dépendances (nmap, iproute2, tcpdump)"
+if ! command -v nmap >/dev/null || ! command -v ip >/dev/null || ! command -v tcpdump >/dev/null; then
   apt-get update -qq
-  apt-get install -y -qq nmap iproute2
+  apt-get install -y -qq nmap iproute2 tcpdump
 fi
 
 echo "→ Binaire : /usr/local/bin/constellation"

@@ -1,5 +1,29 @@
-/* App shell: top bar with navigation, slim toolbar, full-bleed workspace, collapsible journal. */
-.app { height: 100%; }
+/* App shell: sidebar with the ten sections, top bar, slim toolbar, workspace, collapsible journal. */
+.app { height: 100%; display: grid; grid-template-columns: 232px minmax(0, 1fr); }
+.sidebar {
+  display: flex; flex-direction: column; gap: var(--space-1); min-height: 0; overflow-y: auto;
+  padding: 0 var(--space-2) var(--space-3); background: var(--color-bg-sidebar);
+  border-right: 1px solid var(--color-border-default);
+}
+.sidebar .brand { height: var(--layout-header); flex: none; padding: 0 var(--space-2); margin: 0 0 var(--space-1); }
+.sidebar .nav { flex-direction: column; align-items: stretch; height: auto; gap: 2px; }
+.sidebar .nav-item { height: 36px; gap: 10px; padding: 0 10px; font-size: var(--font-size-14); }
+.sidebar .nav-item svg { width: 18px; height: 18px; flex: none; }
+.sidebar .nav-item .count { margin-left: auto; }
+.sidebar .nav-item[aria-current='page'] { background: var(--color-accent-soft); color: var(--color-accent-default); }
+.sidebar .nav-item[aria-current='page']::after { display: none; }
+.sidebar .spacer { flex: 1; }
+.nav-secondary { border-top: 1px solid var(--color-border-subtle); padding-top: var(--space-2); }
+.topbar-title { margin: 0; font-size: 15px; font-weight: var(--font-weight-semibold); color: var(--color-text-strong); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.topbar .brand-m { display: none; }
+.app:not([data-toolbar='true']) .toolbar { display: none; }
+.view-page { display: none; overflow: auto; padding: var(--space-5) var(--space-6) var(--space-8); }
+.app[data-route='overview'] .view-overview,
+.app[data-route='monitoring'] .view-monitoring,
+.app[data-route='traffic'] .view-traffic,
+.app[data-route='security'] .view-security,
+.app[data-route='scans'] .view-scans,
+.app[data-route='settings'] .view-settings { display: block; }
 .main {
   display: grid; height: 100%; min-width: 0; min-height: 0; position: relative;
   grid-template-rows: auto auto auto minmax(0, 1fr) auto;
@@ -62,7 +86,6 @@
 .app:not([data-route='map']) .view-map,
 .app:not([data-table='true']) .view-table,
 .app:not([data-route='alerts']) .view-alerts { display: none; }
-.app[data-route='alerts'] .toolbar { display: none; }
 .view-alerts { overflow: auto; padding: var(--space-5); }
 
 /* Details: a floating card over the workspace (the map keeps its size). */
@@ -105,6 +128,10 @@
 
 /* Mobile */
 @media (max-width: 767px) {
+  .app { grid-template-columns: minmax(0, 1fr); }
+  .sidebar { display: none; }
+  .topbar .brand-m { display: flex; margin-right: var(--space-1); }
+  .view-page { padding: var(--space-3) var(--space-3) var(--space-6); }
   .main {
     padding-top: env(safe-area-inset-top);
     padding-bottom: calc(var(--layout-tabbar) + env(safe-area-inset-bottom));
@@ -145,6 +172,12 @@
   .nav-item .count:not(.crit):not(.warn) { display: none; }
 }
 @media (max-width: 1279px) and (min-width: 768px) {
+  .app { grid-template-columns: 60px minmax(0, 1fr); }
+  .sidebar { padding: 0 var(--space-1) var(--space-3); }
+  .sidebar .brand { justify-content: center; padding: 0; }
+  .sidebar .brand > span { display: none; }
+  .sidebar .nav-item { justify-content: center; padding: 0; }
+  .sidebar .nav-item .count.crit, .sidebar .nav-item .count.warn { position: absolute; top: 3px; right: 6px; font-size: 10px; }
   .nav-item > span:not(.count) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 }
 @media (max-width: 767px) {

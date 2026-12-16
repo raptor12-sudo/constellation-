@@ -1,4 +1,4 @@
-import type { Alert, LogLine, NetworkPolicy, ScanType, Settings, SettingsResponse, StateSnapshot, DeviceEvent, Notes, ContainerAction } from './types';
+import type { MonitoringReport, ScanRow, TrafficReport, Alert, LogLine, NetworkPolicy, ScanType, Settings, SettingsResponse, StateSnapshot, DeviceEvent, Notes, ContainerAction } from './types';
 
 const TOKEN_KEY = 'constellation.token';
 
@@ -83,6 +83,10 @@ export const api = {
   alerts: (all = false) => request<Alert[]>('GET', `/api/alerts${all ? '?all=true' : ''}`),
   ackAlert: (id: number) => request<{ ok: boolean }>('POST', `/api/alerts/${id}/ack`),
   savePolicy: (networkId: string, p: NetworkPolicy) => request<NetworkPolicy>('PUT', `/api/networks/${encodeURIComponent(networkId)}/policy`, p),
+  scans: (limit = 200) => request<ScanRow[]>('GET', `/api/scans?limit=${limit}`),
+  monitoring: (hours = 24) => request<MonitoringReport>('GET', `/api/monitoring?hours=${hours}`),
+  traffic: () => request<TrafficReport>('GET', '/api/traffic'),
+  resetTraffic: () => request<unknown>('POST', '/api/traffic/reset'),
   settings: () => request<SettingsResponse>('GET', '/api/settings'),
   saveSettings: (s: Settings) => request<SettingsResponse>('PUT', '/api/settings', s),
   resetSettings: () => request<SettingsResponse>('POST', '/api/settings/reset'),

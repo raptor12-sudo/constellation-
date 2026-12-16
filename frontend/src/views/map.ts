@@ -8,6 +8,8 @@ import { newCount } from './device-extras';
 import { toast } from './toast';
 
 let graph: GraphApi | null = null;
+/** False while the only layout ran in a hidden (zero-size) container. */
+let laidOutVisible = false;
 let pendingFocus: string | null = null;
 
 /** Selects a device on the map and centers it (from the table, or after a route change). */
@@ -121,6 +123,7 @@ export function createMapView(): HTMLElement {
 
   // Cytoscape is loaded lazily so the first paint does not wait for ~500 kB of JS.
   void import('../graph/graph').then(({ createGraph }) => {
+    laidOutVisible = state.route === 'map';
     graph = createGraph(canvas, {
       onSelect: (id) => update({ selected: id }),
       onToggleGroup: (id) => toggleGroup(id),
@@ -172,7 +175,15 @@ export function createMapView(): HTMLElement {
       prevSelected = state.selected;
       graph?.select(state.selected, false);
     }
-    if (changed.has('route') && state.route === 'map') requestAnimationFrame(() => graph?.resize());
+    if (changed.has('route') && state.route === 'map')
+      requestAnimationFrame(() => {
+        graph?.resize();
+        // Laid out while hidden (another section was open first): lay out again at the real size.
+        if (graph && !laidOutVisible) {
+          laidOutVisible = true;
+          graph.relayout();
+        }
+      });
   });
   window.addEventListener('resize', () => graph?.resize());
   const mo = new MutationObserver(() => graph?.retheme());

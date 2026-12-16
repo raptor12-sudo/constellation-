@@ -1,10 +1,10 @@
-import { Plus, RotateCcw, Trash } from 'lucide';
-import { api, ApiError } from '../api';
+import { LogOut, Plus, RotateCcw, Trash } from 'lucide';
+import { api, ApiError, setToken } from '../api';
 import type { FeatureFlags, ScanType, Settings, SettingsResponse } from '../types';
 import { setShowOffline, state } from '../state';
 import { h, icon } from '../util/dom';
-import { openModal } from './dialog';
 import { toast } from './toast';
+import { pageHead } from './page-kit';
 
 /** Mirrors backend Config::validate / parse_subnet: IPv4 CIDR, prefix between /16 and /32. */
 export function validateCidr(raw: string): string | null {
@@ -27,19 +27,22 @@ const SCANS: { key: ScanType; title: string; desc: string }[] = [
 
 const MAX_MIN = 7 * 24 * 60;
 
-let current: { close: () => void } | null = null;
+export interface AccountInfo {
+  authEnabled: boolean;
+  user: string | null;
+}
 
-export async function openSettings(onClosed: () => void): Promise<void> {
-  if (current) return;
+/** Settings page: account, features, subnets, schedule, deep scan, display. */
+export async function renderSettingsPage(root: HTMLElement, account: AccountInfo): Promise<void> {
+  root.replaceChildren(h('div.page-loading', {}, 'Chargement des réglages…'));
   let data: SettingsResponse;
   try {
     data = await api.settings();
   } catch (e) {
-    toast('error', 'Réglages indisponibles', e instanceof ApiError ? e.message : undefined);
-    onClosed();
+    root.replaceChildren(h('div.empty', {}, h('div', {}, 'Réglages indisponibles'), h('div.hint', {}, e instanceof ApiError ? e.message : '')));
     return;
   }
-  const body = h('div', { style: 'display:contents' });
+  const body = h('div.settings-body');
   let draft: Settings = structuredClone(data);
   const errors = new Map<string, string>();
 
@@ -187,7 +190,8 @@ export async function openSettings(onClosed: () => void): Promise<void> {
         h('div.check-row', {}, h('div', {}, h('div', { style: 'font-weight:500;color:var(--color-text-strong)' }, 'Scanner aussi les conteneurs'), h('div.hint', { style: 'margin:0' }, 'Analyse les IP des conteneurs Docker.')), h('label.switch', {}, ctr, h('span'))),
       ),
     );
-    const flags: FeatureFlags = draft.features ?? { lan_discovery: true, image_update_check: false, docker_actions: false };
+    const flags: FeatureFlags = draft.features ?? { lan_discovery: true, image_update_check: false, docker_actions: false, traffic_capture: false };
+    flags.traffic_capture ??= false;
     draft.features = flags;
     const feature = (key: keyof FeatureFlags, title: string, hint: string, locked = ''): HTMLElement => {
       const input = h('input', { type: 'checkbox', role: 'switch', checked: flags[key], disabled: !!locked && !flags[key], 'aria-label': title }) as HTMLInputElement;
@@ -215,6 +219,11 @@ export async function openSettings(onClosed: () => void): Promise<void> {
           'Boutons démarrer, arrêter, redémarrer et mettre à jour, avec confirmation.',
           data.docker_actions_locked ? 'Définissez AUTH_PASSWORD pour pouvoir l’activer : sans mot de passe, n’importe qui sur le réseau pourrait arrêter vos services.' : '',
         ),
+        feature(
+          'traffic_capture',
+          'Capture du trafic (tcpdump)',
+          'Lit les en-têtes des paquets qui passent par l’interface : qui parle à qui, protocoles, ports, volumes. Le contenu n’est jamais lu ni enregistré ; les statistiques restent en mémoire. Nécessite tcpdump.',
+        ),
       ),
     );
     const offline = h('input', { type: 'checkbox', role: 'switch', checked: state.filters.offline, 'aria-label': 'Afficher les anciens réseaux et les appareils hors ligne' }) as HTMLInputElement;
@@ -235,7 +244,22 @@ export async function openSettings(onClosed: () => void): Promise<void> {
         ),
       ),
     );
-    body.replaceChildren(features, subnets, sched, deep, display);
+    const accountRows = account.authEnabled
+      ? [
+          h('div.check-row', {}, h('div', {}, h('div', { style: 'font-weight:500;color:var(--color-text-strong)' }, account.user ? `Connecté : ${account.user}` : 'Connecté'), h('div.hint', { style: 'margin:0' }, 'Compte administrateur unique défini par AUTH_USERNAME et AUTH_PASSWORD (ou AUTH_PASSWORD_HASH). La session expire après AUTH_TTL_SECONDS.')),
+            h('button.btn.btn-sm', { onclick: () => (setToken(null), location.reload()) }, icon(LogOut), 'Se déconnecter')),
+        ]
+      : [
+          h('div.check-row', {}, h('div', {}, h('div', { style: 'font-weight:500;color:var(--color-status-warning)' }, 'Authentification désactivée'), h('div.hint', { style: 'margin:0' }, 'Toute personne qui atteint ce port voit l’inventaire. Définissez AUTH_PASSWORD (et AUTH_USERNAME, « admin » par défaut) dans l’environnement puis redémarrez.'))),
+        ];
+    const accountSec = h(
+      'section.field-group',
+      {},
+      h('h3', {}, 'Compte et accès'),
+      h('p', {}, 'Constellation a un seul compte, configuré par variables d’environnement : il n’y a pas encore de gestion de plusieurs utilisateurs ni de rôles.'),
+      h('div.card', {}, accountRows),
+    );
+    body.replaceChildren(accountSec, features, subnets, sched, deep, display);
     refreshValidity();
   }
 
@@ -252,12 +276,13 @@ export async function openSettings(onClosed: () => void): Promise<void> {
         features: draft.features,
       };
       data = await api.saveSettings(body);
+      draft = structuredClone(data);
+      render();
       toast('ok', 'Réglages enregistrés', 'Appliqués immédiatement, sans redémarrage.');
-      current?.close();
     } catch (e) {
       toast('error', 'Réglages refusés', e instanceof ApiError ? e.message : undefined);
-      saveBtn.disabled = false;
     }
+    refreshValidity();
   }
 
   const resetBtn = h(
@@ -279,15 +304,11 @@ export async function openSettings(onClosed: () => void): Promise<void> {
     'Réinitialiser',
   );
 
+  const cancelBtn = h('button.btn', { onclick: () => ((draft = structuredClone(data)), render()) }, 'Annuler les modifications');
   render();
-  current = openModal({
-    title: 'Réglages',
-    description: 'Fonctionnalités, sous-réseaux, planification des scans et affichage.',
+  root.replaceChildren(
+    pageHead('Réglages', 'Configuration et utilisateurs : compte, fonctionnalités, sous-réseaux, planification des scans et affichage.'),
     body,
-    footer: [resetBtn, h('button.btn', { onclick: () => current?.close() }, 'Annuler'), saveBtn],
-    onClose: () => {
-      current = null;
-      onClosed();
-    },
-  });
+    h('div.settings-actions', {}, resetBtn, h('span.spacer'), cancelBtn, saveBtn),
+  );
 }

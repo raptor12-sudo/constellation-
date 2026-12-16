@@ -68,6 +68,11 @@ curl -fsSL --max-time 30 -o "$TMP/SHA256SUMS" "$BASE/SHA256SUMS"
 tar -C "$TMP" -xzf "$TMP/$ASSET.tar.gz"
 
 cp -p /usr/local/bin/constellation /usr/local/bin/constellation.previous 2>/dev/null || true
+# Traffic capture (0.13.0+) needs tcpdump; older installs did not have it.
+if ! command -v tcpdump >/dev/null && command -v apt-get >/dev/null; then
+  echo "Installation de tcpdump (capture du trafic)…"
+  apt-get install -y -qq tcpdump >/dev/null 2>&1 || echo "tcpdump non installé : la capture du trafic restera indisponible."
+fi
 install -m 0755 "$TMP/$ASSET/constellation" /usr/local/bin/constellation
 install -m 0755 "$TMP/$ASSET/update.sh" /usr/local/bin/constellation-update
 install -m 0644 "$TMP/$ASSET/constellation.service" /etc/systemd/system/constellation.service

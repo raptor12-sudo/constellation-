@@ -1,31 +1,19 @@
 import { state, update, type Route } from './state';
 
-const ROUTES: Route[] = ['map', 'table', 'containers', 'ports', 'web', 'alerts', 'logs'];
-let settingsOpener: () => void = () => {};
-
-export function onSettingsRoute(fn: () => void): void {
-  settingsOpener = fn;
-}
+const ROUTES: Route[] = ['overview', 'devices', 'containers', 'web', 'map', 'ports', 'monitoring', 'traffic', 'security', 'alerts', 'scans', 'settings', 'logs'];
+/** Addresses of earlier versions keep working. */
+const ALIASES: Record<string, Route> = { table: 'devices', history: 'scans' };
 
 function parse(): void {
   const h = location.hash.replace(/^#\/?/, '');
-  if (h === 'settings') {
-    settingsOpener();
-    return;
-  }
-  const r = (ROUTES as string[]).includes(h) ? (h as Route) : 'map';
+  const r = ALIASES[h] ?? ((ROUTES as string[]).includes(h) ? (h as Route) : 'overview');
   if (r !== state.route) update({ route: r });
 }
 
-export function navigate(route: Route | 'settings'): void {
+export function navigate(route: Route): void {
   const target = `#/${route}`;
   if (location.hash === target) parse();
   else location.hash = target;
-}
-
-/** Leaves the settings route without adding a history entry. */
-export function leaveSettings(): void {
-  if (location.hash === '#/settings') history.replaceState(null, '', `#/${state.route}`);
 }
 
 export function startRouter(): void {

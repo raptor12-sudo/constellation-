@@ -3,6 +3,36 @@
 Chaque version publiée a sa section. `sudo constellation-update` affiche les sections des
 versions installées par la mise à jour.
 
+## 0.13.0
+
+- Navigation en **dix sections** dans une barre latérale : Vue d'ensemble, Appareils, Carte du
+  réseau, Scanner de ports, Supervision, Trafic, Sécurité, Alertes, Historique des scans,
+  Réglages. Le Journal reste en bas. Sur téléphone : Accueil, Appareils, Carte, Alertes et
+  « Plus ».
+- **Vue d'ensemble** : hôtes en ligne, conteneurs, ports, alertes, score de sécurité,
+  disponibilité sur 24 h, réseaux actifs, derniers scans et ce qu'il faut traiter en priorité.
+- **Supervision** : disponibilité de chaque hôte (1 h, 24 h, 7 jours), nombre de coupures, et
+  temps de réponse (latence mesurée par nmap à chaque scan de découverte : dernière, moyenne,
+  p95, courbe).
+- **Trafic** avec **tcpdump** (option, Réglages → Fonctionnalités, ou `TRAFFIC_CAPTURE=true`) :
+  chaque paquet vu par l'interface (heure, source → destination, protocole, service, taille),
+  les flux (qui parle à qui, sur quel port, quel volume), protocoles, services, machines les
+  plus actives, part locale / Internet et volume minute par minute. Seuls les en-têtes sont lus,
+  jamais le contenu ; rien n'est écrit sur disque. Sur un réseau avec un switch, la machine ne
+  voit que son propre trafic, la diffusion et le multicast : pour tout voir, un port miroir
+  (SPAN) ou une installation sur le routeur. La mise à jour installe tcpdump s'il manque.
+- **Sécurité** : constats tirés des scans (ports risqués comme Telnet, SMB, RDP ou l'API
+  Docker, certificats expirés ou proches de l'expiration, conteneurs privilégiés ou avec le
+  socket Docker, conflits de ports, appareils non validés, interface sans mot de passe), chacun
+  avec une recommandation, et un score indicatif.
+- **Scanner de ports** : scan approfondi ciblé sur les IP de votre choix, en plus de
+  l'inventaire des ports.
+- **Historique des scans** : chaque scan, son déclenchement, sa durée et son résultat.
+- **Réglages** devient une page, avec une section **Compte et accès** (un seul compte,
+  configuré par `AUTH_USERNAME` / `AUTH_PASSWORD`).
+- Appareils, Conteneurs et Services web sont regroupés dans la section Appareils (sous-onglets).
+  Les anciennes adresses (`#/table`) restent valables.
+
 ## 0.12.0
 
 - Nouveaux onglets : **Appareils**, **Conteneurs**, **Ports** et **Services web** ont chacun leur

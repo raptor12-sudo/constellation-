@@ -101,6 +101,8 @@ export interface ImageCheck {
 export interface Features {
   image_update_check: boolean;
   docker_actions: boolean;
+  traffic_capture?: boolean;
+  auth?: boolean;
 }
 
 export type ContainerAction = 'start' | 'stop' | 'restart' | 'update';
@@ -206,6 +208,7 @@ export interface FeatureFlags {
   lan_discovery: boolean;
   image_update_check: boolean;
   docker_actions: boolean;
+  traffic_capture?: boolean;
 }
 
 export interface SettingsResponse extends Settings {
@@ -239,4 +242,59 @@ export interface ScanEvent {
   type: ScanType;
   status: string;
   progress?: [number, number];
+}
+
+/** `GET /api/monitoring`: availability and latency per host (backend store/monitor.rs). */
+export interface Latency {
+  last: number;
+  avg: number;
+  min: number;
+  max: number;
+  p95: number;
+  samples: number;
+}
+
+export interface HostHealth {
+  id: string;
+  name: string | null;
+  ip: string | null;
+  status: string;
+  uptime: number | null;
+  observed: number;
+  changes: number;
+  last_change: number | null;
+  latency: Latency | null;
+  /** [bucket start (s), mean rtt (µs)] */
+  series: [number, number][];
+}
+
+export interface MonitoringReport {
+  from: number;
+  to: number;
+  scans: number;
+  hosts: HostHealth[];
+}
+
+/** `GET /api/traffic`: passive capture statistics (backend scan/traffic.rs). */
+export interface TrafficCount {
+  packets: number;
+  bytes: number;
+}
+
+export interface TrafficReport {
+  enabled: boolean;
+  running: boolean;
+  iface: string | null;
+  error: string | null;
+  demo: boolean;
+  since: number;
+  total: TrafficCount;
+  local: TrafficCount;
+  protocols: (TrafficCount & { name: string; number: number })[];
+  services: (TrafficCount & { proto: string; port: number })[];
+  hosts: { ip: string; local: boolean; sent: TrafficCount; received: TrafficCount }[];
+  flows: (TrafficCount & { client: string; server: string; proto: string; port: number | null; external: boolean; first: number; last: number })[];
+  /** [minute start (ms), packets, bytes] */
+  timeline: [number, number, number][];
+  recent: { ts: number; src: string; sport: number | null; dst: string; dport: number | null; proto: string; len: number }[];
 }

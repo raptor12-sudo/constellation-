@@ -236,6 +236,13 @@ Réglages → Fonctionnalités, ce qui prime sur ces variables)*
   journal. Les variables d'environnement du conteneur passent de l'ancien au nouveau en mémoire,
   sans être enregistrées ni affichées. Constellation refuse d'agir sur son propre conteneur. Le
   socket doit être accessible en écriture ; avec un socket proxy : `POST=1`, `IMAGES=1`.
+- `TRAFFIC_CAPTURE` : capture passive du trafic avec tcpdump, affichée dans la section Trafic
+  *(défaut : `false`)*. Seuls les en-têtes (IPv4, TCP/UDP) sont lus, avec une longueur de capture
+  de 96 octets ; les statistiques restent en mémoire et disparaissent au redémarrage. tcpdump
+  doit être installé (`apt install tcpdump`, fait par l'installeur). Sur un réseau commuté, la
+  machine ne voit que son trafic, la diffusion et le multicast, sauf port miroir (SPAN) ou
+  installation sur le routeur.
+- `TRAFFIC_IFACE` : interface écoutée *(défaut : celle qui mène à la passerelle, sinon `any`)*
 - `STALE_DAYS` : nombre de jours avant d'oublier un appareil disparu *(défaut : `7`)*
 - `LAN_DISCOVERY` : interroger mDNS (Bonjour) et SSDP (UPnP) après chaque scan rapide, sur les
   interfaces des sous-réseaux autorisés uniquement *(défaut : `true`)*. Les réponses arrivent en
@@ -438,6 +445,9 @@ demandent l'en-tête `Authorization: Bearer <jeton>`.
 - `POST   /api/alerts/{id}/ack` : marquer une alerte comme vue
 - `PUT    /api/networks/{id}/policy` : réseau critique, serveurs DHCP autorisés
 - `GET    /api/scans` : historique des scans
+- `GET    /api/monitoring?hours=` : disponibilité et latence par hôte (1 à 168 h)
+- `GET    /api/traffic` : statistiques de la capture (protocoles, services, machines, flux,
+  derniers paquets) ; `POST /api/traffic/reset` : les remettre à zéro
 - `GET    /api/logs?after_id=&limit=&level=` : le journal
 - `GET    /api/settings`, `PUT /api/settings`, `POST /api/settings/reset` : les réglages
 - `GET    /api/export?format=json|csv|ssh&user=` : export de l'inventaire (CSV pour GLPI / NetBox, `~/.ssh/config`)
@@ -545,6 +555,12 @@ curl -N "http://localhost:8080/api/events?token=$TOKEN"
 - [x] Mises à jour d'images disponibles (option `IMAGE_UPDATE_CHECK`, digest du manifeste seulement)
 - [x] Actions sur les conteneurs : démarrer, arrêter, redémarrer, mettre à jour (option `DOCKER_ACTIONS`)
 - [x] Inventaire des ports (écoute locale avec le programme, publiés, internes, scan), conflits, ports libres
+- [x] Dix sections : vue d'ensemble, appareils, carte, scanner de ports, supervision, trafic,
+  sécurité, alertes, historique des scans, réglages
+- [x] Supervision : disponibilité et latence (RTT nmap) par hôte, sur 1 h, 24 h ou 7 jours
+- [x] Capture du trafic avec tcpdump (option `TRAFFIC_CAPTURE`) : flux, protocoles, paquets
+- [x] Constats de sécurité avec recommandations
+- [ ] Gestion de plusieurs utilisateurs et rôles
 - [ ] Événements Docker en temps réel
 - [ ] Image Docker et `docker compose`
 - [ ] Regroupement des appareils hors ligne sur la carte

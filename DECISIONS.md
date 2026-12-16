@@ -496,3 +496,37 @@ outbound call.
   diagram; the organic layout stays one click away and is remembered.
 - **Toasts**: alerts within 700 ms are merged into one toast; info alerts are not toasted; at
   most three toasts at once.
+
+## Ten sections, monitoring and traffic capture (2026-12-16)
+
+- **Navigation**: the user asked for ten sections (Overview, Devices, Network Map, Port
+  Scanner, Monitoring, Traffic, Security, Alerts, Scan History, Settings). Ten labels do not
+  fit a top bar, so the shell now has a left sidebar (icons only between 768 and 1279 px, a tab
+  bar plus a « Plus » menu on phones). Containers and web services stay as sub-tabs of Devices;
+  the journal keeps its dock and a sidebar entry. Old hashes (`#/table`) are aliases.
+  Settings became a page (the modal could not hold the account section and was the only
+  non-page view).
+- **Monitoring uses what scans already see.** Availability is rebuilt from the
+  `online` / `offline` / `new` device events (no new polling); the state before the first event
+  in the window is the opposite of that event, and the window starts at `first_seen`. A host
+  seen for zero seconds gets no figure rather than a made-up 100 %. Latency is nmap's
+  `<times srtt>` from the discovery scan (microseconds), stored in `latency_samples` (schema
+  v7) for 7 days, about one row per host per fast scan. Resolution is the fast-scan interval,
+  which the UI says.
+- **Traffic capture with tcpdump, not libpcap bindings.** Spawning `tcpdump -w -` (argument
+  array, `-n` so no DNS lookups, snaplen 96, filter `ip`) and parsing classic pcap ourselves
+  avoids a C dependency and keeps the binary small for the Pi. Only link, IPv4 and the first
+  4 bytes of TCP/UDP are decoded (Ethernet with VLAN tags, Linux cooked v1/v2, raw IP). Stats
+  are in memory and bounded (4096 flows, 2048 hosts, 60 one-minute buckets, 200 recent
+  packets): nothing about traffic touches the disk, and memory stays small. Flows are keyed
+  client → server:port, the lower port being the service. The capture is opt-in
+  (`TRAFFIC_CAPTURE`, or the settings) because it reveals who talks to whom; the UI states
+  that a switched network only shows this host's traffic plus broadcast and multicast. The
+  interface defaults to the one facing the gateway (`any` would count Docker traffic several
+  times: veth, bridge and uplink). Demo mode simulates flows between the demo hosts.
+- **Security findings are computed in the browser** from the snapshot and the open alerts
+  (risky ports, certificates, Docker risks, port conflicts, unreviewed devices, auth off).
+  They are observations with advice, not a vulnerability audit, and the page says so. The score
+  is indicative (100 minus 20 / 6 / 1 per critical / warning / info finding).
+- **Accounts**: authentication is still one environment-defined account. The Settings page
+  says so plainly instead of offering user management that does not exist.

@@ -1,10 +1,26 @@
 import type { Device, LogLine, ScanEvent, ScanType, StateSnapshot } from './types';
 import { loadExpanded, saveExpanded } from './util/groups';
 
-export type Route = 'map' | 'table' | 'containers' | 'ports' | 'web' | 'alerts' | 'logs';
+/** The ten sections, plus the Devices sub-pages (containers, web) and the journal. */
+export type Route =
+  | 'overview'
+  | 'devices'
+  | 'containers'
+  | 'web'
+  | 'map'
+  | 'ports'
+  | 'monitoring'
+  | 'traffic'
+  | 'security'
+  | 'alerts'
+  | 'scans'
+  | 'settings'
+  | 'logs';
 
 /** Routes rendered by the table view, each with its own content. */
-export const TABLE_ROUTES: Route[] = ['table', 'containers', 'ports', 'web'];
+export const TABLE_ROUTES: Route[] = ['devices', 'containers', 'ports', 'web'];
+/** Routes that use the search and filter toolbar. */
+export const TOOLBAR_ROUTES: Route[] = ['devices', 'containers', 'ports', 'web', 'map'];
 /** organic: force layout; topology: Omada-style tree, Internet → gateway → switches → APs → clients. */
 export type MapMode = 'organic' | 'topology';
 const MODE_KEY = 'constellation.mapmode.v1';
@@ -39,7 +55,7 @@ const listeners = new Set<Listener>();
 
 export const state: AppState = {
   snapshot: null,
-  route: 'map',
+  route: 'overview',
   selected: null,
   filters: { query: '', kind: 'all', offline: readShowOffline(), network: '' },
   scans: new Map(),
