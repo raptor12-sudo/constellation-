@@ -145,6 +145,10 @@ pub struct Config {
     pub traffic_capture: bool,
     /// Interface given to tcpdump (`TRAFFIC_IFACE`); default: the one facing the gateway.
     pub traffic_iface: Option<String>,
+    /// Daily check for a new release on github.com (`UPDATE_CHECK`, off by default).
+    pub update_check: bool,
+    /// GitHub repository of the releases (`UPDATE_REPO`).
+    pub update_repo: String,
     /// Initial values for the runtime settings (env defaults).
     pub env_settings: Settings,
 }
@@ -198,6 +202,13 @@ impl Config {
         let docker_actions = boolean(get("DOCKER_ACTIONS"), "DOCKER_ACTIONS", demo)?;
         let traffic_capture = boolean(get("TRAFFIC_CAPTURE"), "TRAFFIC_CAPTURE", demo)?;
         let traffic_iface = get("TRAFFIC_IFACE").filter(|s| !s.trim().is_empty());
+        let update_check = boolean(get("UPDATE_CHECK"), "UPDATE_CHECK", false)?;
+        let update_repo = get("UPDATE_REPO")
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "raptor12-sudo/constellation-".into());
+        if !crate::update::valid_repo(&update_repo) {
+            bail!("invalid UPDATE_REPO: {update_repo:?} (owner/name)");
+        }
         if let Some(i) = &traffic_iface {
             if !crate::scan::traffic::valid_iface(i) {
                 bail!("invalid TRAFFIC_IFACE: {i:?}");
@@ -209,6 +220,7 @@ impl Config {
                 image_update_check,
                 docker_actions,
                 traffic_capture,
+                update_check,
             }),
             subnets,
             intervals: Triple {
@@ -262,6 +274,8 @@ impl Config {
             docker_actions,
             traffic_capture,
             traffic_iface,
+            update_check,
+            update_repo,
             env_settings,
         })
     }
@@ -307,6 +321,9 @@ pub struct FeatureFlags {
     /// Passive traffic capture with tcpdump (`TRAFFIC_CAPTURE`). Absent in older saves.
     #[serde(default)]
     pub traffic_capture: bool,
+    /// Daily check for a new release (`UPDATE_CHECK`). Absent in older saves.
+    #[serde(default)]
+    pub update_check: bool,
 }
 
 impl Settings {
@@ -317,6 +334,7 @@ impl Settings {
             image_update_check: cfg.image_update_check,
             docker_actions: cfg.docker_actions,
             traffic_capture: cfg.traffic_capture,
+            update_check: cfg.update_check,
         })
     }
 }

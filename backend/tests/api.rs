@@ -831,3 +831,37 @@ async fn monitoring_and_traffic_in_demo() {
     let (_, s) = call(&app, "GET", "/api/state", None, None).await;
     assert_eq!(s["features"]["traffic_capture"], false);
 }
+
+#[tokio::test]
+async fn update_from_the_interface_is_refused_in_demo() {
+    let app = app();
+    let (st, u) = call(&app, "GET", "/api/system/update", None, None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(u["current"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(u["can_update"], false);
+    assert!(u["reason"].as_str().unwrap().contains("démo"));
+    // The installed version's notes come from the embedded changelog.
+    assert_eq!(u["current_notes"]["version"], env!("CARGO_PKG_VERSION"));
+    // No outbound call in demo.
+    let (_, u) = call(&app, "POST", "/api/system/update/check", None, None).await;
+    assert!(u["latest"].is_null());
+    assert!(u["check_error"].as_str().is_some());
+    let (st, _) = call(
+        &app,
+        "POST",
+        "/api/system/update/apply",
+        Some(json!({})),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::CONFLICT);
+    let (st, _) = call(
+        &app,
+        "PUT",
+        "/api/system/update/auto",
+        Some(json!({ "enabled": false })),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::CONFLICT);
+}

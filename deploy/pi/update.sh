@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Updates Constellation from the latest GitHub release.
 # Usage: sudo constellation-update [--force]   (manual)
+#        sudo constellation-update --rollback (back to the previous binary)
 #        constellation-update --auto          (nightly timer; does nothing if AUTO_UPDATE=false)
+# The web interface starts it with systemd-run (Réglages → Mise à jour).
 # The repository can be overridden with UPDATE_REPO=owner/name (or in /etc/constellation.env).
 # The previous binary is kept and restored if the new one does not answer after the restart.
 set -euo pipefail
@@ -14,7 +16,8 @@ if [ "$MODE" = "--auto" ] && [ "$(conf AUTO_UPDATE)" = "false" ]; then
   exit 0
 fi
 
-# Installs that predate the nightly timer get it here (the old updater did not copy it).
+# Installs that predate the nightly timer get it here (the old updater did not copy it). An
+# existing timer is left as it is: it can be turned off from the web interface.
 ensure_timer() {
   [ "$(conf AUTO_UPDATE)" = "false" ] && return 0
   if [ ! -f /etc/systemd/system/constellation-update.timer ]; then
@@ -23,10 +26,32 @@ ensure_timer() {
     printf '%s\n' '[Unit]' 'Description=Nightly check for a new Constellation release' '' '[Timer]' 'OnCalendar=*-*-* 03:30' \
       'RandomizedDelaySec=45min' 'Persistent=true' '' '[Install]' 'WantedBy=timers.target' >/etc/systemd/system/constellation-update.timer
     systemctl daemon-reload
+    systemctl enable --now constellation-update.timer >/dev/null 2>&1 || true
   fi
-  systemctl enable --now constellation-update.timer >/dev/null 2>&1 || true
 }
 ensure_timer
+
+PORT="$(conf PORT)"
+health() { curl -fsS --max-time 5 "http://127.0.0.1:${PORT:-8080}/api/health" 2>/dev/null | grep -o '"version":"[^"]*"' | cut -d'"' -f4 || true; }
+
+# Back to the binary kept by the last update; the current one becomes the "previous".
+if [ "$MODE" = "--rollback" ]; then
+  if [ ! -f /usr/local/bin/constellation.previous ]; then echo "Aucune version précédente conservée." >&2; exit 1; fi
+  FROM="$(health)"
+  cp -p /usr/local/bin/constellation /usr/local/bin/constellation.rollback
+  install -m 0755 /usr/local/bin/constellation.previous /usr/local/bin/constellation
+  mv /usr/local/bin/constellation.rollback /usr/local/bin/constellation.previous
+  systemctl restart constellation
+  for _ in $(seq 1 15); do
+    sleep 2
+    NOW="$(health)"
+    if [ -n "$NOW" ]; then echo "Retour de ${FROM:-?} à $NOW."; exit 0; fi
+  done
+  echo "La version précédente ne répond pas : remise de ${FROM:-la version actuelle}." >&2
+  cp -p /usr/local/bin/constellation.previous /usr/local/bin/constellation
+  systemctl restart constellation
+  exit 1
+fi
 
 REPO="${UPDATE_REPO:-}"
 [ -z "$REPO" ] && REPO="$(conf UPDATE_REPO)"
@@ -37,8 +62,6 @@ case "$(uname -m)" in
   *) echo "Architecture non prise en charge : $(uname -m)" >&2; exit 1 ;;
 esac
 
-PORT="$(conf PORT)"
-health() { curl -fsS --max-time 5 "http://127.0.0.1:${PORT:-8080}/api/health" 2>/dev/null | grep -o '"version":"[^"]*"' | cut -d'"' -f4 || true; }
 CURRENT="$(health)"
 # The latest tag is read from the redirect of github.com/<repo>/releases/latest: unlike
 # api.github.com (60 anonymous calls per hour, then HTTP 403), it has no rate limit.

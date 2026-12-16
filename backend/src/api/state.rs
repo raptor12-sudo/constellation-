@@ -56,6 +56,10 @@ pub struct Features {
     pub docker_actions: bool,
     pub traffic_capture: bool,
     pub auth: bool,
+    /// Newer release found by the last check, if any.
+    pub update_available: Option<String>,
+    /// Version of this server.
+    pub version: &'static str,
 }
 
 pub async fn get_state(State(st): State<AppState>) -> AppResult<Json<StateResponse>> {
@@ -92,6 +96,8 @@ pub async fn get_state(State(st): State<AppState>) -> AppResult<Json<StateRespon
             docker_actions: st.runner.docker_actions_enabled().await,
             traffic_capture: st.runner.flags().await.traffic_capture,
             auth: st.cfg.auth_enabled(),
+            update_available: st.updater.available(),
+            version: VERSION,
         },
     }))
 }

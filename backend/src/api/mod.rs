@@ -10,6 +10,7 @@ pub mod monitoring;
 pub mod scans;
 pub mod settings;
 pub mod state;
+pub mod system;
 pub mod traffic;
 
 use std::{sync::Arc, time::Duration};
@@ -44,6 +45,7 @@ pub struct AppState {
     pub runner: Arc<Runner>,
     pub settings: Arc<RwLock<Settings>>,
     pub settings_changed: Arc<Notify>,
+    pub updater: Arc<crate::update::Updater>,
 }
 
 /// Frontend build output, embedded at compile time.
@@ -80,6 +82,10 @@ pub fn router(state: AppState) -> Router {
         .route("/api/monitoring", get(monitoring::get))
         .route("/api/traffic", get(traffic::get))
         .route("/api/traffic/reset", post(traffic::reset))
+        .route("/api/system/update", get(system::status))
+        .route("/api/system/update/check", post(system::check))
+        .route("/api/system/update/apply", post(system::apply))
+        .route("/api/system/update/auto", axum::routing::put(system::auto))
         .route("/api/settings", get(settings::get).put(settings::put))
         .route("/api/settings/reset", post(settings::reset))
         .route("/api/export", get(state::export))

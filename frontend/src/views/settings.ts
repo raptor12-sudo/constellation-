@@ -5,6 +5,7 @@ import { setShowOffline, state } from '../state';
 import { h, icon } from '../util/dom';
 import { toast } from './toast';
 import { pageHead } from './page-kit';
+import { createUpdateSection } from './update';
 
 /** Mirrors backend Config::validate / parse_subnet: IPv4 CIDR, prefix between /16 and /32. */
 export function validateCidr(raw: string): string | null {
@@ -43,6 +44,8 @@ export async function renderSettingsPage(root: HTMLElement, account: AccountInfo
     return;
   }
   const body = h('div.settings-body');
+  // Built once: it polls on its own while an update runs.
+  const updateSec = createUpdateSection();
   let draft: Settings = structuredClone(data);
   const errors = new Map<string, string>();
 
@@ -190,8 +193,9 @@ export async function renderSettingsPage(root: HTMLElement, account: AccountInfo
         h('div.check-row', {}, h('div', {}, h('div', { style: 'font-weight:500;color:var(--color-text-strong)' }, 'Scanner aussi les conteneurs'), h('div.hint', { style: 'margin:0' }, 'Analyse les IP des conteneurs Docker.')), h('label.switch', {}, ctr, h('span'))),
       ),
     );
-    const flags: FeatureFlags = draft.features ?? { lan_discovery: true, image_update_check: false, docker_actions: false, traffic_capture: false };
+    const flags: FeatureFlags = draft.features ?? { lan_discovery: true, image_update_check: false, docker_actions: false, traffic_capture: false, update_check: false };
     flags.traffic_capture ??= false;
+    flags.update_check ??= false;
     draft.features = flags;
     const feature = (key: keyof FeatureFlags, title: string, hint: string, locked = ''): HTMLElement => {
       const input = h('input', { type: 'checkbox', role: 'switch', checked: flags[key], disabled: !!locked && !flags[key], 'aria-label': title }) as HTMLInputElement;
@@ -219,6 +223,7 @@ export async function renderSettingsPage(root: HTMLElement, account: AccountInfo
           'Boutons démarrer, arrêter, redémarrer et mettre à jour, avec confirmation.',
           data.docker_actions_locked ? 'Définissez AUTH_PASSWORD pour pouvoir l’activer : sans mot de passe, n’importe qui sur le réseau pourrait arrêter vos services.' : '',
         ),
+        feature('update_check', 'Vérifier les nouvelles versions', 'Une fois par jour, demande à github.com le numéro de la dernière version (aucune donnée envoyée). Sans cette option, la recherche ne se fait que sur demande.'),
         feature(
           'traffic_capture',
           'Capture du trafic (tcpdump)',
@@ -259,7 +264,7 @@ export async function renderSettingsPage(root: HTMLElement, account: AccountInfo
       h('p', {}, 'Constellation a un seul compte, configuré par variables d’environnement : il n’y a pas encore de gestion de plusieurs utilisateurs ni de rôles.'),
       h('div.card', {}, accountRows),
     );
-    body.replaceChildren(accountSec, features, subnets, sched, deep, display);
+    body.replaceChildren(updateSec, accountSec, features, subnets, sched, deep, display);
     refreshValidity();
   }
 

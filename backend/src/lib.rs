@@ -9,6 +9,7 @@ pub mod events;
 pub mod observe;
 pub mod scan;
 pub mod store;
+pub mod update;
 pub mod wol;
 
 use std::{sync::Arc, time::Duration};
@@ -60,12 +61,18 @@ pub fn build_state(
         settings.clone(),
         pacing,
     );
+    let updater = Arc::new(update::Updater::new(
+        cfg.update_repo.clone(),
+        cfg.demo,
+        cfg.auth_enabled(),
+    ));
     Ok(AppState {
         cfg,
         store,
         bus,
         auth: Arc::new(auth),
         runner,
+        updater,
         settings,
         settings_changed: Arc::new(Notify::new()),
     })

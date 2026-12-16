@@ -211,6 +211,32 @@ pub fn save_settings(c: &Connection, s: &Settings) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Small JSON values kept across restarts (`settings` table, own keys).
+pub fn get_kv<T: serde::de::DeserializeOwned>(
+    c: &Connection,
+    key: &str,
+) -> anyhow::Result<Option<T>> {
+    let raw: Option<String> = c
+        .query_row("SELECT value FROM settings WHERE key = ?1", [key], |r| {
+            r.get(0)
+        })
+        .optional()?;
+    Ok(raw.and_then(|s| serde_json::from_str(&s).ok()))
+}
+
+pub fn set_kv<T: Serialize>(c: &Connection, key: &str, v: &T) -> anyhow::Result<()> {
+    c.execute(
+        "INSERT INTO settings (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        params![key, serde_json::to_string(v)?],
+    )?;
+    Ok(())
+}
+
+pub fn del_kv(c: &Connection, key: &str) -> anyhow::Result<()> {
+    c.execute("DELETE FROM settings WHERE key = ?1", [key])?;
+    Ok(())
+}
+
 pub fn clear_settings(c: &Connection) -> anyhow::Result<()> {
     c.execute("DELETE FROM settings WHERE key = ?1", [SETTINGS_KEY])?;
     Ok(())

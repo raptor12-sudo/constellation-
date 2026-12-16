@@ -103,6 +103,9 @@ export interface Features {
   docker_actions: boolean;
   traffic_capture?: boolean;
   auth?: boolean;
+  /** Newer release found by the last check. */
+  update_available?: string | null;
+  version?: string;
 }
 
 export type ContainerAction = 'start' | 'stop' | 'restart' | 'update';
@@ -209,6 +212,7 @@ export interface FeatureFlags {
   image_update_check: boolean;
   docker_actions: boolean;
   traffic_capture?: boolean;
+  update_check?: boolean;
 }
 
 export interface SettingsResponse extends Settings {
@@ -297,4 +301,29 @@ export interface TrafficReport {
   /** [minute start (ms), packets, bytes] */
   timeline: [number, number, number][];
   recent: { ts: number; src: string; sport: number | null; dst: string; dport: number | null; proto: string; len: number }[];
+}
+
+/** `GET /api/system/update` (backend update.rs). */
+export interface NotesSection {
+  version: string;
+  lines: string[];
+}
+
+export interface UpdateStatus {
+  current: string;
+  latest: string | null;
+  available: boolean;
+  checked: number | null;
+  check_error: string | null;
+  notes: NotesSection[];
+  current_notes: NotesSection | null;
+  can_update: boolean;
+  reason: string | null;
+  auto_update: boolean | null;
+  previous: boolean;
+  job: { kind: 'update' | 'rollback'; from: string; to: string | null; started: number; state: 'running' | 'failed' | 'done'; log: string[] } | null;
+  last: { kind: 'update' | 'rollback'; from: string; to: string; ok: boolean; ts: number } | null;
+  command: string;
+  repo: string;
+  demo: boolean;
 }
