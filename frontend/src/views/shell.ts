@@ -22,6 +22,8 @@ import {
   TriangleAlert,
   Layers,
   X,
+  ArrowUpCircle,
+  PanelLeft,
   LayoutDashboard,
   Activity,
   ArrowLeftRight,
@@ -67,17 +69,17 @@ const PAGES: Record<Route, { title: string; desc: string }> = {
 };
 
 /** The ten sections, in the order of the sidebar. */
-const SECTIONS: { route: Route; icon: typeof Radar; label: string; also?: Route[] }[] = [
-  { route: 'overview', icon: LayoutDashboard, label: 'Vue d’ensemble' },
-  { route: 'devices', icon: Table2, label: 'Appareils', also: ['containers', 'web'] },
-  { route: 'map', icon: MapIcon, label: 'Carte du réseau' },
-  { route: 'ports', icon: EthernetPort, label: 'Scanner de ports' },
-  { route: 'monitoring', icon: Activity, label: 'Supervision' },
-  { route: 'traffic', icon: ArrowLeftRight, label: 'Trafic' },
-  { route: 'security', icon: ShieldCheck, label: 'Sécurité' },
-  { route: 'alerts', icon: Bell, label: 'Alertes' },
-  { route: 'scans', icon: History, label: 'Historique des scans' },
-  { route: 'settings', icon: SettingsIcon, label: 'Réglages' },
+const SECTIONS: { route: Route; icon: typeof Radar; label: string; group: string; also?: Route[] }[] = [
+  { route: 'overview', icon: LayoutDashboard, label: 'Vue d’ensemble', group: 'Réseau' },
+  { route: 'devices', icon: Table2, label: 'Appareils', group: 'Réseau', also: ['containers', 'web'] },
+  { route: 'map', icon: MapIcon, label: 'Carte du réseau', group: 'Réseau' },
+  { route: 'ports', icon: EthernetPort, label: 'Scanner de ports', group: 'Réseau' },
+  { route: 'monitoring', icon: Activity, label: 'Supervision', group: 'Analyse' },
+  { route: 'traffic', icon: ArrowLeftRight, label: 'Trafic', group: 'Analyse' },
+  { route: 'security', icon: ShieldCheck, label: 'Sécurité', group: 'Analyse' },
+  { route: 'alerts', icon: Bell, label: 'Alertes', group: 'Analyse' },
+  { route: 'scans', icon: History, label: 'Historique des scans', group: 'Analyse' },
+  { route: 'settings', icon: SettingsIcon, label: 'Réglages', group: 'Système' },
 ];
 /** Section highlighted for a route (sub-pages light up their parent). */
 const sectionOf = (r: Route): Route => SECTIONS.find((x) => x.route === r || x.also?.includes(r))?.route ?? r;
@@ -123,15 +125,50 @@ export function mountShell(root: HTMLElement, opts: ShellOptions): void {
   const nav = SECTIONS.map((x) => navItem(x.route, x.icon, x.label));
   const navByRoute = (r: Route): HTMLAnchorElement => nav.find((a) => a.dataset.nav === r) ?? nav[0];
   const journalLink = navItem('logs', ScrollText, 'Journal');
+  const groups = [...new Set(SECTIONS.map((x) => x.group))];
+  const navGroups = groups.map((g) =>
+    h(
+      'div.nav-group',
+      {},
+      h('div.nav-group-label', {}, g),
+      h(
+        'nav.nav',
+        { 'aria-label': g },
+        SECTIONS.flatMap((x, i) => (x.group === g ? [nav[i]] : [])),
+        g === 'Système' ? journalLink : null,
+      ),
+    ),
+  );
+  const updateNote = h('a.update-note', { href: '#/settings', hidden: true }, icon(ArrowUpCircle), h('span', {}, h('b', {}, 'Nouvelle version'), h('span.v')));
+  const initials = (opts.user ?? 'C').slice(0, 2).toUpperCase();
+  const userBlock = h(
+    'div.user-block',
+    {},
+    h('span.avatar', { 'aria-hidden': 'true' }, opts.authEnabled ? initials : icon(TriangleAlert)),
+    h('span.user-text', {}, h('b', {}, opts.authEnabled ? (opts.user ?? 'Administrateur') : 'Sans mot de passe'), h('span.version')),
+    opts.authEnabled ? h('button.icon-btn', { onclick: logout, 'aria-label': 'Se déconnecter', title: 'Se déconnecter' }, icon(LogOut)) : null,
+  );
   const sidebar = h(
     'aside.sidebar',
     {},
-    h('a.brand', { href: '#/overview' }, brandMark(), h('span', {}, 'Constellation')),
-    h('nav.nav', { 'aria-label': 'Sections' }, nav),
-    h('span.spacer'),
-    h('nav.nav.nav-secondary', { 'aria-label': 'Système' }, journalLink),
+    h('a.brand', { href: '#/overview' }, h('span.brand-box', {}, brandMark()), h('span.brand-text', {}, h('b', {}, 'Constellation'), h('span', {}, 'Réseau et Docker'))),
+    h('div.sidebar-scroll', {}, navGroups),
+    h('div.sidebar-foot', {}, updateNote, userBlock),
   );
+  const COLLAPSE_KEY = 'constellation.sidebar.collapsed';
+  const setCollapsed = (on: boolean): void => {
+    app.classList.toggle('sidebar-collapsed', on);
+    try {
+      localStorage.setItem(COLLAPSE_KEY, on ? '1' : '0');
+    } catch {
+      /* storage disabled */
+    }
+  };
+  if (localStorage.getItem(COLLAPSE_KEY) === '1') app.classList.add('sidebar-collapsed');
+  const toggleSidebar = h('button.icon-btn.sidebar-toggle', { 'aria-label': 'Replier ou déplier le menu', title: 'Replier / déplier le menu', onclick: () => setCollapsed(!app.classList.contains('sidebar-collapsed')) }, icon(PanelLeft));
+  const crumbParent = h('a.crumb', { href: '#/devices', hidden: true });
   const pageTitle = h('h1.topbar-title');
+  const breadcrumb = h('nav.breadcrumb', { 'aria-label': 'Fil d’Ariane' }, h('a.crumb.hide-mobile', { href: '#/overview' }, 'Constellation'), h('span.crumb-sep.hide-mobile', { 'aria-hidden': 'true' }, '/'), crumbParent, h('span.crumb-sep.parent-sep', { 'aria-hidden': 'true', hidden: true }, '/'), pageTitle);
   const conn = h('span.conn.hide-mobile');
   const progress = h('div.scan-progress', { hidden: true, role: 'progressbar', 'aria-label': 'Progression du scan' }, h('span'));
   const scanBtnLabel = h('span.hide-mobile', {}, 'Scanner');
@@ -185,18 +222,16 @@ export function mountShell(root: HTMLElement, opts: ShellOptions): void {
   });
 
   const themeBtn = h('button.icon-btn.theme-btn', { 'aria-label': 'Basculer thème clair / sombre', title: 'Thème clair / sombre', onclick: toggleTheme }, icon(Moon, 'sun'), icon(Sun, 'moon'));
-  const logoutBtn = opts.authEnabled
-    ? h('button.icon-btn.hide-mobile', { onclick: logout, 'aria-label': 'Se déconnecter', title: opts.user ? `Se déconnecter (${opts.user})` : 'Se déconnecter' }, icon(LogOut))
-    : null;
   const topbar = h(
     'header.topbar',
     {},
     h('a.brand.brand-m', { href: '#/overview', 'aria-label': 'Vue d’ensemble' }, brandMark()),
-    pageTitle,
+    toggleSidebar,
+    h('span.vsep.hide-mobile.sep-toggle'),
+    breadcrumb,
     h('span.spacer'),
     conn,
     themeBtn,
-    logoutBtn,
     h('span.vsep.hide-mobile'),
     scanWrap,
     progress,
@@ -358,7 +393,15 @@ export function mountShell(root: HTMLElement, opts: ShellOptions): void {
 
   function renderHeader(): void {
     document.title = `${PAGES[state.route].title} · Constellation`;
-    pageTitle.textContent = PAGES[sectionOf(state.route)].title;
+    // Sub-pages of Devices read "Appareils / Conteneurs".
+    const sub = sectionOf(state.route) !== state.route;
+    crumbParent.hidden = !sub;
+    breadcrumb.querySelector<HTMLElement>('.parent-sep')!.hidden = !sub;
+    if (sub) {
+      crumbParent.textContent = PAGES[sectionOf(state.route)].title;
+      crumbParent.setAttribute('href', `#/${sectionOf(state.route)}`);
+    }
+    pageTitle.textContent = PAGES[state.route].title;
     app.dataset.route = state.route;
     exportBtn.hidden = state.route !== 'devices';
     app.dataset.table = String(TABLE_ROUTES.includes(state.route));
@@ -371,6 +414,11 @@ export function mountShell(root: HTMLElement, opts: ShellOptions): void {
   function renderPills(): void {
     const s = state.snapshot?.stats;
     if (!s) return;
+    const avail = state.snapshot?.features?.update_available;
+    updateNote.hidden = !avail;
+    updateNote.querySelector('.v')!.textContent = avail ? ` ${avail} disponible` : '';
+    const version = state.snapshot?.features?.version ?? '';
+    userBlock.querySelector('.version')!.textContent = `${version ? `v${version}` : ''}${state.snapshot?.demo ? ' · démo' : ''}`;
     setChildren(
       summary,
       h('span', { title: 'Hôtes en ligne / connus' }, h('b', {}, `${s.hosts_online}/${s.hosts}`), ' hôtes'),
