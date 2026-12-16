@@ -28,6 +28,6 @@ export function toast(kind: ToastKind, title: string, detail?: string, ms = 5000
     h('button.x', { 'aria-label': 'Fermer', onclick: close }, icon(X)),
   );
   root.append(el);
-  while (root.children.length > 4) root.firstElementChild?.remove();
+  while (root.children.length > 3) root.firstElementChild?.remove();
   window.setTimeout(close, kind === 'error' ? ms * 2 : ms);
 }

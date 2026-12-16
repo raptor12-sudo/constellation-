@@ -31,7 +31,15 @@ export function createMapView(): HTMLElement {
   const loading = h('div.map-loading', {}, h('span', { style: 'display:flex;gap:8px;align-items:center' }, icon(LoaderCircle, 'spin'), 'Chargement de la carte…'));
   const statsBox = h('div.map-panel.mini-stats', { 'aria-live': 'off' });
 
-  let legendCollapsed = window.matchMedia('(max-width: 767px)').matches;
+  // Collapsed unless the user opened it: it covers part of the map.
+  const LEGEND_KEY = 'constellation.legend.open';
+  let legendCollapsed = (() => {
+    try {
+      return window.localStorage.getItem(LEGEND_KEY) !== '1';
+    } catch {
+      return true;
+    }
+  })();
   const legendList = h(
     'ul',
     {},
@@ -57,6 +65,11 @@ export function createMapView(): HTMLElement {
     legend.classList.toggle('collapsed', legendCollapsed);
     legendBtn.setAttribute('aria-expanded', String(!legendCollapsed));
     legendBtn.replaceChildren(icon(legendCollapsed ? ChevronUp : ChevronDown));
+    try {
+      window.localStorage.setItem(LEGEND_KEY, legendCollapsed ? '0' : '1');
+    } catch {
+      /* storage disabled */
+    }
   });
 
   const ctl = (ic: Parameters<typeof icon>[0], label: string, fn: () => void): HTMLElement =>

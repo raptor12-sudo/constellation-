@@ -1,7 +1,10 @@
 import type { Device, LogLine, ScanEvent, ScanType, StateSnapshot } from './types';
 import { loadExpanded, saveExpanded } from './util/groups';
 
-export type Route = 'map' | 'table' | 'alerts' | 'logs';
+export type Route = 'map' | 'table' | 'containers' | 'ports' | 'web' | 'alerts' | 'logs';
+
+/** Routes rendered by the table view, each with its own content. */
+export const TABLE_ROUTES: Route[] = ['table', 'containers', 'ports', 'web'];
 /** organic: force layout; topology: Omada-style tree, Internet → gateway → switches → APs → clients. */
 export type MapMode = 'organic' | 'topology';
 const MODE_KEY = 'constellation.mapmode.v1';
@@ -38,7 +41,7 @@ export const state: AppState = {
   snapshot: null,
   route: 'map',
   selected: null,
-  filters: { query: '', kind: 'all', offline: true, network: '' },
+  filters: { query: '', kind: 'all', offline: readShowOffline(), network: '' },
   scans: new Map(),
   logs: [],
   connected: false,
@@ -102,12 +105,34 @@ export function toggleGroup(id: string, open?: boolean): void {
   update({ expanded: next });
 }
 
+/** The structured topology view is the default: it reads like a homelab map. */
 function readMode(): MapMode {
   try {
-    return window.localStorage.getItem(MODE_KEY) === 'topology' ? 'topology' : 'organic';
+    return window.localStorage.getItem(MODE_KEY) === 'organic' ? 'organic' : 'topology';
   } catch {
-    return 'organic';
+    return 'topology';
   }
+}
+
+const OFFLINE_KEY = 'constellation.showOffline';
+
+/** Off by default: only current networks and active devices are shown. */
+function readShowOffline(): boolean {
+  try {
+    return window.localStorage.getItem(OFFLINE_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+/** Shows or hides old networks and offline devices, remembered in this browser. */
+export function setShowOffline(on: boolean): void {
+  try {
+    window.localStorage.setItem(OFFLINE_KEY, on ? '1' : '0');
+  } catch {
+    /* storage disabled */
+  }
+  update({ filters: { ...state.filters, offline: on } });
 }
 
 export function setMapMode(mode: MapMode): void {

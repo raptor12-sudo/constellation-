@@ -97,6 +97,11 @@ function build(snap: StateSnapshot, expandedIn: Set<string>, mode: MapMode): Bui
   const combos = new Set<string>();
   const hubColor = new Map<string, string>();
 
+  // Networks with an active member now. The others are where this machine used to be plugged
+  // in (or empty Docker networks): hidden with offline devices unless asked for.
+  const liveNets = new Set<string>();
+  for (const d of snap.devices) for (const i of d.interfaces) if (i.status === 'online' && i.network_id) liveNets.add(i.network_id);
+
   for (const n of snap.networks) {
     // Host / none drivers have no address space: their members link to the Docker host instead.
     if (n.kind === 'docker' && !n.cidr) continue;
@@ -108,7 +113,7 @@ function build(snap: StateSnapshot, expandedIn: Set<string>, mode: MapMode): Bui
     const sub = n.kind === 'subnet' ? (n.name ?? '') : (n.cidr ?? '');
     elements.push({
       group: 'nodes',
-      data: { id: netNode(n.id), label: sub ? `${title}\n${sub}` : title, ck: v.color, ic: v.icon, net: n.id, search: `${title} ${sub}`.toLowerCase() },
+      data: { id: netNode(n.id), label: sub ? `${title}\n${sub}` : title, ck: v.color, ic: v.icon, net: n.id, live: liveNets.has(n.id), search: `${title} ${sub}`.toLowerCase() },
       classes: `hub ${n.kind}`,
     });
   }
@@ -507,6 +512,8 @@ export function createGraph(container: HTMLElement, opts: GraphOptions): GraphAp
             if (!f.offline && !n.data('online')) hidden = true;
             if (f.network && !String(n.data('nets')).split(' ').includes(f.network)) hidden = true;
           } else if (f.network && n.data('net') !== f.network) {
+            hidden = true;
+          } else if (!f.offline && n.data('live') === false) {
             hidden = true;
           }
           n.toggleClass('hidden', hidden);

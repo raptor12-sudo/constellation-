@@ -198,11 +198,20 @@ export interface Settings {
   enabled: Record<ScanType, boolean>;
   deep_top_ports: number;
   deep_containers: boolean;
+  features?: FeatureFlags | null;
+}
+
+/** Optional features, adjustable in the settings (environment values by default). */
+export interface FeatureFlags {
+  lan_discovery: boolean;
+  image_update_check: boolean;
+  docker_actions: boolean;
 }
 
 export interface SettingsResponse extends Settings {
   detected_subnets: string[];
   env_defaults: Settings;
+  docker_actions_locked: boolean;
 }
 
 export interface StateSnapshot {

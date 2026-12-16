@@ -112,7 +112,7 @@ export async function connect(): Promise<void> {
   es.addEventListener('alert', (e) => {
     try {
       const a = JSON.parse((e as MessageEvent<string>).data) as Alert;
-      toast(a.severity === 'critical' ? 'error' : 'warn', a.title, a.detail, 8000);
+      queueAlertToast(a);
       notifyAlert(a);
       scheduleReload();
     } catch {
@@ -131,4 +131,21 @@ export async function connect(): Promise<void> {
 export function disconnect(): void {
   source?.close();
   source = null;
+}
+
+/** Alerts arriving together (a scan often opens several) are shown as one toast; info-level
+ *  alerts only go to the Alerts view. */
+let pendingAlerts: Alert[] = [];
+let alertTimer: number | undefined;
+function queueAlertToast(a: Alert): void {
+  if (a.severity !== 'critical' && a.severity !== 'warning') return;
+  pendingAlerts.push(a);
+  window.clearTimeout(alertTimer);
+  alertTimer = window.setTimeout(() => {
+    const list = pendingAlerts;
+    pendingAlerts = [];
+    const critical = list.some((x) => x.severity === 'critical');
+    if (list.length === 1) toast(critical ? 'error' : 'warn', list[0].title, list[0].detail, 8000);
+    else toast(critical ? 'error' : 'warn', `${list.length} nouvelles alertes`, list.slice(0, 3).map((x) => x.title).join(' · ') + (list.length > 3 ? '…' : ''), 8000);
+  }, 700);
 }

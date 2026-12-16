@@ -223,7 +223,8 @@ dans `/proc/net` et le programme de chacun (vue Tableau → Ports). En conteneur
 `network_mode: host` pour voir les ports de l'hôte, et `pid: host` pour le nom des programmes ;
 sans cela les ports s'affichent sans programme.
 
-**Mises à jour d'images et actions** *(désactivées par défaut)*
+**Mises à jour d'images et actions** *(désactivées par défaut ; aussi réglables dans
+Réglages → Fonctionnalités, ce qui prime sur ces variables)*
 
 - `IMAGE_UPDATE_CHECK` : après chaque scan Docker, comparer l'image de chaque conteneur à son
   registre (Docker Hub, ghcr.io, lscr.io…) *(défaut : `false`)*. Seule une requête `HEAD` du

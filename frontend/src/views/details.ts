@@ -1,4 +1,4 @@
-import { Boxes, Container, ExternalLink, Info, Layers, Network, ScanSearch, ScrollText, Trash, X } from 'lucide';
+import { Boxes, Container, ExternalLink, Info, Layers, Map as MapIcon, Network, ScanSearch, ScrollText, Trash, X } from 'lucide';
 import { api, ApiError } from '../api';
 import { ICONS, deviceVisual } from '../graph/icons';
 import { runningTypes, state, toggleGroup, update } from '../state';
@@ -229,6 +229,7 @@ export function renderDetails(d: Device | undefined, onClose: () => void): HTMLE
     h(
       'div.details-actions',
       {},
+      state.route !== 'map' ? h('a.btn', { href: '#/map', title: 'Voir l’appareil sur la carte' }, icon(MapIcon), 'Sur la carte') : null,
       d.kind === 'container' ? h('button.btn', { onclick: () => openContainerLogs(d) }, icon(ScrollText), 'Journaux') : null,
       ...containerActions(d),
       scanBtn,

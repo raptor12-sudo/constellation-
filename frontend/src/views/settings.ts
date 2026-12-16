@@ -1,6 +1,7 @@
 import { Plus, RotateCcw, Trash } from 'lucide';
 import { api, ApiError } from '../api';
-import type { ScanType, Settings, SettingsResponse } from '../types';
+import type { FeatureFlags, ScanType, Settings, SettingsResponse } from '../types';
+import { setShowOffline, state } from '../state';
 import { h, icon } from '../util/dom';
 import { openModal } from './dialog';
 import { toast } from './toast';
@@ -186,7 +187,55 @@ export async function openSettings(onClosed: () => void): Promise<void> {
         h('div.check-row', {}, h('div', {}, h('div', { style: 'font-weight:500;color:var(--color-text-strong)' }, 'Scanner aussi les conteneurs'), h('div.hint', { style: 'margin:0' }, 'Analyse les IP des conteneurs Docker.')), h('label.switch', {}, ctr, h('span'))),
       ),
     );
-    body.replaceChildren(subnets, sched, deep);
+    const flags: FeatureFlags = draft.features ?? { lan_discovery: true, image_update_check: false, docker_actions: false };
+    draft.features = flags;
+    const feature = (key: keyof FeatureFlags, title: string, hint: string, locked = ''): HTMLElement => {
+      const input = h('input', { type: 'checkbox', role: 'switch', checked: flags[key], disabled: !!locked && !flags[key], 'aria-label': title }) as HTMLInputElement;
+      input.addEventListener('change', () => (flags[key] = input.checked));
+      return h(
+        'div.check-row',
+        {},
+        h('div', {}, h('div', { style: 'font-weight:500;color:var(--color-text-strong)' }, title), h('div.hint', { style: 'margin:0' }, hint), locked ? h('div.hint', { style: 'margin:2px 0 0;color:var(--color-status-warning)' }, locked) : null),
+        h('label.switch', {}, input, h('span')),
+      );
+    };
+    const features = h(
+      'section.field-group',
+      {},
+      h('h3', {}, 'Fonctionnalités'),
+      h('p', {}, 'Activez seulement ce dont vous avez besoin. Valeurs par défaut : variables d’environnement.'),
+      h(
+        'div.card',
+        {},
+        feature('lan_discovery', 'Découverte mDNS et SSDP', 'Après chaque scan rapide, demande aux appareils leur nom et leur modèle (Bonjour, UPnP). Rien ne sort du réseau local.'),
+        feature('image_update_check', 'Mises à jour des images Docker', 'Compare chaque image à son registre (Docker Hub, ghcr.io…). Seule l’empreinte du manifeste est demandée : c’est le seul accès à Internet.'),
+        feature(
+          'docker_actions',
+          'Actions sur les conteneurs',
+          'Boutons démarrer, arrêter, redémarrer et mettre à jour, avec confirmation.',
+          data.docker_actions_locked ? 'Définissez AUTH_PASSWORD pour pouvoir l’activer : sans mot de passe, n’importe qui sur le réseau pourrait arrêter vos services.' : '',
+        ),
+      ),
+    );
+    const offline = h('input', { type: 'checkbox', role: 'switch', checked: state.filters.offline, 'aria-label': 'Afficher les anciens réseaux et les appareils hors ligne' }) as HTMLInputElement;
+    offline.addEventListener('change', () => setShowOffline(offline.checked));
+    const display = h(
+      'section.field-group',
+      {},
+      h('h3', {}, 'Affichage'),
+      h('p', {}, 'Préférences de ce navigateur, appliquées tout de suite.'),
+      h(
+        'div.card',
+        {},
+        h(
+          'div.check-row',
+          {},
+          h('div', {}, h('div', { style: 'font-weight:500;color:var(--color-text-strong)' }, 'Anciens réseaux et appareils hors ligne'), h('div.hint', { style: 'margin:0' }, 'Désactivé : la carte ne montre que les réseaux où Constellation est branché et les appareils actifs.')),
+          h('label.switch', {}, offline, h('span')),
+        ),
+      ),
+    );
+    body.replaceChildren(features, subnets, sched, deep, display);
     refreshValidity();
   }
 
@@ -200,6 +249,7 @@ export async function openSettings(onClosed: () => void): Promise<void> {
         enabled: draft.enabled,
         deep_top_ports: draft.deep_top_ports,
         deep_containers: draft.deep_containers,
+        features: draft.features,
       };
       data = await api.saveSettings(body);
       toast('ok', 'Réglages enregistrés', 'Appliqués immédiatement, sans redémarrage.');
@@ -232,7 +282,7 @@ export async function openSettings(onClosed: () => void): Promise<void> {
   render();
   current = openModal({
     title: 'Réglages',
-    description: 'Sous-réseaux et planification des scans.',
+    description: 'Fonctionnalités, sous-réseaux, planification des scans et affichage.',
     body,
     footer: [resetBtn, h('button.btn', { onclick: () => current?.close() }, 'Annuler'), saveBtn],
     onClose: () => {

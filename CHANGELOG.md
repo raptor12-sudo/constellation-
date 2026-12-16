@@ -3,6 +3,27 @@
 Chaque version publiée a sa section. `sudo constellation-update` affiche les sections des
 versions installées par la mise à jour.
 
+## 0.12.0
+
+- Nouveaux onglets : **Appareils**, **Conteneurs**, **Ports** et **Services web** ont chacun leur
+  page (avant, sous-vues du Tableau). Sur téléphone : Carte, Appareils, Conteneurs, Alertes et
+  un menu « Plus » pour le reste.
+- **Réglages → Fonctionnalités** : découverte mDNS/SSDP, mises à jour des images Docker et
+  actions sur les conteneurs s'activent depuis l'interface, sans toucher aux variables
+  d'environnement. Les actions sur les conteneurs demandent un mot de passe (`AUTH_PASSWORD`).
+- La carte ne montre plus que les réseaux où Constellation est branché et les appareils actifs :
+  si le Raspberry Pi change de réseau, l'ancien disparaît de la carte. Pour le revoir :
+  Filtres → « Anciens réseaux et hors ligne », ou Réglages → Affichage.
+- Vue **topologie** par défaut (Internet, passerelle, switchs, appareils), plus lisible.
+- Lisibilité : textes secondaires plus contrastés (clair et sombre), noms plus grands sur la
+  carte, liens plus visibles, légende repliée par défaut.
+- Les alertes arrivées ensemble ne s'empilent plus : une seule notification les résume, et les
+  alertes « info » restent dans la page Alertes.
+- Cliquer un appareil dans un tableau ouvre sa fiche sur place (bouton « Sur la carte » pour
+  le situer).
+- Téléphone : la barre d'onglets ne déborde plus, bandeau d'avertissement raccourci, outils de
+  la carte en ligne.
+
 ## 0.11.0
 
 - Nouvelle vue **Tableau → Ports**, inspirée de portracker : tous les ports connus au même

@@ -471,3 +471,28 @@ outbound call.
   ones included.
 - **Demo**: simulated sockets, and a stopped `uptime-kuma` whose binding (8080) collides with
   Constellation, to show a conflict.
+
+## UI/UX pass: tabs, feature settings, current network only (2026-12-16)
+
+- **Audit first** (demo, light/dark, desktop/phone). Found: secondary text under WCAG AA
+  (`faint` #A3A3A3 on white, 2.5:1), map labels at 11.5 px and pale edges, four alert toasts
+  stacked over the content at each deep scan (info-level ones included), the phone tab bar
+  wrapping its fifth item, a three-line warning banner on phones, the legend covering the map.
+- **Colors**: `muted` #636363 / #A3A3A3 (light / dark), `faint` #8A8A8A / #7A7A7A, map edges
+  #B5B5B5 / #4D4D4D. Map labels 13 px.
+- **Tabs**: Appareils, Conteneurs, Ports, Services web become routes (`#/containers`,
+  `#/ports`, `#/web`) rendered by the table view; the in-page mode switch is gone. Labels turn
+  into icons under 1280 px. Phones: four tabs and a "Plus" menu.
+- **Features as settings**: `Settings.features` (`lan_discovery`, `image_update_check`,
+  `docker_actions`), optional so settings saved earlier keep the environment's values. The
+  environment still gives the defaults; "reset" restores them. Container actions cannot be
+  turned on from the UI without a password unless `DOCKER_ACTIONS=true` was set: without auth,
+  anyone reaching the port could stop or replace services. Demo: features default on.
+- **Current network only**: a network is "live" when one of its interfaces is online. The map
+  hides the others, with offline devices, unless "Anciens réseaux et hors ligne" is on (a
+  per-browser preference, off by default). Nothing is deleted: history stays, and the stale-device
+  retention (`STALE_DAYS`) still applies.
+- **Topology layout by default**: Internet → gateway → switches → devices reads like a homelab
+  diagram; the organic layout stays one click away and is remembered.
+- **Toasts**: alerts within 700 ms are merged into one toast; info alerts are not toasted; at
+  most three toasts at once.

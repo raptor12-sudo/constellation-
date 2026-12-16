@@ -200,7 +200,7 @@ table.data tbody tr.off td { color: var(--color-text-faint); }
   border-radius: var(--radius-md); box-shadow: var(--shadow-md);
 }
 .legend { left: var(--space-3); bottom: var(--space-3); padding: 10px 12px; font-size: var(--font-size-12); min-width: 168px; }
-.legend h4 { font-size: var(--font-size-11); font-weight: var(--font-weight-medium); color: var(--color-text-faint); text-transform: uppercase; letter-spacing: 0.06em; margin-bottom: var(--space-2); display: flex; justify-content: space-between; align-items: center; }
+.legend h4 { font-size: var(--font-size-11); font-weight: var(--font-weight-medium); color: var(--color-text-muted); text-transform: uppercase; letter-spacing: 0.06em; margin-bottom: var(--space-2); display: flex; justify-content: space-between; align-items: center; }
 .legend h4 button { border: 0; background: none; color: inherit; padding: 2px; display: grid; }
 .legend h4 svg { width: 14px; height: 14px; }
 .legend li { display: flex; align-items: center; gap: var(--space-2); height: 22px; color: var(--color-text-secondary); }
@@ -598,3 +598,7 @@ button.link { border: 0; background: none; padding: 0; color: var(--color-accent
 .free-ports { display: inline-flex; flex-wrap: wrap; gap: var(--space-1); }
 .cell-image { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2); }
 button.tag { border: 0; cursor: pointer; }
+
+/* Banner: full text on large screens, short on phones (see layout.css). */
+.banner .short { display: none; }
+a.btn { text-decoration: none; }

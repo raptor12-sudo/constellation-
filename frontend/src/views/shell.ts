@@ -17,13 +17,16 @@ import {
   SlidersHorizontal,
   Sun,
   Table2,
+  EthernetPort,
+  Globe,
+  Ellipsis,
   TriangleAlert,
   Layers,
   X,
 } from 'lucide';
 import { downloadExport, setToken, type ExportFormat } from '../api';
-import { leaveSettings, navigate, onSettingsRoute } from '../router';
-import { deviceById, runningTypes, state, subscribe, update, type Route } from '../state';
+import { leaveSettings, onSettingsRoute } from '../router';
+import { deviceById, runningTypes, setShowOffline, state, subscribe, TABLE_ROUTES, update, type Route } from '../state';
 import type { ScanType } from '../types';
 import { api, ApiError } from '../api';
 import { h, icon, isMobile, setChildren } from '../util/dom';
@@ -41,7 +44,10 @@ import { toast } from './toast';
 
 const PAGES: Record<Route, { title: string; desc: string }> = {
   map: { title: 'Carte du réseau', desc: 'Hôtes, conteneurs et réseaux découverts, en direct.' },
-  table: { title: 'Inventaire', desc: 'Une ligne par interface réseau : IP, MAC, fabricant, ports.' },
+  table: { title: 'Appareils', desc: 'Une ligne par interface réseau : IP, MAC, fabricant, ports.' },
+  containers: { title: 'Conteneurs', desc: 'Conteneurs Docker : accès, images, mises à jour, journaux.' },
+  ports: { title: 'Ports', desc: 'Ports en écoute, publiés et internes, conflits et ports libres.' },
+  web: { title: 'Services web', desc: 'Interfaces d’administration, certificats et leur expiration.' },
   alerts: { title: 'Alertes', desc: 'Anomalies détectées sur le réseau, ouvertes et fermées automatiquement.' },
   logs: { title: 'Journal', desc: 'Activité des scans et événements du système.' },
 };
@@ -59,21 +65,22 @@ export interface ShellOptions {
 }
 
 export function mountShell(root: HTMLElement, opts: ShellOptions): void {
-  const app = h('div.app', { 'data-route': state.route });
+  const app = h('div.app', { 'data-route': state.route, 'data-table': String(TABLE_ROUTES.includes(state.route)) });
 
   // ── Banner (auth disabled) ─────────────────────────────────────────────
   let banner: HTMLElement | null = null;
   const bannerKey = 'constellation.banner.noauth';
-  if (!opts.authEnabled && sessionStorage.getItem(bannerKey) !== '1') {
+  if (!opts.authEnabled && localStorage.getItem(bannerKey) !== '1') {
     banner = h(
       'div.banner',
       { role: 'note' },
       icon(TriangleAlert),
-      'Authentification désactivée : toute personne ayant accès à ce port voit l’inventaire du réseau. Définissez AUTH_PASSWORD pour la protéger.',
+      h('span.long', {}, 'Authentification désactivée : toute personne ayant accès à ce port voit l’inventaire du réseau. Définissez AUTH_PASSWORD pour la protéger.'),
+      h('span.short', {}, 'Pas de mot de passe : définissez AUTH_PASSWORD.'),
       h('button', {
         'aria-label': 'Masquer l’avertissement',
         onclick: () => {
-          sessionStorage.setItem(bannerKey, '1');
+          localStorage.setItem(bannerKey, '1');
           banner?.remove();
         },
       }, icon(X)),
@@ -82,8 +89,17 @@ export function mountShell(root: HTMLElement, opts: ShellOptions): void {
 
   // ── Top bar ────────────────────────────────────────────────────────────
   const navItem = (route: Route, ic: typeof Radar, label: string): HTMLAnchorElement =>
-    h('a.nav-item', { href: `#/${route}`, 'data-nav': route }, icon(ic), h('span', {}, label), h('span.count'));
-  const nav = [navItem('map', MapIcon, 'Carte'), navItem('table', Table2, 'Tableau'), navItem('alerts', Bell, 'Alertes'), navItem('logs', ScrollText, 'Journal')];
+    h('a.nav-item', { href: `#/${route}`, 'data-nav': route, title: label }, icon(ic), h('span', {}, label), h('span.count'));
+  const nav = [
+    navItem('map', MapIcon, 'Carte'),
+    navItem('table', Table2, 'Appareils'),
+    navItem('containers', Boxes, 'Conteneurs'),
+    navItem('ports', EthernetPort, 'Ports'),
+    navItem('web', Globe, 'Services web'),
+    navItem('alerts', Bell, 'Alertes'),
+    navItem('logs', ScrollText, 'Journal'),
+  ];
+  const navByRoute = (r: Route): HTMLAnchorElement => nav.find((a) => a.dataset.nav === r) ?? nav[0];
   const conn = h('span.conn.hide-mobile');
   const progress = h('div.scan-progress', { hidden: true, role: 'progressbar', 'aria-label': 'Progression du scan' }, h('span'));
   const scanBtnLabel = h('span.hide-mobile', {}, 'Scanner');
@@ -165,7 +181,7 @@ export function mountShell(root: HTMLElement, opts: ShellOptions): void {
   const kindsM = [kindBtn('all', 'Tout', Network), kindBtn('host', 'Hôtes', Server), kindBtn('container', 'Conteneurs', Boxes)];
 
   const offlineInput = h('input', { type: 'checkbox', role: 'switch', checked: state.filters.offline, 'aria-label': 'Afficher les appareils hors ligne' });
-  offlineInput.addEventListener('change', () => update({ filters: { ...state.filters, offline: offlineInput.checked } }));
+  offlineInput.addEventListener('change', () => setShowOffline(offlineInput.checked));
   const netSelect = h('select.input.select', { 'aria-label': 'Filtrer par réseau' });
   netSelect.addEventListener('change', () => update({ filters: { ...state.filters, network: netSelect.value } }));
   const filterCount = h('span.n', { hidden: true });
@@ -174,7 +190,7 @@ export function mountShell(root: HTMLElement, opts: ShellOptions): void {
     'div.menu.popover',
     { hidden: true, role: 'dialog', 'aria-label': 'Filtres', style: 'top:calc(100% + 6px);left:0' },
     h('div.kinds-m', {}, h('div.segmented', { role: 'group', 'aria-label': 'Type' }, kindsM)),
-    h('label.row', {}, 'Afficher les hors ligne', h('span.switch', {}, offlineInput, h('span'))),
+    h('label.row', {}, 'Anciens réseaux et hors ligne', h('span.switch', {}, offlineInput, h('span'))),
     h('div', { style: 'display:grid;gap:6px' }, h('span.lbl', {}, 'Réseau'), netSelect),
   );
   const filterWrap = h('div', { style: 'position:relative' }, filterBtn, filterPop);
@@ -241,8 +257,18 @@ export function mountShell(root: HTMLElement, opts: ShellOptions): void {
   // ── Mobile: tab bar and bottom sheet ───────────────────────────────────
   const tab = (route: Route | 'settings', ic: typeof Radar, label: string): HTMLAnchorElement =>
     h('a.tab', { href: `#/${route}`, 'data-nav': route }, icon(ic), label);
-  const tabs = [tab('map', MapIcon, 'Carte'), tab('table', Table2, 'Tableau'), tab('alerts', Bell, 'Alertes'), tab('logs', ScrollText, 'Journal'), tab('settings', SettingsIcon, 'Réglages')];
-  const tabbar = h('nav.tabbar', { 'aria-label': 'Navigation' }, tabs);
+  const tabs = [tab('map', MapIcon, 'Carte'), tab('table', Table2, 'Appareils'), tab('containers', Boxes, 'Conteneurs'), tab('alerts', Bell, 'Alertes')];
+  // Phones: four tabs and a "Plus" menu for the rest.
+  const moreItems = [tab('ports', EthernetPort, 'Ports'), tab('web', Globe, 'Services web'), tab('logs', ScrollText, 'Journal'), tab('settings', SettingsIcon, 'Réglages')];
+  const moreMenu = h('div.more-menu', { hidden: true, role: 'menu' }, moreItems);
+  const moreBtn = h('button.tab', { 'aria-haspopup': 'menu', 'aria-expanded': 'false' }, icon(Ellipsis), 'Plus') as HTMLButtonElement;
+  const setMore = (open: boolean): void => {
+    moreMenu.hidden = !open;
+    moreBtn.setAttribute('aria-expanded', String(open));
+  };
+  moreBtn.addEventListener('click', () => setMore(moreMenu.hidden === true));
+  for (const a of moreItems) a.addEventListener('click', () => setMore(false));
+  const tabbar = h('nav.tabbar', { 'aria-label': 'Navigation' }, tabs, moreBtn, moreMenu);
   const sheetBody = h('div.sheet-body');
   const handle = h('div.sheet-handle', { role: 'button', 'aria-label': 'Agrandir ou réduire les détails', tabindex: 0 });
   const sheet = h('div.sheet', { role: 'dialog', 'aria-label': 'Détails de l’appareil' }, handle, sheetBody);
@@ -266,10 +292,12 @@ export function mountShell(root: HTMLElement, opts: ShellOptions): void {
 
   function markNav(): void {
     const current = settingsOpen ? 'settings' : state.route;
-    for (const a of [...nav, settingsLink, ...tabs]) {
+    for (const a of [...nav, settingsLink, ...tabs, ...moreItems]) {
       if (a.dataset.nav === current) a.setAttribute('aria-current', 'page');
       else a.removeAttribute('aria-current');
     }
+    if (moreItems.some((a) => a.dataset.nav === current)) moreBtn.setAttribute('aria-current', 'page');
+    else moreBtn.removeAttribute('aria-current');
   }
 
   async function startScan(type: ScanType | 'all'): Promise<void> {
@@ -287,16 +315,17 @@ export function mountShell(root: HTMLElement, opts: ShellOptions): void {
   }
 
   // ── Rendering ──────────────────────────────────────────────────────────
+  // Opens the details panel where the user is; the map also centers on the device.
   const openDevice = (id: string): void => {
-    update({ selected: id, route: 'map' });
-    navigate('map');
-    focusOnMap(id);
+    update({ selected: id });
+    if (state.route === 'map') focusOnMap(id);
   };
 
   function renderHeader(): void {
     document.title = `${PAGES[state.route].title} · Constellation`;
     app.dataset.route = state.route;
     exportBtn.hidden = state.route !== 'table';
+    app.dataset.table = String(TABLE_ROUTES.includes(state.route));
     markNav();
   }
 
@@ -309,11 +338,12 @@ export function mountShell(root: HTMLElement, opts: ShellOptions): void {
       h('span', { title: 'Conteneurs actifs / connus' }, h('b', {}, `${s.containers_running}/${s.containers}`), ' conteneurs'),
       h('span', {}, h('b', {}, String(s.open_ports)), ' ports ouverts'),
     );
-    nav[1].querySelector('.count')!.textContent = String(s.interfaces);
-    nav[0].querySelector('.count')!.textContent = String(s.devices);
+    navByRoute('table').querySelector('.count')!.textContent = String(s.interfaces);
+    navByRoute('map').querySelector('.count')!.textContent = String(s.devices);
+    navByRoute('containers').querySelector('.count')!.textContent = String(s.containers);
     const a = state.snapshot?.alerts;
     const live = a ? a.critical + a.warning + a.info : 0;
-    for (const el of [nav[2], tabs[2]]) {
+    for (const el of [navByRoute('alerts'), tabs[3]]) {
       let c = el.querySelector<HTMLElement>('.count');
       if (!c) c = el.appendChild(h('span.count'));
       c.textContent = live ? String(live) : '';
@@ -331,7 +361,7 @@ export function mountShell(root: HTMLElement, opts: ShellOptions): void {
       for (const b of [...kinds, ...kindsM]) b.querySelector('.n')!.textContent = String(n[b.dataset.kind as keyof typeof n]);
     }
     offlineInput.checked = f.offline;
-    const active = (f.offline ? 0 : 1) + (f.network ? 1 : 0) + (isMobile() && f.kind !== 'all' ? 1 : 0);
+    const active = (f.offline ? 1 : 0) + (f.network ? 1 : 0) + (isMobile() && f.kind !== 'all' ? 1 : 0);
     filterCount.hidden = active === 0;
     filterCount.textContent = String(active);
     if (snap) {
@@ -395,7 +425,7 @@ export function mountShell(root: HTMLElement, opts: ShellOptions): void {
     if (c.has('snapshot')) renderPills();
     if (c.has('snapshot') || c.has('filters')) renderToolbar();
     if (c.has('snapshot') || c.has('scans') || c.has('connected')) renderScanState();
-    if ((c.has('snapshot') || c.has('filters') || c.has('selected') || c.has('route') || c.has('expanded')) && state.route === 'table') renderTable(tableView, openDevice);
+    if ((c.has('snapshot') || c.has('filters') || c.has('selected') || c.has('route') || c.has('expanded')) && TABLE_ROUTES.includes(state.route)) renderTable(tableView, openDevice);
     if (c.has('selected') || c.has('snapshot') || c.has('scans') || c.has('expanded')) {
       // Avoid rebuilding the panel on every scan tick unless the device changed.
       if (c.has('selected') || c.has('snapshot') || c.has('expanded') || state.selected !== lastSelected) renderDetailsPanels();

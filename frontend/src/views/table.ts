@@ -34,16 +34,19 @@ const COLS: { key: Col; label: string }[] = [
 
 let sort: { key: Col; dir: 1 | -1 } = { key: 'ip', dir: 1 };
 /** Interfaces (one row per interface), web services (one row per web endpoint) or containers. */
-let mode: 'ifaces' | 'web' | 'docker' | 'ports' = 'ifaces';
+type TableMode = 'ifaces' | 'web' | 'docker' | 'ports';
+let mode: TableMode = 'ifaces';
+/** Each table route shows one inventory (they used to be sub-modes of one page). */
+const ROUTE_MODE: Partial<Record<string, TableMode>> = { table: 'ifaces', containers: 'docker', ports: 'ports', web: 'web' };
 let portSource: PortSource | 'all' = 'all';
 let conflictsOnly = false;
 let freeFrom = 8000;
 let freeProto = 'tcp';
 
-function modeSwitch(root: HTMLElement, onOpen: (id: string) => void): HTMLElement {
-  const b = (m: typeof mode, label: string): HTMLElement =>
-    h('button', { 'aria-pressed': String(mode === m), onclick: () => ((mode = m), renderTable(root, onOpen)) }, label);
-  return h('div.segmented.table-mode', { role: 'group', 'aria-label': 'Vue du tableau' }, b('ifaces', 'Interfaces'), b('web', 'Services web'), b('docker', 'Conteneurs'), b('ports', 'Ports'));
+/** Page title of the current inventory (the tabs replace the old mode switch). */
+function modeSwitch(_root: HTMLElement, _onOpen: (id: string) => void): HTMLElement {
+  const titles = { ifaces: 'Appareils', web: 'Services web', docker: 'Conteneurs', ports: 'Ports' };
+  return h('h2.page-title', {}, titles[mode]);
 }
 
 /** Puts `text` in the toolbar search (used by tag chips). */
@@ -353,6 +356,7 @@ export function tableRows(): Row[] {
 }
 
 export function renderTable(root: HTMLElement, onOpen: (id: string) => void): void {
+  mode = ROUTE_MODE[state.route] ?? ('ifaces' as TableMode);
   if (mode === 'web') return renderWeb(root, onOpen);
   if (mode === 'docker') return renderDocker(root, onOpen);
   if (mode === 'ports') return renderPorts(root, onOpen);
