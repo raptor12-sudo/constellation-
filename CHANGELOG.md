@@ -3,6 +3,24 @@
 Chaque version publiée a sa section. `sudo constellation-update` affiche les sections des
 versions installées par la mise à jour.
 
+## 0.14.0
+
+- **Mise à jour depuis l'interface** (Réglages → Mise à jour) : version installée et ses
+  nouveautés, bouton « Rechercher une mise à jour » (contacte github.com seulement quand vous le
+  demandez), notes des versions à installer, bouton « Mettre à jour » avec le suivi en direct,
+  et retour à la **version précédente** en un clic. La page se recharge seule sur la nouvelle
+  version. Il faut une installation Raspberry Pi (systemd, service lancé en root) et un mot de
+  passe (`AUTH_PASSWORD`) ; sinon la page explique pourquoi et donne la commande à lancer.
+- Activer ou couper la **mise à jour automatique de nuit** depuis la même page.
+- Option « Vérifier les nouvelles versions » (ou `UPDATE_CHECK=true`) : une vérification par
+  jour, et un rappel en bas de la barre latérale quand une version est disponible.
+- `sudo constellation-update --rollback` remet la version précédente.
+- **Nouveau style d'interface**, sobre et neutre : barre latérale groupée (Réseau, Analyse,
+  Système) et repliable, contenu dans un panneau encadré, fil d'Ariane, utilisateur et version en
+  bas de la barre, palette gris neutre, thème qui suit celui du système au premier lancement.
+- Note : le passage à la 0.14.0 se fait encore avec `sudo constellation-update` ; les suivantes
+  pourront se faire depuis l'interface.
+
 ## 0.13.0
 
 - Navigation en **dix sections** dans une barre latérale : Vue d'ensemble, Appareils, Carte du

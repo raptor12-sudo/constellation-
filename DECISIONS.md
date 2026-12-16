@@ -530,3 +530,29 @@ outbound call.
   is indicative (100 minus 20 / 6 / 1 per critical / warning / info finding).
 - **Accounts**: authentication is still one environment-defined account. The Settings page
   says so plainly instead of offering user management that does not exist.
+
+## Web update and neutral shell (2026-12-16)
+
+- **The server does not update itself; it asks systemd to.** `POST /api/system/update/apply`
+  runs `systemd-run --unit=constellation-web-update.service --property=Type=oneshot --no-block
+  /usr/local/bin/constellation-update` (argument array). The transient unit outlives the
+  service restart that the updater performs, and the updater keeps its download, SHA-256 check,
+  health check and automatic rollback. Rollback is `constellation-update --rollback`, which
+  swaps `constellation.previous` back. The job (kind, versions, start) is kept in the settings
+  table; at startup `finalize` compares versions and logs the result. Progress is read with
+  `systemctl show` and `journalctl -o cat`.
+- **Guard rails.** Updating is refused (409, French reason) in demo mode, without systemd, without
+  the installed updater, when not running as root, and when authentication is off: an open
+  dashboard must not let anyone on the LAN swap the binary.
+- **Outbound call, on demand or opt-in.** The check reads the redirect of
+  `github.com/{repo}/releases/latest` (no API token, no rate limit) and the tagged
+  `CHANGELOG.md` from raw.githubusercontent.com. It runs when the user presses the button, or
+  daily with `UPDATE_CHECK` / the feature flag. Nothing is sent but the request itself. The
+  installed version's notes come from the CHANGELOG embedded at build time, so they show offline.
+- **Nightly timer toggle.** `systemctl enable|disable --now constellation-update.timer`;
+  `update.sh` now only enables the timer when it creates it, so a choice made in the UI sticks.
+- **Shell style.** A neutral shadcn-like zinc palette (light and dark), grouped and collapsible
+  sidebar, content in an inset panel, breadcrumb, user and version at the foot of the sidebar.
+  Generic look with our own name and logo; no third-party branding. First launch follows the
+  system theme.
+

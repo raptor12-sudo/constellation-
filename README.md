@@ -146,6 +146,15 @@ journalctl -u constellation-update
 
 Un Pi installé avant la 0.2.0 reçoit le minuteur à sa première mise à jour manuelle.
 
+`sudo constellation-update --rollback` remet la version précédente.
+
+**Depuis l'interface** (0.14.0 et suivantes) : Réglages → Mise à jour. On y recherche une
+nouvelle version (github.com n'est contacté qu'à ce moment-là), on lit ses nouveautés, on
+l'installe ou on revient à la précédente, et on active ou coupe la mise à jour de nuit. Le
+serveur lance `constellation-update` dans une unité systemd séparée, qui survit à son
+redémarrage. Cela demande un mot de passe (`AUTH_PASSWORD`) et le service systemd de
+l'installeur ; en mode démo ou dans Docker, la page indique la commande à utiliser.
+
 ---
 
 ## 🛠️ Commandes utiles
@@ -243,6 +252,9 @@ Réglages → Fonctionnalités, ce qui prime sur ces variables)*
   machine ne voit que son trafic, la diffusion et le multicast, sauf port miroir (SPAN) ou
   installation sur le routeur.
 - `TRAFFIC_IFACE` : interface écoutée *(défaut : celle qui mène à la passerelle, sinon `any`)*
+- `UPDATE_CHECK` : chercher une nouvelle version de Constellation une fois par jour sur
+  github.com *(défaut : `false` ; le bouton de Réglages → Mise à jour marche sans)*
+- `UPDATE_REPO` : dépôt GitHub des versions *(défaut : `raptor12-sudo/constellation-`)*
 - `STALE_DAYS` : nombre de jours avant d'oublier un appareil disparu *(défaut : `7`)*
 - `LAN_DISCOVERY` : interroger mDNS (Bonjour) et SSDP (UPnP) après chaque scan rapide, sur les
   interfaces des sous-réseaux autorisés uniquement *(défaut : `true`)*. Les réponses arrivent en
@@ -448,6 +460,10 @@ demandent l'en-tête `Authorization: Bearer <jeton>`.
 - `GET    /api/monitoring?hours=` : disponibilité et latence par hôte (1 à 168 h)
 - `GET    /api/traffic` : statistiques de la capture (protocoles, services, machines, flux,
   derniers paquets) ; `POST /api/traffic/reset` : les remettre à zéro
+- `GET    /api/system/update` : version installée, dernière version connue, notes, tâche en cours
+- `POST   /api/system/update/check` : chercher une nouvelle version sur github.com
+- `POST   /api/system/update/apply` : `{ "kind": "update" | "rollback" }` (202, ou 409 avec la raison)
+- `PUT    /api/system/update/auto` : `{ "enabled": true | false }`, mise à jour de nuit
 - `GET    /api/logs?after_id=&limit=&level=` : le journal
 - `GET    /api/settings`, `PUT /api/settings`, `POST /api/settings/reset` : les réglages
 - `GET    /api/export?format=json|csv|ssh&user=` : export de l'inventaire (CSV pour GLPI / NetBox, `~/.ssh/config`)
