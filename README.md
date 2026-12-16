@@ -157,6 +157,70 @@ l'installeur ; en mode démo ou dans Docker, la page indique la commande à util
 
 ---
 
+## 🐳 Docker
+
+Une image pour **amd64** et **arm64** (Raspberry Pi 4 et 5) est publiée à chaque version :
+`ghcr.io/raptor12-sudo/constellation`, avec les étiquettes `latest`, `0.15` et `0.15.0`. Elle
+repose sur Alpine et contient nmap, tcpdump et le programme ; ni Python ni Node.
+
+**1. Récupérer `docker-compose.yml`** (dans ce dépôt) dans un dossier, puis lancer :
+
+```bash
+CONSTELLATION_PASSWORD='un mot de passe' docker compose up -d
+```
+
+L'interface est sur `http://<machine>:8080` (utilisateur `admin`). Les données vont dans le
+volume `constellation-data`. Les variables se changent dans la section `environment:` du
+fichier ; vous pouvez aussi mettre `CONSTELLATION_PASSWORD=…` dans un fichier `.env` à côté.
+
+**Mettre à jour** :
+
+```bash
+docker compose pull && docker compose up -d
+```
+
+La page Réglages → Mise à jour indique quand une version sort (bouton ou option
+« Vérifier les nouvelles versions »), mais dans Docker c'est cette commande qui l'installe.
+
+**Pourquoi ces réglages** :
+
+- `network_mode: host` : la découverte ARP, mDNS / SSDP et la capture du trafic doivent voir le
+  réseau local. Sur un réseau bridge, Constellation ne verrait que le réseau de Docker.
+- Le conteneur tourne en root, car nmap a besoin des *raw sockets* (ARP, `-sS`, `-O`), mais avec
+  deux capacités seulement (`NET_RAW`, `NET_ADMIN`), un système de fichiers en lecture seule
+  (`read_only`, `/tmp` en mémoire) et `no-new-privileges`.
+- **Le socket Docker** donne un accès très privilégié à la machine, même monté en `:ro` : ce
+  `:ro` empêche de modifier le fichier, pas d'appeler l'API. Pour limiter Constellation à la
+  lecture, passez par un *socket proxy*
+  ([docker-socket-proxy](https://github.com/Tecnativa/docker-socket-proxy)) :
+
+```yaml
+  socket-proxy:
+    image: tecnativa/docker-socket-proxy
+    environment: { CONTAINERS: 1, NETWORKS: 1, IMAGES: 1, INFO: 1, EVENTS: 1 }
+    volumes: [/var/run/docker.sock:/var/run/docker.sock:ro]
+    ports: ["127.0.0.1:2375:2375"]
+```
+
+  puis, dans Constellation, retirez le volume du socket et ajoutez
+  `DOCKER_HOST: tcp://127.0.0.1:2375`.
+
+**Sans root** (variante non testée) : une image dérivée donne les capacités au binaire
+(`setcap cap_net_raw,cap_net_admin+eip /usr/bin/nmap`, idem pour `/usr/bin/tcpdump`), et le
+service tourne avec `user: "1000:1000"`, `NMAP_PRIVILEGED: "1"`, un volume `/data` qui
+appartient à cet utilisateur, et **sans** `no-new-privileges`, qui empêcherait justement ces
+capacités de s'appliquer. Sans capacités, nmap passe en mode dégradé : scan TCP connect (`-sT`),
+sans ARP ni détection d'OS.
+
+**Construire l'image soi-même** (par exemple directement sur le Pi, compter une quinzaine de
+minutes) :
+
+```bash
+docker compose build
+```
+
+---
+
 ## 🛠️ Commandes utiles
 
 | Je veux… | Commande |
@@ -609,7 +673,7 @@ curl -N "http://localhost:8080/api/events?token=$TOKEN"
 - [x] Constats de sécurité avec recommandations
 - [ ] Gestion de plusieurs utilisateurs et rôles
 - [ ] Événements Docker en temps réel
-- [ ] Image Docker et `docker compose`
+- [x] Image Docker (amd64, arm64) et `docker compose`
 - [ ] Regroupement des appareils hors ligne sur la carte
 - [ ] Passe d'accessibilité complète
 

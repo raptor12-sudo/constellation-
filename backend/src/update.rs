@@ -174,6 +174,11 @@ pub fn valid_repo(repo: &str) -> bool {
     ok(parts.next()) && ok(parts.next()) && parts.next().is_none()
 }
 
+/// Docker creates this file in every container.
+fn in_docker() -> bool {
+    Path::new("/.dockerenv").exists()
+}
+
 fn is_root() -> bool {
     std::fs::read_to_string("/proc/self/status")
         .ok()
@@ -217,8 +222,14 @@ impl Updater {
         if self.demo {
             return Some("Mode démo : aucune mise à jour n’est installée.".into());
         }
+        if in_docker() {
+            return Some(
+                "Constellation tourne dans Docker : mettez l’image à jour sur la machine hôte."
+                    .into(),
+            );
+        }
         if !Path::new("/run/systemd/system").exists() {
-            return Some("systemd est absent (conteneur Docker ?) : mettez à jour l’image.".into());
+            return Some("systemd est absent : mettez à jour avec la commande ci-dessous.".into());
         }
         if !Path::new(UPDATER).exists() {
             return Some(format!("{UPDATER} est absent : installation manuelle."));
@@ -403,7 +414,11 @@ impl Updater {
                 self.job_status(store).await
             },
             last,
-            command: "sudo constellation-update",
+            command: if in_docker() {
+                "docker compose pull && docker compose up -d"
+            } else {
+                "sudo constellation-update"
+            },
             repo: self.repo.clone(),
             demo: self.demo,
         }

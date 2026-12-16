@@ -1,6 +1,7 @@
 # When backend/Cargo.toml carries a version that has no release yet (push to main), or on manual
 # trigger: build static binaries for the Raspberry Pi (arm64) and x86_64, create the tag
 # v<version> and publish the GitHub release. The Pi updates itself from the latest release.
+# The same binaries go into the Docker image ghcr.io/<owner>/constellation (amd64 and arm64).
 name: Release
 
 on:
@@ -14,6 +15,7 @@ concurrency:
 
 permissions:
   contents: write
+  packages: write
 
 jobs:
   release:
@@ -79,3 +81,28 @@ jobs:
           [ -s notes.md ] || echo "Voir CHANGELOG.md." > notes.md
           gh release create "$tag" constellation-*.tar.gz SHA256SUMS \
             --target "$GITHUB_SHA" --title "Constellation $tag" --notes-file notes.md
+      - name: Docker image context
+        if: steps.version.outputs.skip != 'true'
+        run: |
+          mkdir -p dist/docker/amd64 dist/docker/arm64
+          cp backend/target/x86_64-unknown-linux-musl/release/constellation dist/docker/amd64/
+          cp backend/target/aarch64-unknown-linux-musl/release/constellation dist/docker/arm64/
+          echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/constellation" >> "$GITHUB_ENV"
+      - uses: docker/setup-qemu-action@v3
+        if: steps.version.outputs.skip != 'true'
+      - uses: docker/setup-buildx-action@v3
+        if: steps.version.outputs.skip != 'true'
+      - uses: docker/login-action@v3
+        if: steps.version.outputs.skip != 'true'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Docker image
+        if: steps.version.outputs.skip != 'true'
+        run: |
+          v="${{ steps.version.outputs.tag }}"; v="${v#v}"
+          # .dockerignore keeps dist/ in the context; the prebuilt target only copies binaries.
+          docker buildx build . --target prebuilt --platform linux/amd64,linux/arm64 \
+            --label org.opencontainers.image.version="$v" \
+            -t "$IMAGE:$v" -t "$IMAGE:${v%.*}" -t "$IMAGE:latest" --push

@@ -577,3 +577,22 @@ outbound call.
   URLs often carry a secret. Without `AUTH_PASSWORD` anyone on the LAN can still read the
   webhook URL in the settings, as with the rest of the interface.
 
+## Docker image (2026-12-16)
+
+- **Two targets in one Dockerfile.** `runtime` (default) builds from source: frontend on the
+  build platform (plain JS), then a static musl binary with `rust:1-alpine`, dependencies cached
+  with BuildKit cache mounts rather than cargo-chef (no extra tool, same effect). `prebuilt`
+  copies `dist/docker/<arch>/constellation`: the release workflow reuses the binaries it already
+  cross-compiles with `cargo zigbuild`, so the arm64 image never compiles Rust under QEMU (only
+  `apk add` runs emulated). CI builds `runtime` for amd64 and starts it in demo mode until the
+  health check passes, so the from-source path stays tested.
+- **Runtime**: `alpine:3.22` with nmap, nmap-scripts, tcpdump (traffic capture), iproute2 (`ip -j`;
+  BusyBox `ip` has no JSON output), ca-certificates, tini, tzdata. Root with `NET_RAW` and
+  `NET_ADMIN` only, read-only root filesystem, tmpfs `/tmp`, `no-new-privileges`, host network
+  (ARP, multicast discovery and capture need the LAN). Release profile stays `opt-level = "z"`:
+  the static binary is 8.4 MB and the measured idle RSS of the demo is about 4 MB.
+- **Updates in Docker** are the image's job: `/.dockerenv` makes the update page show
+  `docker compose pull && docker compose up -d` instead of offering a button.
+- Images: `ghcr.io/<owner>/constellation:{latest,X.Y,X.Y.Z}`, pushed by the release workflow
+  with the job token (`packages: write`).
+

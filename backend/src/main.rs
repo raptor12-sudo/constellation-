@@ -19,6 +19,8 @@ async fn main() -> anyhow::Result<()> {
             tracing_subscriber::EnvFilter::try_from_env("LOG_LEVEL")
                 .unwrap_or_else(|_| "info,tower_http=warn".into()),
         )
+        // Plain text in `docker logs` and journald, colours in a terminal.
+        .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stdout()))
         .init();
     // TLS for the Omada connector (reqwest is built without a default crypto provider). `ring`
     // cross-compiles to static musl with zig, unlike aws-lc-rs; its only deprecation note is the

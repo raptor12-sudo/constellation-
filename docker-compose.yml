@@ -1,1 +1,40 @@
-# Completed in phase 5 (see SPEC §11).
+# Constellation with Docker. See README, section « Docker ».
+#
+#   CONSTELLATION_PASSWORD='un mot de passe' docker compose up -d
+#
+# Then open http://<machine>:8080 (user: admin).
+services:
+  constellation:
+    image: ghcr.io/raptor12-sudo/constellation:latest
+    build: .
+    container_name: constellation
+    # Host network: ARP discovery, mDNS / SSDP and the traffic capture need to see the LAN
+    # directly (a bridge network would only show Docker's own subnet).
+    network_mode: host
+    restart: unless-stopped
+    # Root inside the container (nmap needs raw sockets), but with only two capabilities,
+    # a read-only filesystem and no privilege escalation.
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [NET_RAW, NET_ADMIN]
+    security_opt: [no-new-privileges:true]
+    tmpfs: [/tmp]
+    volumes:
+      # Docker inventory. Very privileged access, even with :ro: see README for a socket proxy.
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - constellation-data:/data
+    environment:
+      PORT: "8080"
+      AUTH_USERNAME: admin
+      AUTH_PASSWORD: ${CONSTELLATION_PASSWORD:?définir un mot de passe (CONSTELLATION_PASSWORD)}
+      SCAN_SUBNETS: ""            # vide = auto-détection ; ex. "10.10.20.0/24,10.10.40.0/24"
+      FASTSCAN_INTERVAL: "300"
+      DOCKERSCAN_INTERVAL: "60"
+      DEEPSCAN_INTERVAL: "3600"
+      TZ: ${TZ:-Africa/Dakar}
+      # Options (also in Réglages → Fonctionnalités):
+      # TRAFFIC_CAPTURE: "true"   # tcpdump, see README
+      # UPDATE_CHECK: "true"      # daily check for a new Constellation version
+
+volumes:
+  constellation-data:

@@ -1,4 +1,5 @@
-# Checks on every push and pull request: frontend build, Rust format, lint and tests.
+# Checks on every push and pull request: frontend build, Rust format, lint and tests, and the
+# Docker image built from source (amd64, not pushed).
 name: CI
 
 on:
@@ -36,3 +37,29 @@ jobs:
       - name: Tests
         working-directory: backend
         run: cargo test
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: Build the image from source
+        run: docker buildx build . --target runtime -t constellation:ci --load
+      - name: Start it in demo mode and wait for the health check
+        run: |
+          docker run -d --name cst --read-only --tmpfs /tmp --cap-drop ALL \
+            --cap-add NET_RAW --cap-add NET_ADMIN --security-opt no-new-privileges:true \
+            -e DEMO=true -p 8080:8080 constellation:ci
+          for i in $(seq 1 30); do
+            [ "$(docker inspect -f '{{.State.Health.Status}}' cst)" = healthy ] && break
+            sleep 2
+          done
+          docker inspect -f '{{.State.Health.Status}}' cst | grep -qx healthy
+          curl -fsS localhost:8080/api/health
+          docker exec cst nmap --version | head -1
+          docker exec cst tcpdump --version | head -1
+          docker exec cst ip -j addr show >/dev/null
+          docker images constellation:ci --format 'Image size: {{.Size}}'
+      - name: Container logs
+        if: always()
+        run: docker logs cst 2>&1 | tail -50 || true
