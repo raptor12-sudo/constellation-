@@ -771,3 +771,63 @@ async fn s_host(app: &Router) -> String {
         .unwrap()
         .to_string()
 }
+
+#[tokio::test]
+async fn monitoring_and_traffic_in_demo() {
+    let app = app();
+    call(
+        &app,
+        "POST",
+        "/api/scans",
+        Some(json!({ "type": "fast" })),
+        None,
+    )
+    .await;
+    wait_idle(&app, None).await;
+
+    // Every discovered host has an availability figure and a latency sample (nmap srtt).
+    let (st, m) = call(&app, "GET", "/api/monitoring?hours=24", None, None).await;
+    assert_eq!(st, StatusCode::OK);
+    let hosts = m["hosts"].as_array().unwrap();
+    assert!(hosts.len() >= 10, "{m}");
+    assert_eq!(m["scans"], 1);
+    let online = hosts.iter().find(|h| h["status"] == "online").unwrap();
+    assert!(online["latency"]["last"].as_u64().unwrap() > 0);
+    assert_eq!(online["series"].as_array().unwrap().len(), 1);
+    // Seen for zero seconds yet: no availability figure rather than a made-up 100 %.
+    assert!(online["uptime"].as_f64().is_none_or(|u| u > 0.99));
+    let (st, _) = call(&app, "GET", "/api/monitoring?hours=99999", None, None).await;
+    assert_eq!(st, StatusCode::OK);
+
+    // The capture starts when the feature is saved on (simulated in demo) and stops when off.
+    let (_, t) = call(&app, "GET", "/api/traffic", None, None).await;
+    assert_eq!(t["enabled"], true);
+    assert_eq!(t["running"], false);
+    let mut body = json!({
+        "subnets": [],
+        "intervals": { "fast": 300, "deep": 3600, "docker": 60 },
+        "enabled": { "fast": true, "deep": true, "docker": true },
+        "deep_top_ports": 200,
+        "deep_containers": true,
+        "features": { "lan_discovery": true, "image_update_check": true, "docker_actions": true, "traffic_capture": true }
+    });
+    let (st, _) = call(&app, "PUT", "/api/settings", Some(body.clone()), None).await;
+    assert_eq!(st, StatusCode::OK);
+    tokio::time::sleep(Duration::from_millis(1300)).await;
+    let (_, t) = call(&app, "GET", "/api/traffic", None, None).await;
+    assert_eq!(t["running"], true);
+    assert_eq!(t["demo"], true);
+    assert!(t["total"]["packets"].as_u64().unwrap() > 0, "{t}");
+    assert!(!t["flows"].as_array().unwrap().is_empty());
+    assert!(!t["recent"].as_array().unwrap().is_empty());
+
+    let (st, _) = call(&app, "POST", "/api/traffic/reset", None, None).await;
+    assert_eq!(st, StatusCode::NO_CONTENT);
+    body["features"]["traffic_capture"] = json!(false);
+    call(&app, "PUT", "/api/settings", Some(body), None).await;
+    let (_, t) = call(&app, "GET", "/api/traffic", None, None).await;
+    assert_eq!(t["running"], false);
+    assert_eq!(t["enabled"], false);
+    let (_, s) = call(&app, "GET", "/api/state", None, None).await;
+    assert_eq!(s["features"]["traffic_capture"], false);
+}

@@ -198,6 +198,16 @@ CREATE TABLE image_checks (
   PRIMARY KEY (host_key, image)
 );
 "#,
+    // v7: round-trip time of hosts at each discovery scan (Monitoring), kept 7 days.
+    r#"
+CREATE TABLE latency_samples (
+  device_id TEXT NOT NULL,
+  ts        INTEGER NOT NULL,
+  rtt_us    INTEGER NOT NULL
+);
+CREATE INDEX idx_latency_ts ON latency_samples(ts);
+CREATE INDEX idx_latency_device ON latency_samples(device_id, ts);
+"#,
 ];
 
 pub const LATEST_VERSION: i64 = MIGRATIONS.len() as i64;

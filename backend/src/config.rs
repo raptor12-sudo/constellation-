@@ -141,6 +141,10 @@ pub struct Config {
     /// Start / stop / restart / update containers (`DOCKER_ACTIONS`, off by default: needs
     /// write access to the Docker API).
     pub docker_actions: bool,
+    /// Passive capture with tcpdump (`TRAFFIC_CAPTURE`, off by default).
+    pub traffic_capture: bool,
+    /// Interface given to tcpdump (`TRAFFIC_IFACE`); default: the one facing the gateway.
+    pub traffic_iface: Option<String>,
     /// Initial values for the runtime settings (env defaults).
     pub env_settings: Settings,
 }
@@ -192,11 +196,19 @@ impl Config {
         let lan_discovery = boolean(get("LAN_DISCOVERY"), "LAN_DISCOVERY", true)?;
         let image_update_check = boolean(get("IMAGE_UPDATE_CHECK"), "IMAGE_UPDATE_CHECK", demo)?;
         let docker_actions = boolean(get("DOCKER_ACTIONS"), "DOCKER_ACTIONS", demo)?;
+        let traffic_capture = boolean(get("TRAFFIC_CAPTURE"), "TRAFFIC_CAPTURE", demo)?;
+        let traffic_iface = get("TRAFFIC_IFACE").filter(|s| !s.trim().is_empty());
+        if let Some(i) = &traffic_iface {
+            if !crate::scan::traffic::valid_iface(i) {
+                bail!("invalid TRAFFIC_IFACE: {i:?}");
+            }
+        }
         let env_settings = Settings {
             features: Some(FeatureFlags {
                 lan_discovery,
                 image_update_check,
                 docker_actions,
+                traffic_capture,
             }),
             subnets,
             intervals: Triple {
@@ -248,6 +260,8 @@ impl Config {
             lan_discovery,
             image_update_check,
             docker_actions,
+            traffic_capture,
+            traffic_iface,
             env_settings,
         })
     }
@@ -290,6 +304,9 @@ pub struct FeatureFlags {
     pub image_update_check: bool,
     /// Start / stop / restart / update containers (`DOCKER_ACTIONS`).
     pub docker_actions: bool,
+    /// Passive traffic capture with tcpdump (`TRAFFIC_CAPTURE`). Absent in older saves.
+    #[serde(default)]
+    pub traffic_capture: bool,
 }
 
 impl Settings {
@@ -299,6 +316,7 @@ impl Settings {
             lan_discovery: cfg.lan_discovery,
             image_update_check: cfg.image_update_check,
             docker_actions: cfg.docker_actions,
+            traffic_capture: cfg.traffic_capture,
         })
     }
 }

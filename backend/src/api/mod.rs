@@ -6,9 +6,11 @@ pub mod containers;
 pub mod devices;
 pub mod events;
 pub mod logs;
+pub mod monitoring;
 pub mod scans;
 pub mod settings;
 pub mod state;
+pub mod traffic;
 
 use std::{sync::Arc, time::Duration};
 
@@ -75,6 +77,9 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/api/scans", post(scans::start).get(scans::list))
         .route("/api/logs", get(logs::list))
+        .route("/api/monitoring", get(monitoring::get))
+        .route("/api/traffic", get(traffic::get))
+        .route("/api/traffic/reset", post(traffic::reset))
         .route("/api/settings", get(settings::get).put(settings::put))
         .route("/api/settings/reset", post(settings::reset))
         .route("/api/export", get(state::export))

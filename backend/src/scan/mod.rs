@@ -16,6 +16,7 @@ pub mod probes;
 pub mod registry;
 pub mod runner;
 pub mod scheduler;
+pub mod traffic;
 pub mod x509;
 
 use std::net::Ipv4Addr;
@@ -105,6 +106,8 @@ pub struct HostObs {
     pub mac: Option<String>,
     pub vendor: Option<String>,
     pub hostname: Option<String>,
+    /// Smoothed round-trip time reported by nmap (`<times srtt>`), in microseconds.
+    pub rtt_us: Option<u32>,
 }
 
 #[derive(Debug, Clone, Default)]

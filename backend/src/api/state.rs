@@ -54,6 +54,8 @@ pub struct StateResponse {
 pub struct Features {
     pub image_update_check: bool,
     pub docker_actions: bool,
+    pub traffic_capture: bool,
+    pub auth: bool,
 }
 
 pub async fn get_state(State(st): State<AppState>) -> AppResult<Json<StateResponse>> {
@@ -88,6 +90,8 @@ pub async fn get_state(State(st): State<AppState>) -> AppResult<Json<StateRespon
         features: Features {
             image_update_check: st.runner.image_checks_enabled().await,
             docker_actions: st.runner.docker_actions_enabled().await,
+            traffic_capture: st.runner.flags().await.traffic_capture,
+            auth: st.cfg.auth_enabled(),
         },
     }))
 }

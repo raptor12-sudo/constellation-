@@ -59,6 +59,7 @@ pub async fn put(
         .await?;
     *st.settings.write().await = new.clone();
     st.settings_changed.notify_one();
+    st.runner.apply_traffic().await;
     st.store
         .log(&st.bus, "info", "system", "Réglages mis à jour")
         .await;
@@ -71,6 +72,7 @@ pub async fn reset(State(st): State<AppState>) -> AppResult<Json<SettingsRespons
     let env = st.cfg.env_settings.clone();
     *st.settings.write().await = env.clone();
     st.settings_changed.notify_one();
+    st.runner.apply_traffic().await;
     st.store
         .log(
             &st.bus,

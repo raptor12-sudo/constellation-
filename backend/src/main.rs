@@ -83,6 +83,7 @@ async fn main() -> anyhow::Result<()> {
         deep_delay,
     ));
 
+    state.runner.apply_traffic().await;
     let ticker = tokio::spawn(scheduler::alert_tick(state.runner.clone()));
     let runner = state.runner.clone();
     let app = api::router(state);

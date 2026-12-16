@@ -62,6 +62,7 @@ fn merge_neighbors(
                 mac: Some(n.mac),
                 vendor: None,
                 hostname: None,
+                rtt_us: None,
             });
             added += 1;
         }
@@ -94,6 +95,7 @@ fn merge_l2(
                 mac: Some(e.mac.clone()),
                 vendor: None,
                 hostname: e.name.clone(),
+                rtt_us: None,
             });
             added += 1;
         }
@@ -137,6 +139,8 @@ pub struct Runner {
     image_lock: tokio::sync::Mutex<()>,
     /// Containers with an action in progress, by (host key, name).
     acting: Mutex<HashSet<(String, String)>>,
+    /// Passive capture (tcpdump), when the feature is on.
+    pub traffic: super::traffic::Traffic,
 }
 
 impl Runner {
@@ -170,6 +174,7 @@ impl Runner {
             running: Mutex::new(HashSet::new()),
             tasks: Mutex::new(JoinSet::new()),
             local: Mutex::new(None),
+            traffic: super::traffic::Traffic::default(),
             detected: Mutex::new(detected),
             last_warnings: Mutex::new(Vec::new()),
             omada_last: Mutex::new(String::new()),
@@ -331,6 +336,7 @@ impl Runner {
         if let Ok(mut tasks) = self.tasks.lock() {
             tasks.abort_all();
         }
+        self.traffic.stop();
         let _ = self.store.with(|c| query::interrupt_stale_scans(c, now()));
     }
 
@@ -761,6 +767,62 @@ impl Runner {
         self.flags().await.docker_actions
     }
 
+    /// Starts or stops the traffic capture to match the settings.
+    pub async fn apply_traffic(&self) {
+        use super::traffic::Source;
+        if !self.flags().await.traffic_capture {
+            if self.traffic.running() {
+                self.traffic.stop();
+                self.store
+                    .log(&self.bus, "info", "traffic", "Capture du trafic arrêtée")
+                    .await;
+            }
+            return;
+        }
+        if self.traffic.running() {
+            return;
+        }
+        let source = if let Some(d) = &self.demo {
+            let hosts = d.lock().map(|d| d.traffic_hosts()).unwrap_or_default();
+            Source::Demo {
+                hosts,
+                gateway: Ipv4Addr::new(10, 10, 20, 1),
+            }
+        } else {
+            let iface = match &self.cfg.traffic_iface {
+                Some(i) => i.clone(),
+                None => netinfo::gather(&self.cfg.exclude_ifaces, self.cfg.min_auto_prefix)
+                    .await
+                    .ok()
+                    .and_then(|d| {
+                        let gw = d.local.gateway;
+                        d.local
+                            .ifaces
+                            .iter()
+                            .find(|i| {
+                                gw.is_some_and(|g| {
+                                    Ipv4Net::new(i.ip, i.prefix)
+                                        .map(|n| n.contains(&g))
+                                        .unwrap_or(false)
+                                })
+                            })
+                            .or_else(|| d.local.ifaces.first())
+                            .map(|i| i.name.clone())
+                    })
+                    .unwrap_or_else(|| "any".into()),
+            };
+            Source::Tcpdump { iface }
+        };
+        let label = match &source {
+            Source::Tcpdump { iface } => {
+                format!("Capture du trafic démarrée sur {iface} (tcpdump)")
+            }
+            Source::Demo { .. } => "Capture du trafic simulée démarrée (démo)".into(),
+        };
+        self.traffic.start(source);
+        self.store.log(&self.bus, "info", "traffic", label).await;
+    }
+
     /// Features as currently set (settings, else environment).
     pub async fn flags(&self) -> crate::config::FeatureFlags {
         self.settings.read().await.flags(&self.cfg)
@@ -1125,6 +1187,7 @@ mod neighbor_tests {
             mac: None,
             vendor: None,
             hostname: None,
+            rtt_us: None,
         }];
         let n = |ip: &str, alive| Neighbor {
             ip: ip.parse().unwrap(),

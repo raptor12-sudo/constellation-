@@ -59,6 +59,7 @@ mod tests {
             mac: mac.map(String::from),
             vendor: None,
             hostname: None,
+            rtt_us: None,
         }
     }
 

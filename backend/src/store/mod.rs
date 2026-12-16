@@ -6,6 +6,7 @@
 pub mod alerts;
 pub mod images;
 pub mod ingest;
+pub mod monitor;
 pub mod observe;
 pub mod query;
 pub mod schema;

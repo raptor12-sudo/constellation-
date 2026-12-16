@@ -19,6 +19,7 @@ pub struct NmapHost {
     pub hostname: Option<String>,
     pub ports: Vec<Port>,
     pub os: Option<OsGuess>,
+    pub rtt_us: Option<u32>,
 }
 
 impl NmapHost {
@@ -28,6 +29,7 @@ impl NmapHost {
             mac: self.mac.clone(),
             vendor: self.vendor.clone(),
             hostname: self.hostname.clone(),
+            rtt_us: self.rtt_us,
         })
     }
 
@@ -153,6 +155,13 @@ pub fn parse(xml: &str) -> anyhow::Result<NmapRun> {
                         }
                         _ => {}
                     },
+                    // srtt is in microseconds; nmap reports -1 when it has no estimate.
+                    "times" => {
+                        h.rtt_us = attr(e, "srtt")
+                            .and_then(|v| v.parse::<i64>().ok())
+                            .filter(|v| *v > 0)
+                            .and_then(|v| u32::try_from(v).ok());
+                    }
                     "hostname" => {
                         if h.hostname.is_none() {
                             h.hostname = attr(e, "name");

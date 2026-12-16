@@ -975,6 +975,7 @@ pub fn ingest_fast(
         "DELETE FROM device_events WHERE ts < ?1",
         [now - EVENT_RETENTION_DAYS * 86_400],
     )?;
+    super::monitor::record(&tx, &r.hosts, now)?;
     summary.online = after_online.len();
     summary.went_offline = before_online.difference(&after_online).count();
     summary.came_online = after_online
@@ -1553,6 +1554,7 @@ mod tests {
             mac: mac.map(String::from),
             vendor: None,
             hostname: None,
+            rtt_us: None,
         }
     }
 

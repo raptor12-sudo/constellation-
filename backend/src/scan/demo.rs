@@ -901,6 +901,16 @@ impl DemoNet {
         out
     }
 
+    /// Addresses of the simulated hosts that are up, for the simulated capture.
+    pub fn traffic_hosts(&self) -> Vec<Ipv4Addr> {
+        self.hosts
+            .iter()
+            .filter(|h| h.online)
+            .map(|h| Ipv4Addr::new(10, 10, 20, h.ip))
+            .chain(std::iter::once(SELF_IP))
+            .collect()
+    }
+
     /// Discovery: a few flaky devices change state, a new one shows up now and then.
     pub fn fast(&mut self) -> FastResult {
         self.ticks += 1;
@@ -915,21 +925,28 @@ impl DemoNet {
                 self.hosts.push(self.pool.remove(i));
             }
         }
+        // Simulated round-trip time: a stable base per host plus some jitter.
+        let jitter: Vec<u32> = (0..self.hosts.len())
+            .map(|_| (self.rng.next() % 900) as u32)
+            .collect();
         let hosts = self
             .hosts
             .iter()
-            .filter(|h| h.online)
-            .map(|h| HostObs {
+            .zip(jitter)
+            .filter(|(h, _)| h.online)
+            .map(|(h, j)| HostObs {
                 ip: Ipv4Addr::new(10, 10, 20, h.ip),
                 mac: Some(h.mac.to_string()),
                 vendor: Some(h.vendor.to_string()),
                 hostname: Some(h.hostname.to_string()),
+                rtt_us: Some(400 + (h.ip as u32 * 977) % 6000 + j + if h.flaky { 9000 } else { 0 }),
             })
             .chain(std::iter::once(HostObs {
                 ip: SELF_IP,
                 mac: None,
                 vendor: None,
                 hostname: None,
+                rtt_us: None,
             }))
             .collect();
         let l2 = self.l2();
@@ -957,6 +974,7 @@ impl DemoNet {
                         mac: Some(h.mac.into()),
                         vendor: Some(h.vendor.into()),
                         hostname: Some(h.hostname.into()),
+                        rtt_us: None,
                     },
                     ports: ports(h.ports),
                     os: h.os.map(|(n, f, a)| OsGuess {
@@ -978,6 +996,7 @@ impl DemoNet {
                         mac: None,
                         vendor: None,
                         hostname: None,
+                        rtt_us: None,
                     },
                     ports: ports(c.ports),
                     os: None,
