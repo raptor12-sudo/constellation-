@@ -1,4 +1,4 @@
-import type { UpdateStatus, MonitoringReport, ScanRow, TrafficReport, Alert, LogLine, NetworkPolicy, ScanType, Settings, SettingsResponse, StateSnapshot, DeviceEvent, Notes, ContainerAction } from './types';
+import type { NotifyConfig, NotifyKind, UpdateStatus, MonitoringReport, ScanRow, TrafficReport, Alert, LogLine, NetworkPolicy, ScanType, Settings, SettingsResponse, StateSnapshot, DeviceEvent, Notes, ContainerAction } from './types';
 
 const TOKEN_KEY = 'constellation.token';
 
@@ -87,6 +87,9 @@ export const api = {
   monitoring: (hours = 24) => request<MonitoringReport>('GET', `/api/monitoring?hours=${hours}`),
   traffic: () => request<TrafficReport>('GET', '/api/traffic'),
   resetTraffic: () => request<unknown>('POST', '/api/traffic/reset'),
+  notifications: () => request<NotifyConfig>('GET', '/api/notifications'),
+  saveNotifications: (c: NotifyConfig) => request<NotifyConfig>('PUT', '/api/notifications', c),
+  testNotification: (channel: NotifyKind, config: NotifyConfig) => request<null>('POST', '/api/notifications/test', { channel, config }),
   updateStatus: () => request<UpdateStatus>('GET', '/api/system/update'),
   checkUpdate: () => request<UpdateStatus>('POST', '/api/system/update/check'),
   applyUpdate: (kind: 'update' | 'rollback') => request<UpdateStatus>('POST', '/api/system/update/apply', { kind }),

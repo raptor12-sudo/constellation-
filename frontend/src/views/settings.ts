@@ -6,6 +6,7 @@ import { h, icon } from '../util/dom';
 import { toast } from './toast';
 import { pageHead } from './page-kit';
 import { createUpdateSection } from './update';
+import { createNotifySection } from './notify';
 
 /** Mirrors backend Config::validate / parse_subnet: IPv4 CIDR, prefix between /16 and /32. */
 export function validateCidr(raw: string): string | null {
@@ -46,6 +47,7 @@ export async function renderSettingsPage(root: HTMLElement, account: AccountInfo
   const body = h('div.settings-body');
   // Built once: it polls on its own while an update runs.
   const updateSec = createUpdateSection();
+  const notifySec = createNotifySection();
   let draft: Settings = structuredClone(data);
   const errors = new Map<string, string>();
 
@@ -264,7 +266,7 @@ export async function renderSettingsPage(root: HTMLElement, account: AccountInfo
       h('p', {}, 'Constellation a un seul compte, configuré par variables d’environnement : il n’y a pas encore de gestion de plusieurs utilisateurs ni de rôles.'),
       h('div.card', {}, accountRows),
     );
-    body.replaceChildren(updateSec, accountSec, features, subnets, sched, deep, display);
+    body.replaceChildren(updateSec, accountSec, notifySec, features, subnets, sched, deep, display);
     refreshValidity();
   }
 

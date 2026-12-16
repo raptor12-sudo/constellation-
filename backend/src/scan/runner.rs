@@ -452,6 +452,9 @@ impl Runner {
                         .await;
                     self.bus.publish(BusEvent::Alert(a.clone()));
                 }
+                for a in &ev.resolved {
+                    self.bus.publish(BusEvent::AlertResolved(a.clone()));
+                }
                 if ev.changed() {
                     self.bus.state_changed();
                 }

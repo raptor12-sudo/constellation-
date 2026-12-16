@@ -865,3 +865,46 @@ async fn update_from_the_interface_is_refused_in_demo() {
     .await;
     assert_eq!(st, StatusCode::CONFLICT);
 }
+
+#[tokio::test]
+async fn notification_settings_hide_tokens_and_demo_sends_nothing() {
+    let app = app();
+    let (st, n) = call(&app, "GET", "/api/notifications", None, None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(n["min_severity"], "warning");
+    assert_eq!(n["ntfy"]["enabled"], false);
+
+    // Invalid topic: refused with a French message.
+    let mut cfg = n.clone();
+    cfg["ntfy"]["enabled"] = json!(true);
+    cfg["ntfy"]["topic"] = json!("pas valide");
+    let (st, e) = call(&app, "PUT", "/api/notifications", Some(cfg.clone()), None).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert!(e["error"].as_str().unwrap().contains("sujet"), "{e}");
+
+    // Saved; the token never comes back.
+    cfg["ntfy"]["topic"] = json!("maison");
+    cfg["ntfy"]["token"] = json!("tk_secret");
+    let (st, saved) = call(&app, "PUT", "/api/notifications", Some(cfg), None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(saved["ntfy"]["token"].is_null());
+    assert_eq!(saved["ntfy"]["token_set"], true);
+    let (_, again) = call(&app, "GET", "/api/notifications", None, None).await;
+    assert_eq!(again["ntfy"]["token_set"], true);
+    assert!(!again.to_string().contains("tk_secret"));
+
+    // Saving the form as shown keeps the stored token.
+    let (_, kept) = call(&app, "PUT", "/api/notifications", Some(again.clone()), None).await;
+    assert_eq!(kept["ntfy"]["token_set"], true);
+
+    let (st, e) = call(
+        &app,
+        "POST",
+        "/api/notifications/test",
+        Some(json!({ "channel": "ntfy", "config": again })),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert!(e["error"].as_str().unwrap().contains("démo"), "{e}");
+}

@@ -298,6 +298,33 @@ lues automatiquement et affichées comme liens, en https si le routeur a du TLS 
 
 ---
 
+### 🔔 Notifications (ntfy, Gotify, webhook)
+
+Réglages → Notifications envoie les alertes hors de l'interface. Rien ne part tant qu'aucun
+canal n'est activé, et le mode démo n'envoie jamais rien.
+
+- **ntfy** : serveur (`https://ntfy.sh` ou le vôtre), sujet, jeton facultatif. Sur ntfy.sh,
+  quiconque connaît le sujet peut le lire : choisissez un nom difficile à deviner.
+- **Gotify** : adresse du serveur et jeton d'une application.
+- **Webhook** : un `POST` JSON vers l'adresse de votre choix, avec un jeton Bearer facultatif :
+
+```json
+{ "source": "constellation", "event": "alert", "severity": "critical",
+  "title": "Critique : …", "message": "…", "text": "…", "content": "…",
+  "link": "http://pi.local:8080", "alerts": [ { "id": 12, "kind": "risky_port", … } ] }
+```
+
+`event` vaut `alert`, `resolved`, `summary` (plusieurs alertes dans le même message) ou `test`.
+`text` et `content` reprennent le titre et le message pour les services de discussion.
+
+On choisit le niveau envoyé (critiques, attention et critiques, toutes) et, au besoin, un
+message quand l'alerte se résout. Les alertes ouvertes à moins de 3 secondes d'intervalle
+partent dans un seul message. Le bouton **Tester** envoie un message avec le formulaire tel
+qu'il est, avant même d'enregistrer. Un envoi raté est noté au journal. Les jetons sont
+enregistrés dans la base et ne sont jamais renvoyés par l'API.
+
+---
+
 ## 🔐 Authentification
 
 Dès que `AUTH_PASSWORD` (ou `AUTH_PASSWORD_HASH`) est défini, toute l'API est protégée. Sans mot
@@ -460,6 +487,9 @@ demandent l'en-tête `Authorization: Bearer <jeton>`.
 - `GET    /api/monitoring?hours=` : disponibilité et latence par hôte (1 à 168 h)
 - `GET    /api/traffic` : statistiques de la capture (protocoles, services, machines, flux,
   derniers paquets) ; `POST /api/traffic/reset` : les remettre à zéro
+- `GET    /api/notifications`, `PUT /api/notifications` : canaux de notification (jetons masqués :
+  `token_set` ; à l'envoi, `token` absent ou `null` garde le jeton, `""` l'efface)
+- `POST   /api/notifications/test` : `{ "channel": "ntfy" | "gotify" | "webhook", "config": {…} }`
 - `GET    /api/system/update` : version installée, dernière version connue, notes, tâche en cours
 - `POST   /api/system/update/check` : chercher une nouvelle version sur github.com
 - `POST   /api/system/update/apply` : `{ "kind": "update" | "rollback" }` (202, ou 409 avec la raison)
@@ -558,7 +588,8 @@ curl -N "http://localhost:8080/api/events?token=$TOKEN"
 - [x] Nouveaux appareils à valider, réveil Wake-on-LAN, raccourcis (interface web, SSH)
 - [x] Export `~/.ssh/config`
 - [x] Centre d'alertes : machine critique injoignable, service arrêté, port sensible, appareil inconnu sur réseau critique, conflit d'IP, usurpation ARP de la passerelle
-- [x] Notifications du navigateur (rien ne sort de Constellation)
+- [x] Notifications du navigateur
+- [x] Alertes envoyées vers ntfy, Gotify ou un webhook (Réglages → Notifications)
 - [x] Détection des MAC privées et des équipements Proxy-ARP
 - [x] Couleurs de la carte selon les alertes réelles (avertissement, critique, sécurité)
 - [x] Certificats TLS : émetteur, noms (SAN), compte à rebours J-30 / J-7 / J-1 avec alertes

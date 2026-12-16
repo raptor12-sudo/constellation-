@@ -3,13 +3,13 @@
 //! live one, and resolves alerts whose condition is gone. No condition, no alert: alerts are
 //! never raised from a single noisy sample and close themselves.
 //!
-//! Alerts stay inside Constellation (journal, alert centre, browser notification): no external
-//! channel, per DECISIONS.md.
+//! Alerts show in the journal, the alert centre and the browser; `crate::notify` can also send
+//! them to ntfy, Gotify or a webhook when the user sets one up.
 
 use std::collections::{HashMap, HashSet};
 
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::ingest::event;
@@ -24,7 +24,7 @@ const SERVICE_DOWN_WINDOW: i64 = 7 * 86_400;
 /// A gateway MAC replacement stays visible this long.
 const GATEWAY_CHANGE_WINDOW: i64 = 86_400;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Severity {
     Info,
@@ -466,16 +466,16 @@ pub fn conditions(tx: &Transaction, now: i64, window: i64) -> rusqlite::Result<V
 
 // ---------------------------------------------------------------- engine
 
-/// Result of one evaluation: alerts that were opened (or escalated) and how many resolved.
+/// Result of one evaluation: alerts that were opened (or escalated), and those resolved.
 #[derive(Debug, Clone, Default)]
 pub struct Evaluation {
     pub opened: Vec<AlertDto>,
-    pub resolved: usize,
+    pub resolved: Vec<AlertDto>,
 }
 
 impl Evaluation {
     pub fn changed(&self) -> bool {
-        !self.opened.is_empty() || self.resolved > 0
+        !self.opened.is_empty() || !self.resolved.is_empty()
     }
 }
 
@@ -562,19 +562,22 @@ pub fn evaluate(conn: &mut Connection, now: i64, window: i64) -> anyhow::Result<
             "UPDATE alerts SET status = 'resolved', resolved_ts = ?2 WHERE id = ?1",
             params![id, now],
         )?;
+        let a = tx.query_row(
+            &format!("SELECT {ALERT_COLS} FROM alerts WHERE id = ?1"),
+            [id],
+            alert_row,
+        )?;
         if let Some(dev) = dev {
-            let title: String =
-                tx.query_row("SELECT title FROM alerts WHERE id = ?1", [id], |r| r.get(0))?;
             event(
                 &tx,
                 dev,
                 now,
                 "alert_resolved",
-                &format!("Résolu : {title}"),
+                &format!("Résolu : {}", a.title),
                 json!({ "alert": id }),
             )?;
         }
-        ev.resolved += 1;
+        ev.resolved.push(a);
     }
     tx.execute(
         "DELETE FROM alerts WHERE status = 'resolved' AND resolved_ts < ?1",
@@ -802,7 +805,7 @@ mod tests {
         // Back online: resolved, and the history says so.
         c.execute("UPDATE devices SET status = 'online' WHERE id = 'nas'", [])
             .unwrap();
-        assert_eq!(evaluate(&mut c, 1230, W).unwrap().resolved, 1);
+        assert_eq!(evaluate(&mut c, 1230, W).unwrap().resolved.len(), 1);
         assert!(live(&c).is_empty());
         let kinds: Vec<String> = c
             .prepare("SELECT kind FROM device_events WHERE device_id = 'nas' ORDER BY id")
@@ -838,7 +841,7 @@ mod tests {
         assert_eq!(ev.opened[0].device_id.as_deref(), Some("pc"));
         // B goes quiet for longer than the window: resolved.
         arp(&mut c, 2600, "10.0.0.30", "aa:00:00:00:00:01");
-        assert_eq!(evaluate(&mut c, 2600, W).unwrap().resolved, 1);
+        assert_eq!(evaluate(&mut c, 2600, W).unwrap().resolved.len(), 1);
     }
 
     #[test]
@@ -904,7 +907,7 @@ mod tests {
         // Closed again: resolved.
         c.execute("UPDATE devices SET ports = '[]' WHERE id = 'srv'", [])
             .unwrap();
-        assert_eq!(evaluate(&mut c, 1100, W).unwrap().resolved, 1);
+        assert_eq!(evaluate(&mut c, 1100, W).unwrap().resolved.len(), 1);
     }
 
     #[test]
@@ -932,7 +935,7 @@ mod tests {
             [],
         )
         .unwrap();
-        assert_eq!(evaluate(&mut c, 1100, W).unwrap().resolved, 1);
+        assert_eq!(evaluate(&mut c, 1100, W).unwrap().resolved.len(), 1);
     }
 
     #[test]
@@ -959,7 +962,7 @@ mod tests {
         assert_eq!(counts(&c).unwrap().unread, 0);
         assert_eq!(counts(&c).unwrap().warning, 1);
         annotate(&c, "rogue", false, true);
-        assert_eq!(evaluate(&mut c, 1100, W).unwrap().resolved, 1);
+        assert_eq!(evaluate(&mut c, 1100, W).unwrap().resolved.len(), 1);
     }
 
     #[test]
@@ -1012,6 +1015,6 @@ mod tests {
             [expired + 90 * day],
         )
         .unwrap();
-        assert_eq!(at(&mut c, expired + 10).resolved, 1);
+        assert_eq!(at(&mut c, expired + 10).resolved.len(), 1);
     }
 }

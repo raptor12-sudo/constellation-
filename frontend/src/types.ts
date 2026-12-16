@@ -327,3 +327,23 @@ export interface UpdateStatus {
   repo: string;
   demo: boolean;
 }
+
+export interface NotifyChannel {
+  enabled: boolean;
+  url: string;
+  topic: string;
+  /** Input only: absent keeps the stored token, "" removes it. */
+  token?: string | null;
+  token_set: boolean;
+}
+
+export interface NotifyConfig {
+  min_severity: Severity;
+  on_resolve: boolean;
+  link: string;
+  ntfy: NotifyChannel;
+  gotify: NotifyChannel;
+  webhook: NotifyChannel;
+}
+
+export type NotifyKind = 'ntfy' | 'gotify' | 'webhook';

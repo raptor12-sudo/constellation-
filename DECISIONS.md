@@ -556,3 +556,24 @@ outbound call.
   Generic look with our own name and logo; no third-party branding. First launch follows the
   system theme.
 
+## Alert notifications: ntfy, Gotify, webhook (2026-12-16)
+
+- **This revises "alerts stay inside Constellation".** Sending alerts out is the most requested
+  thing for a monitoring tool, and it remains opt-in: nothing is sent until the user enables a
+  channel and gives its address, and demo mode never sends. These are the only outbound calls
+  besides the image and release checks, and they go only where the user pointed them.
+- **Three channels, fixed.** ntfy (JSON publishing to the server root, so titles can be UTF-8),
+  Gotify (`/message` with `X-Gotify-Key`) and a generic JSON webhook. The webhook also fills
+  `text` and `content`, read by common chat services, instead of adding one integration per
+  service.
+- **Grouping.** The notifier follows the event bus (`Alert`, and the new `AlertResolved` that
+  browsers do not receive). Alerts within 3 s of the first one go in one message; a scan that
+  opens ten alerts sends one summary. Sending happens in a spawned task so slow servers do not
+  make the bus lag.
+- **Secrets.** The configuration lives in the settings table under `notify.config`, apart from
+  the general settings (so "reset to environment values" does not wipe it). Tokens are never
+  returned: the API sends `token_set`; on input, a missing or null token keeps the stored one and
+  "" removes it. Error messages drop the URL (`reqwest::Error::without_url`), since webhook
+  URLs often carry a secret. Without `AUTH_PASSWORD` anyone on the LAN can still read the
+  webhook URL in the settings, as with the rest of the interface.
+

@@ -3,6 +3,16 @@
 Chaque version publiée a sa section. `sudo constellation-update` affiche les sections des
 versions installées par la mise à jour.
 
+## 0.15.0
+
+- **Notifications** (Réglages → Notifications) : les alertes partent vers **ntfy** (application
+  pour téléphone, ntfy.sh ou votre serveur), **Gotify** ou un **webhook** JSON (Home Assistant,
+  n8n, Node-RED, services de discussion…). Choix du niveau envoyé, message facultatif quand une
+  alerte se résout, lien vers votre Constellation. Les alertes rapprochées partent dans un seul
+  message, un bouton Tester vérifie chaque canal. Les jetons ne sont jamais réaffichés.
+  Rien n'est envoyé tant qu'aucun canal n'est activé.
+- Page Alertes : bouton « Téléphone et webhooks » vers ces réglages.
+
 ## 0.14.0
 
 - **Mise à jour depuis l'interface** (Réglages → Mise à jour) : version installée et ses

@@ -6,6 +6,7 @@ pub mod classify;
 pub mod config;
 pub mod error;
 pub mod events;
+pub mod notify;
 pub mod observe;
 pub mod scan;
 pub mod store;
@@ -66,6 +67,7 @@ pub fn build_state(
         cfg.demo,
         cfg.auth_enabled(),
     ));
+    let notifier = Arc::new(notify::Notifier::new(&store, cfg.demo)?);
     Ok(AppState {
         cfg,
         store,
@@ -73,6 +75,7 @@ pub fn build_state(
         auth: Arc::new(auth),
         runner,
         updater,
+        notifier,
         settings,
         settings_changed: Arc::new(Notify::new()),
     })

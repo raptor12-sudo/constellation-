@@ -1,4 +1,4 @@
-import { Bell, BellOff, Check, CircleAlert, History, Info, ShieldAlert, TriangleAlert } from 'lucide';
+import { Bell, BellOff, Check, CircleAlert, History, Info, Send, ShieldAlert, TriangleAlert } from 'lucide';
 import { api, ApiError } from '../api';
 import { deviceById, state, subscribe } from '../state';
 import type { Alert, Net, Severity } from '../types';
@@ -113,12 +113,22 @@ export function createAlertsView(openDevice: (id: string) => void): HTMLElement 
   const counts = h('div.alert-counts');
   const notifyBtn = h('button.btn');
   const historyBtn = h('button.btn', { 'aria-pressed': 'false' }, icon(History), 'Historique');
+  const channelsBtn = h(
+    'a.btn',
+    {
+      href: '#/settings',
+      title: 'Envoyer les alertes vers ntfy, Gotify ou un webhook',
+      onclick: () => window.setTimeout(() => document.getElementById('notifications')?.scrollIntoView({ block: 'start' }), 400),
+    },
+    icon(Send),
+    'Téléphone et webhooks',
+  );
   const policies = h('tbody');
 
   const renderNotify = (): void => {
     const on = notifyEnabled();
     notifyBtn.hidden = !notifySupported();
-    setChildren(notifyBtn, icon(on ? Bell : BellOff), on ? 'Notifications activées' : 'Activer les notifications');
+    setChildren(notifyBtn, icon(on ? Bell : BellOff), on ? 'Navigateur : notifications activées' : 'Notifications du navigateur');
     notifyBtn.setAttribute('aria-pressed', String(on));
   };
   notifyBtn.addEventListener('click', () => {
@@ -142,7 +152,7 @@ export function createAlertsView(openDevice: (id: string) => void): HTMLElement 
     h(
       'div.alerts-page',
       {},
-      h('div.alerts-head', {}, h('div', {}, h('h2', {}, 'Alertes'), counts), h('span.spacer'), historyBtn, notifyBtn),
+      h('div.alerts-head', {}, h('div', {}, h('h2', {}, 'Alertes'), counts), h('span.spacer'), historyBtn, notifyBtn, channelsBtn),
       list,
       h(
         'div.alerts-grid',

@@ -721,3 +721,13 @@ table.data td.num { text-align: right; font-variant-numeric: tabular-nums; }
 .notes ul { margin: 0; padding-left: 1.2em; display: grid; gap: 6px; }
 .notes p { margin: 0 0 6px; }
 .notes code { font-family: var(--font-family-mono); font-size: 0.92em; padding: 1px 4px; border-radius: 4px; background: var(--color-bg-hover); }
+
+/* Settings → Notifications */
+.notify-section > .card + .card { margin-top: var(--space-2); }
+.notify-channel { margin-top: var(--space-2); }
+.notify-fields { display: grid; gap: var(--space-3); padding: 0 var(--space-4) var(--space-4); }
+.notify-channel:not(.on) .notify-fields { opacity: 0.7; }
+.notify-field { display: grid; gap: 4px; font-size: var(--font-size-13); color: var(--color-text-muted); }
+.notify-field .input { font-family: var(--font-family-mono); }
+.notify-actions { display: flex; justify-content: flex-end; }
+.notify-save { display: flex; justify-content: flex-end; margin-top: var(--space-3); }

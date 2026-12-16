@@ -19,6 +19,7 @@ fn to_event(ev: &BusEvent) -> Option<Event> {
         BusEvent::Log(l) => ("log", serde_json::to_value(l).ok()?),
         BusEvent::Scan(s) => ("scan", serde_json::to_value(s).ok()?),
         BusEvent::Alert(a) => ("alert", serde_json::to_value(a).ok()?),
+        BusEvent::AlertResolved(_) => return None,
     };
     Some(Event::default().event(name).data(data.to_string()))
 }

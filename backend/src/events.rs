@@ -37,6 +37,8 @@ pub enum BusEvent {
     Scan(ScanEvent),
     /// An alert was opened or escalated (browser notification).
     Alert(crate::store::alerts::AlertDto),
+    /// An alert resolved itself (for notifications; not sent to browsers).
+    AlertResolved(crate::store::alerts::AlertDto),
 }
 
 /// Broadcast bus + monotonically increasing state version.

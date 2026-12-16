@@ -91,6 +91,12 @@ async fn main() -> anyhow::Result<()> {
         state.cfg.clone(),
         state.bus.clone(),
     ));
+    let notifier = tokio::spawn(
+        state
+            .notifier
+            .clone()
+            .run(state.store.clone(), state.bus.clone()),
+    );
     let ticker = tokio::spawn(scheduler::alert_tick(state.runner.clone()));
     let runner = state.runner.clone();
     let app = api::router(state);
@@ -108,6 +114,7 @@ async fn main() -> anyhow::Result<()> {
     tracing::info!("shutting down");
     sched.abort();
     checker.abort();
+    notifier.abort();
     ticker.abort();
     runner.shutdown();
     store.checkpoint();
