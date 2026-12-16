@@ -12,6 +12,11 @@ versions installées par la mise à jour.
   message, un bouton Tester vérifie chaque canal. Les jetons ne sont jamais réaffichés.
   Rien n'est envoyé tant qu'aucun canal n'est activé.
 - Page Alertes : bouton « Téléphone et webhooks » vers ces réglages.
+- **Image Docker** pour amd64 et arm64 : `ghcr.io/raptor12-sudo/constellation` et un
+  `docker-compose.yml` prêt à l'emploi (réseau de l'hôte, lecture seule, deux capacités
+  seulement). Dans Docker, Réglages → Mise à jour donne la commande
+  `docker compose pull && docker compose up -d`.
+- Les journaux n'ont plus de codes couleur hors d'un terminal (`docker logs`, journalctl).
 
 ## 0.14.0
 
