@@ -187,7 +187,17 @@ impl Config {
             })
             .unwrap_or_default();
 
+        // The demo has nothing to protect and makes no outbound call: its features default on.
+        let demo = boolean(get("DEMO"), "DEMO", false)?;
+        let lan_discovery = boolean(get("LAN_DISCOVERY"), "LAN_DISCOVERY", true)?;
+        let image_update_check = boolean(get("IMAGE_UPDATE_CHECK"), "IMAGE_UPDATE_CHECK", demo)?;
+        let docker_actions = boolean(get("DOCKER_ACTIONS"), "DOCKER_ACTIONS", demo)?;
         let env_settings = Settings {
+            features: Some(FeatureFlags {
+                lan_discovery,
+                image_update_check,
+                docker_actions,
+            }),
             subnets,
             intervals: Triple {
                 fast: num(get("FASTSCAN_INTERVAL"), "FASTSCAN_INTERVAL", 300)?,
@@ -234,10 +244,10 @@ impl Config {
                 .map(|s| s.split_whitespace().map(str::to_string).collect()),
             docker_hosts: docker_hosts(&get)?,
             stale_days: num(get("STALE_DAYS"), "STALE_DAYS", 7)?,
-            demo: boolean(get("DEMO"), "DEMO", false)?,
-            lan_discovery: boolean(get("LAN_DISCOVERY"), "LAN_DISCOVERY", true)?,
-            image_update_check: boolean(get("IMAGE_UPDATE_CHECK"), "IMAGE_UPDATE_CHECK", false)?,
-            docker_actions: boolean(get("DOCKER_ACTIONS"), "DOCKER_ACTIONS", false)?,
+            demo,
+            lan_discovery,
+            image_update_check,
+            docker_actions,
             env_settings,
         })
     }
@@ -265,6 +275,32 @@ pub struct Settings {
     pub enabled: Triple<bool>,
     pub deep_top_ports: u32,
     pub deep_containers: bool,
+    /// Optional features. `None` in settings saved before they existed: the environment's
+    /// values apply (see `initial_settings`).
+    #[serde(default)]
+    pub features: Option<FeatureFlags>,
+}
+
+/// Features the UI can turn on and off (the environment gives their initial values).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FeatureFlags {
+    /// mDNS / SSDP after each fast scan (`LAN_DISCOVERY`).
+    pub lan_discovery: bool,
+    /// Registry digest check after each Docker scan (`IMAGE_UPDATE_CHECK`).
+    pub image_update_check: bool,
+    /// Start / stop / restart / update containers (`DOCKER_ACTIONS`).
+    pub docker_actions: bool,
+}
+
+impl Settings {
+    /// Effective features (environment values when none were saved).
+    pub fn flags(&self, cfg: &Config) -> FeatureFlags {
+        self.features.unwrap_or(FeatureFlags {
+            lan_discovery: cfg.lan_discovery,
+            image_update_check: cfg.image_update_check,
+            docker_actions: cfg.docker_actions,
+        })
+    }
 }
 
 pub const MAX_SUBNETS: usize = 16;

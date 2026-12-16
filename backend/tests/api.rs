@@ -318,6 +318,20 @@ async fn settings_validation_persistence_and_reset() {
     assert_eq!(v["subnets"], json!(["10.10.20.0/24", "10.10.40.0/24"]));
     let (_, s) = call(&app, "GET", "/api/state", None, None).await;
     assert_eq!(s["settings"]["intervals"]["fast"], 120);
+    // Settings saved without features keep the environment's (on in demo).
+    assert_eq!(s["features"]["docker_actions"], true);
+
+    // Features can be turned off from the settings.
+    let mut off = body.clone();
+    off["features"] =
+        json!({ "lan_discovery": true, "image_update_check": false, "docker_actions": false });
+    let (st, _) = call(&app, "PUT", "/api/settings", Some(off), None).await;
+    assert_eq!(st, StatusCode::OK);
+    let (_, s) = call(&app, "GET", "/api/state", None, None).await;
+    assert_eq!(s["features"]["docker_actions"], false);
+    assert_eq!(s["features"]["image_update_check"], false);
+    let (st, _) = call(&app, "POST", "/api/images/check", None, None).await;
+    assert_eq!(st, StatusCode::CONFLICT);
 
     for (field, value) in [
         ("subnets", json!(["10.0.0.0/8"])),

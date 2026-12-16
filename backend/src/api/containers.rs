@@ -119,15 +119,15 @@ pub async fn action(
         .call(move |c| query::get_device(c, &id))
         .await?
         .ok_or(AppError::NotFound)?;
-    st.runner.container_action(&dev, body.action)?;
+    st.runner.container_action(&dev, body.action).await?;
     Ok(StatusCode::ACCEPTED)
 }
 
 /// Checks every image in use against its registry now (cached results ignored).
 pub async fn check_images(State(st): State<AppState>) -> AppResult<Json<serde_json::Value>> {
-    if !st.runner.image_checks_enabled() {
+    if !st.runner.image_checks_enabled().await {
         return Err(AppError::Conflict(
-            "vérification des mises à jour désactivée (IMAGE_UPDATE_CHECK=false)".into(),
+            "vérification des mises à jour désactivée (Réglages → Fonctionnalités)".into(),
         ));
     }
     let checked = st.runner.check_images(true).await?;

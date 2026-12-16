@@ -556,7 +556,7 @@ impl Runner {
         {
             tracing::error!("cannot record ARP observations: {e}");
         }
-        if self.cfg.lan_discovery {
+        if self.flags().await.lan_discovery {
             self.discover_announcements(&ifaces, &scope).await;
         }
         self.record_listeners().await;
@@ -757,20 +757,25 @@ impl Runner {
     }
 
     /// Container actions are allowed with `DOCKER_ACTIONS` (always in demo: simulated).
-    pub fn docker_actions_enabled(&self) -> bool {
-        self.demo.is_some() || self.cfg.docker_actions
+    pub async fn docker_actions_enabled(&self) -> bool {
+        self.flags().await.docker_actions
+    }
+
+    /// Features as currently set (settings, else environment).
+    pub async fn flags(&self) -> crate::config::FeatureFlags {
+        self.settings.read().await.flags(&self.cfg)
     }
 
     /// Runs `action` on a container in the background; the outcome goes to the journal and a
     /// Docker scan follows so the map shows the new state.
-    pub fn container_action(
+    pub async fn container_action(
         self: &Arc<Self>,
         dev: &query::DeviceDto,
         action: docker_actions::Action,
     ) -> AppResult<()> {
-        if !self.docker_actions_enabled() {
+        if !self.docker_actions_enabled().await {
             return Err(AppError::Conflict(
-                "actions sur les conteneurs désactivées (DOCKER_ACTIONS=false)".into(),
+                "actions sur les conteneurs désactivées (Réglages → Fonctionnalités)".into(),
             ));
         }
         if dev.kind != "container" {
@@ -892,8 +897,8 @@ impl Runner {
 
     /// Image update checks run when `IMAGE_UPDATE_CHECK` is on (always in demo: nothing leaves
     /// the process there).
-    pub fn image_checks_enabled(&self) -> bool {
-        self.demo.is_some() || self.cfg.image_update_check
+    pub async fn image_checks_enabled(&self) -> bool {
+        self.flags().await.image_update_check
     }
 
     /// Compares the digest of each image in use with its registry (HEAD of the manifest,
@@ -1051,7 +1056,7 @@ impl Runner {
         if !down.is_empty() {
             texts.push(format!("indisponible : {}", down.join(", ")));
         }
-        if self.image_checks_enabled() {
+        if self.image_checks_enabled().await {
             match self.check_images(false).await {
                 Ok(n) if n > 0 => texts.push(format!("{n} image(s) vérifiée(s)")),
                 Ok(_) => {}

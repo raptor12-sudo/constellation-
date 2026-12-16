@@ -27,7 +27,13 @@ use crate::{
 /// Saved settings win over the environment; invalid saved settings fall back to env.
 pub fn initial_settings(store: &Store, cfg: &Config) -> Settings {
     match store.with(|c| query::load_settings(c)) {
-        Ok(Some(s)) if s.validate().is_ok() => s,
+        Ok(Some(mut s)) if s.validate().is_ok() => {
+            // Saved before features were settings: keep the environment's.
+            if s.features.is_none() {
+                s.features = cfg.env_settings.features;
+            }
+            s
+        }
         Ok(Some(_)) => {
             tracing::warn!("saved settings are invalid, using environment values");
             cfg.env_settings.clone()

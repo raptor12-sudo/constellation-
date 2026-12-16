@@ -86,8 +86,8 @@ pub async fn get_state(State(st): State<AppState>) -> AppResult<Json<StateRespon
         settings,
         alerts,
         features: Features {
-            image_update_check: st.runner.image_checks_enabled(),
-            docker_actions: st.runner.docker_actions_enabled(),
+            image_update_check: st.runner.image_checks_enabled().await,
+            docker_actions: st.runner.docker_actions_enabled().await,
         },
     }))
 }
