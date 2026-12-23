@@ -140,7 +140,7 @@ export function createUpdateSection(): HTMLElement {
             {
               disabled: busy || running,
               onclick: async () => {
-                const yes = await confirmDialog('Revenir à la version précédente ?', 'Le binaire conservé lors de la dernière mise à jour est remis en place, puis Constellation redémarre.', 'Revenir en arrière', true);
+                const yes = await confirmDialog('Revenir à la version précédente ?', 'Le binaire conservé lors de la dernière mise à jour est remis en place, puis Constellation redémarre. Si le format de la base a changé depuis, la base sauvegardée avant la mise à jour est restaurée : tout ce qui a été enregistré depuis (appareils, notes, historique, réglages) n’y figurera pas. La base actuelle est alors conservée dans le dossier « backups » des données, sans être fusionnée.', 'Revenir en arrière', true);
                 if (yes) void action(() => api.applyUpdate('rollback'), 'Retour en arrière lancé');
               },
             },

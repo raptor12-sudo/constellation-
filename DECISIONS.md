@@ -597,6 +597,25 @@ outbound call.
   with the job token (`packages: write`).
 
 
+## Updater: database backup and restore (2026-12-23)
+
+- **Stop, copy, swap, start.** `update.sh` copies the database (and a leftover WAL) only while the
+  service is stopped, to `DATA_DIR/backups/previous.db` (0600), paired with
+  `constellation.previous`. A lock prevents two runs at once. Free space is checked before the stop,
+  and any exit after it, signals included, starts the service again.
+- **Schema of the previous binary.** It is read from the backup, not from the binary: that binary had
+  migrated the database when it started, so the backup's `user_version` is its own. The script reads
+  the 4 bytes at offset 60 of the SQLite header, so the Pi does not need the `sqlite3` command. With
+  a non-empty WAL the header may be out of date: the schema counts as unknown.
+- **Manual rollback** restores the backup only if the current schema is newer or unknown; otherwise
+  the current database is kept and nothing is lost. After a failed update the backup is always
+  restored. The replaced database is moved aside, never deleted at once: the last 2 for rollbacks,
+  the last 1 for failed updates (a nightly failure must not push out a rollback's copy).
+- **No terminal, no question.** The web interface has its own confirmation, so the script never waits
+  for input without a terminal; at a terminal, no answer within 60 s cancels.
+- **Tests**: `deploy/tests/update_test.sh`, with real SQLite files and fake system commands. It is
+  not in `deploy/pi/`, which is copied into the release archives.
+
 ## Shutdown with open streams (2026-12-23)
 
 - Event and container log streams never end by themselves, so the graceful shutdown waited for the

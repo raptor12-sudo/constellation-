@@ -1,0 +1,211 @@
+#!/usr/bin/env bash
+# Tests deploy/pi/update.sh in a temporary folder: real SQLite files, fake systemctl, curl, df...
+# Needs bash, sqlite3 and python3; no root, no systemd, no network. Usage: deploy/tests/update_test.sh
+set -euo pipefail
+SCRIPT="$(cd "$(dirname "$0")/../pi" && pwd)/update.sh"
+WORK="$(mktemp -d)"
+trap 'rm -rf "$WORK"' EXIT
+FAILED=0
+
+# ---- Fake commands. A "binary" is a text file: "<version> <latest schema it knows>".
+STUBS="$WORK/stubs"
+mkdir "$STUBS"
+stub() { { echo '#!/usr/bin/env bash'; cat; } >"$STUBS/$1"; chmod +x "$STUBS/$1"; }
+stub id <<<'echo 0'
+stub uname <<<'echo x86_64'
+stub sleep <<<':'
+stub sync <<<':'
+stub tcpdump <<<':'
+stub sha256sum <<<'cat >/dev/null'
+stub flock <<<'[ ! -e "$T/locked" ]'
+stub df <<'S'
+echo header
+echo "disk 0 0 $(cat "$T/free" 2>/dev/null || echo 99999999) 0% /"
+S
+stub systemctl <<'S'
+case "$1" in
+  stop) echo stop >>"$T/events"; [ ! -e "$T/fail-stop" ] || exit 1; rm -f "$T/running" ;;
+  is-active) [ -e "$T/running" ] ;;
+  start)
+    echo start >>"$T/events"; touch "$T/running"; rm -f "$T/answers"
+    read -r version schema <"$T/usr/local/bin/constellation"
+    [ "$version" != "$(cat "$T/broken" 2>/dev/null)" ] || exit 0
+    # Like the program: refuse a newer schema, else migrate and write.
+    have="$(sqlite3 "$DB" 'PRAGMA user_version')"
+    [ "$have" -le "$schema" ] || exit 0
+    sqlite3 "$DB" "PRAGMA user_version=$schema; INSERT INTO t VALUES ('written by $version')"
+    echo "$version" >"$T/answers" ;;
+esac
+S
+stub curl <<'S'
+url="${!#}"; out=""
+while [ $# -gt 0 ]; do [ "$1" = -o ] && out="$2"; shift; done
+case "$url" in
+  */api/health) echo "$url" >>"$T/health-urls"; [ -e "$T/running" ] && [ -e "$T/answers" ] && echo "{\"version\":\"$(cat "$T/answers")\"}" ;;
+  */releases/latest) echo "https://github.com/x/y/releases/tag/v2.0.0" ;;
+  *.tar.gz) cat "$T/asset.tar.gz" >"$out" ;;
+  *SHA256SUMS) echo "0  constellation-linux-amd64.tar.gz" >"$out" ;;
+esac
+S
+# cp and mv: no database may be touched while the service runs.
+for c in cp mv; do
+  stub "$c" <<S
+case "\$*" in *.db*)
+  [ ! -e "\$T/running" ] || echo "$c \$*" >>"\$T/violations"
+  if [ -e "\$T/fail-$c" ]; then exit 1; fi
+  if [ -e "\$T/term-on-$c" ]; then rm "\$T/term-on-$c"; kill -TERM "\$(cat "\$T/pid")"; fi ;;
+esac
+exec $(command -v $c) "\$@"
+S
+done
+
+# ---- Helpers
+sql() { sqlite3 "$1" "$2"; }
+rows() { sql "$1" "SELECT group_concat(v, ',') FROM t"; }
+version() { cut -d' ' -f1 "$T/usr/local/bin/constellation$1"; }
+mode() { python3 -c 'import os,sys; print(oct(os.stat(sys.argv[1]).st_mode & 0o777))' "$1"; }
+check() { # description expected actual
+  if [ "$2" = "$3" ]; then echo "  ok   $1"; else echo "  FAIL $1: expected [$2], got [$3]"; FAILED=1; fi
+}
+# setup NAME NEW_SCHEMA: 1.0.0 (schema 1) installed and running, 2.0.0 published.
+setup() {
+  echo "$1"
+  export T="$WORK/$1"
+  mkdir -p "$T/usr/local/bin" "$T/etc/systemd/system" "$T/run" "$T/data" "$T/pkg/constellation-linux-amd64"
+  export DB="$T/data/constellation.db"
+  sql "$DB" "PRAGMA journal_mode=WAL; CREATE TABLE t(v); INSERT INTO t VALUES ('old'); PRAGMA user_version=1" >/dev/null
+  chmod 0644 "$DB"
+  echo "1.0.0 1" >"$T/usr/local/bin/constellation"
+  printf 'DATA_DIR="%s"\n' "$T/data" >"$T/etc/constellation.env"
+  touch "$T/etc/systemd/system/constellation-update.timer" "$T/running"
+  echo 1.0.0 >"$T/answers"
+  sed -e "s#/usr/local#$T/usr/local#g" -e "s#/etc/#$T/etc/#g" -e "s#/run/#$T/run/#g" "$SCRIPT" >"$T/update.sh"
+  local pkg="$T/pkg/constellation-linux-amd64"
+  echo "2.0.0 $2" >"$pkg/constellation"
+  cp "$T/update.sh" "$pkg/update.sh"
+  touch "$pkg/constellation.service"
+  tar -C "$T/pkg" -czf "$T/asset.tar.gz" constellation-linux-amd64
+}
+# Runs the updater; stdin is open but silent, so waiting for input would hang.
+run() {
+  mkfifo "$T/stdin" 2>/dev/null || true
+  RC=0
+  PATH="$STUBS:$PATH" bash -c 'echo $$ >"$T/pid"; exec bash "$T/update.sh" "$@"' _ "$@" <>"$T/stdin" >"$T/out" 2>&1 || RC=$?
+}
+common() {
+  check "service running" yes "$([ -e "$T/running" ] && echo yes)"
+  check "no database touched while it runs" "" "$(cat "$T/violations" 2>/dev/null || true)"
+  check "no temporary file left" "" "$(find "$T/data" "$T/usr" -name '*.tmp*' -o -name '*.new' -o -name '*.rollback')"
+}
+aside() { ls "$T"/data/backups/"$1"-*.db 2>/dev/null | wc -l | tr -d ' '; }
+
+# ---- Update
+setup update 2; run
+check "exit code" 0 "$RC"
+check "new binary" 2.0.0 "$(version '')"
+check "backup content" old "$(rows "$T/data/backups/previous.db")"
+check "backup schema" 1 "$(sql "$T/data/backups/previous.db" 'PRAGMA user_version')"
+check "backup mode" 0o600 "$(mode "$T/data/backups/previous.db")"
+check "backup folder mode" 0o700 "$(mode "$T/data/backups")"
+common
+
+# ---- Rollback after a migration, without a terminal
+sql "$DB" "INSERT INTO t VALUES ('recent')"
+touch "$DB-shm"; run --rollback
+check "rollback: exit code" 0 "$RC"
+check "rollback: binary" 1.0.0 "$(version '')"
+check "rollback: database restored" "old,written by 1.0.0" "$(rows "$DB")"
+check "rollback: recent database kept" "old,written by 2.0.0,recent" "$(rows "$T"/data/backups/before-rollback-*.db)"
+check "rollback: data loss announced" yes "$(grep -q ATTENTION "$T/out" && echo yes)"
+common
+run --rollback
+check "forward again: binary" 2.0.0 "$(version '')"
+common
+
+setup rollback-same-schema 1; run; sql "$DB" "INSERT INTO t VALUES ('recent')"; run --rollback
+check "exit code" 0 "$RC"
+check "binary" 1.0.0 "$(version '')"
+check "nothing lost" "old,written by 2.0.0,recent,written by 1.0.0" "$(rows "$DB")"
+common
+
+setup rollback-stale-wal 2; run
+# A killed service: committed rows only in the WAL.
+sqlite3 "$DB" >/dev/null <<Q
+PRAGMA wal_autocheckpoint=0;
+INSERT INTO t VALUES ('in wal');
+.system cat "$DB" > "$T/k.db"; cat "$DB-wal" > "$T/k.db-wal"
+Q
+cat "$T/k.db" >"$DB"; cat "$T/k.db-wal" >"$DB-wal"; echo junk >"$DB-shm"
+rm "$T/running"; echo 1.0.0 >"$T/broken"; run --rollback
+check "old binary broken: exit code" 1 "$RC"
+check "old binary broken: back to the new one" 2.0.0 "$(version '')"
+check "old binary broken: database and WAL are back" "old,written by 2.0.0,in wal,written by 2.0.0" "$(rows "$DB")"
+check "old binary broken: backup is back" old "$(rows "$T/data/backups/previous.db")"
+common
+rm "$T/broken"; run --rollback
+check "WAL and shm removed" "old,written by 1.0.0" "$(rows "$DB")"
+common
+
+setup rollback-no-backup 2; run; rm "$T"/data/backups/*; run --rollback
+check "exit code" 1 "$RC"
+check "back to the new binary" 2.0.0 "$(version '')"
+check "nothing lost" "old,written by 2.0.0,written by 2.0.0" "$(rows "$DB")"
+common
+
+setup rollback-declined 2; run
+PATH="$STUBS:$PATH" python3 - "$T/update.sh" >"$T/out" 2>&1 <<'P' || true
+import os, pty, sys
+pid, fd = pty.fork()
+if pid == 0:
+    os.execvp("bash", ["bash", sys.argv[1], "--rollback"])
+out = b""
+while True:
+    try: data = os.read(fd, 1024)
+    except OSError: break
+    if not data: break
+    out += data
+    if b"[o/N]" in data: os.write(fd, b"n\n")
+os.waitpid(pid, 0)
+print(out.decode())
+P
+check "asked" yes "$(grep -q 'o/N' "$T/out" && echo yes)"
+check "binary unchanged" 2.0.0 "$(version '')"
+check "database unchanged" "old,written by 2.0.0,written by 2.0.0" "$(rows "$DB")"
+common
+
+# ---- Failed update
+setup update-broken 2; echo 2.0.0 >"$T/broken"; run
+check "exit code" 1 "$RC"
+check "old binary back" 1.0.0 "$(version '')"
+check "old database back" "old,written by 1.0.0" "$(rows "$DB")"
+check "failed database kept" 1 "$(aside failed-update)"
+common
+for i in 1 2 3; do
+  "$(command -v mv)" "$T"/data/backups/failed-update-*.db "$T/data/backups/failed-update-2000010$i-000000.db"; run
+done
+check "failed databases limited" 1 "$(aside failed-update)"
+
+setup rollback-limit 2; run
+for i in 1 2 3; do cat "$DB" >"$T/data/backups/before-rollback-2000010$i-000000.db"; done
+run --rollback
+check "kept databases limited" 2 "$(aside before-rollback)"
+
+# ---- Refused or interrupted updates
+refused() { # description
+  check "$1: exit code" yes "$([ "$RC" -ne 0 ] && echo yes)"
+  check "$1: binary unchanged" 1.0.0 "$(version '')"
+  common
+}
+setup stop-fails 2; touch "$T/fail-stop"; run; refused "stop fails"
+setup copy-fails 2; touch "$T/fail-cp"; run; refused "copy fails"
+check "no backup kept" no "$([ -e "$T/data/backups/previous.db" ] && echo yes || echo no)"
+setup disk-full 2; echo 100 >"$T/free"; run; refused "disk full"
+check "service never stopped" "" "$(cat "$T/events" 2>/dev/null || true)"
+setup locked 2; touch "$T/locked"; run; refused "already running"
+setup no-database 2; rm "$DB"*; run; refused "no database"
+setup interrupted 2; touch "$T/term-on-cp"; run; refused "SIGTERM after the stop"
+check "exit code" 143 "$RC"
+check "started again" "stop start" "$(tr '\n' ' ' <"$T/events" | sed 's/ $//')"
+
+[ "$FAILED" = 0 ] && echo "All updater tests passed."
+exit "$FAILED"

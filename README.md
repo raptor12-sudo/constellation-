@@ -146,7 +146,30 @@ journalctl -u constellation-update
 
 Un Pi installé avant la 0.2.0 reçoit le minuteur à sa première mise à jour manuelle.
 
+Avant de remplacer le programme, la mise à jour arrête le service et copie la base dans
+`/var/lib/constellation/backups/previous.db`. Si la nouvelle version ne répond pas, l'ancien
+programme et cette copie sont remis ensemble.
+
 `sudo constellation-update --rollback` remet la version précédente.
+
+> ⚠️ **Perte de données possible.** Si le format de la base a changé avec la mise à jour, l'ancienne
+> version ne sait plus la lire : `--rollback` restaure alors la copie faite avant la mise à jour, et
+> tout ce qui a été enregistré depuis n'y figure pas. La base récente est gardée dans `backups/`
+> (`before-rollback-<date>.db`, les 2 dernières), sans être fusionnée. Une confirmation est demandée
+> dans un terminal ; sans terminal, la commande continue sans attendre. Si le format n'a pas changé,
+> la base actuelle est conservée et rien n'est perdu.
+
+Après un retour en arrière, la mise à jour de nuit réinstalle la dernière version : mettez
+`AUTO_UPDATE=false` pour rester sur l'ancienne.
+
+La première mise à jour depuis la 0.15.0 ou une version antérieure est faite par l'ancien script,
+sans copie de la base. Faites-la avant, à la main :
+
+```bash
+sudo systemctl stop constellation
+sudo cp -a /var/lib/constellation /var/lib/constellation.avant-maj
+sudo systemctl start constellation
+```
 
 **Depuis l'interface** (0.14.0 et suivantes) : Réglages → Mise à jour. On y recherche une
 nouvelle version (github.com n'est contacté qu'à ce moment-là), on lit ses nouveautés, on
