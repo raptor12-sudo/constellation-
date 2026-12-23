@@ -66,12 +66,10 @@ Avant d'utiliser une API, **vérifie la documentation actuelle** sur docs.rs, cr
 |---|---|---|
 | `vite` | 8 | build |
 | `typescript` | dernière | typage |
-| `cytoscape` | 3.35 | rendu du graphe |
-| `cytoscape-fcose` | 2.2 | layout force-directed de qualité |
-| `lucide` | 1.x | icônes (les `IconNode` sont convertis en SVG data-URI pour les nœuds Cytoscape) |
-| `@fontsource-variable/inter`, `@fontsource/jetbrains-mono` | 5.x | polices auto-hébergées, aucun appel à Google Fonts |
+| `lucide` | 1.x | icônes |
+| `@fontsource-variable/ibm-plex-sans`, `@fontsource/ibm-plex-mono` | 5.x | polices auto-hébergées, aucun appel à Google Fonts |
 
-Pour Cytoscape, j'ai vérifié dans les sources de la 3.35.1 que ces propriétés de style existent : `underlay-color/-padding/-opacity/-shape/-fill`, `outline-width/-color/-offset/-opacity/-style`, `background-fill` (`solid | linear-gradient | radial-gradient`), `background-gradient-stop-colors/-positions/-direction`, `line-fill`, `line-gradient-stop-colors/-positions`, `text-outline-*`, `text-background-*`, `min-zoomed-font-size` et `ghost`. Utilise-les.
+La carte est en HTML et SVG, sans bibliothèque de graphe : voir « Network map as a tree » dans `DECISIONS.md`, qui remplace les passages de ce document sur Cytoscape.
 
 ---
 

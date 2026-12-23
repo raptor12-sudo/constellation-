@@ -8,7 +8,7 @@ approval at the end of each phase. Log every structural choice in `DECISIONS.md`
 
 ## Layout
 - `backend/` — Rust (edition 2024) single binary, embeds `frontend/dist` via `rust-embed`.
-- `frontend/` — Vite + TypeScript + Cytoscape, no framework.
+- `frontend/` — Vite + TypeScript, no framework.
 - `design/` — OpenPencil files, `tokens.json` (source of `frontend/src/styles/tokens.css`), PNG exports.
 
 ## Commands

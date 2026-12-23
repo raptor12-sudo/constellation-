@@ -32,9 +32,10 @@ tranquillement sur un **Raspberry Pi**.
   une analyse de sécurité ; les conteneurs d'un même projet compose sont regroupés en un nœud.
 - 📶 **Omada** *(facultatif)* : avec un contrôleur TP-Link Omada, chaque appareil sait sur quel
   switch et quel port il est branché, ou sur quel point d'accès, SSID et avec quel signal.
-- 🗺️ **Les dessine** sur une carte, en vue **organique** ou en vue **topologie** (Internet →
-  passerelle → switchs → points d'accès → clients), et dans un **tableau** triable, filtrable
-  et exportable en CSV ou JSON.
+- 🗺️ **Les dessine** sur une carte en arbre (passerelle → switchs et ports → points d'accès →
+  clients), où une panne et ce qu'elle coupe se voient d'un coup d'œil, et dans un **tableau**
+  triable, filtrable et exportable en CSV ou JSON. Ce dont le branchement est inconnu est rangé
+  à part, jamais deviné.
 - ⚡ **Vit en direct** : nouvelle machine, appareil qui disparaît, scan qui progresse… tout
   arrive dans le navigateur sans recharger la page.
 - 🏠 **Reste chez vous** : le programme ne fait aucun appel vers Internet, aucune télémétrie,
@@ -357,8 +358,8 @@ Créez dans le contrôleur un compte en **lecture seule** (rôle *Viewer*) rése
 - `OMADA_USERNAME`, `OMADA_PASSWORD` : le compte en lecture seule
 - `OMADA_INSECURE_TLS` : accepter le certificat auto-signé du contrôleur *(défaut : `true`)*
 
-Sans contrôleur, la vue topologie se construit avec ce que voit le scan : Internet, la
-passerelle, les sous-réseaux et leurs appareils.
+Sans contrôleur, la carte reste utile : les appareils sont rangés par sous-réseau et par type, sans
+deviner leur branchement.
 
 **Mise à jour**
 
@@ -465,7 +466,7 @@ de passe, l'interface affiche un bandeau d'avertissement permanent.
 - ⏱️ **Planificateur** : un minuteur par type de scan, modifiable à chaud depuis les réglages.
 - 🔴 **Temps réel** : un flux **SSE** (`/api/events`) pousse les changements d'état, les lignes
   du journal et la progression des scans.
-- 🎨 **Frontend** : TypeScript sans framework, Vite, **Cytoscape.js** pour la carte, icônes
+- 🎨 **Frontend** : TypeScript sans framework, Vite, carte en HTML et SVG, icônes
   Lucide, polices auto-hébergées. Thème clair par défaut, thème sombre en un clic.
 
 ---
@@ -483,9 +484,9 @@ constellation/
 │   │   ├── classify.rs      # devine le type d'appareil
 │   │   └── config.rs        # variables d'environnement
 │   └── tests/               # tests d'intégration + fixtures XML nmap
-├── frontend/                # Vite + TypeScript + Cytoscape
+├── frontend/                # Vite + TypeScript, sans framework
 │   └── src/
-│       ├── graph/           # carte : style, disposition, effets
+│       ├── graph/           # modèle de liens de la carte, icônes
 │       ├── views/           # barre du haut, tableau, fiche, journal, réglages…
 │       ├── styles/          # tokens.css (généré), composants, mise en page
 │       └── util/            # DOM, formats, thème
@@ -666,7 +667,7 @@ curl -N "http://localhost:8080/api/events?token=$TOKEN"
 - [x] Scan approfondi : ports, services, versions, système d'exploitation
 - [x] Classification automatique (passerelle, NAS, imprimante, caméra, TV…)
 - [x] Appareils à plusieurs interfaces
-- [x] Carte interactive (zoom, recherche, filtres, disposition mémorisée)
+- [x] Carte en arbre, lisible sans zoom : en panne, coupé, absent, nouveau ; branches repliables
 - [x] Tableau triable, filtrable, exportable en CSV / JSON
 - [x] Fiche détaillée de chaque appareil
 - [x] Temps réel par SSE, notification des nouveaux appareils
@@ -678,7 +679,7 @@ curl -N "http://localhost:8080/api/events?token=$TOKEN"
 - [x] Releases automatiques arm64 et x86_64 avec empreintes SHA-256
 - [x] Scanner Docker réel (conteneurs, réseaux, IP par réseau) et analyse de sécurité
 - [x] Conteneurs regroupés par projet compose, détaillables à la demande
-- [x] Vue topologie façon Omada (Internet → passerelle → switchs → points d'accès → clients)
+- [x] Branchements par switch et port (passerelle → switchs → points d'accès → clients)
 - [x] Connecteur Omada : port du switch, point d'accès, SSID, signal, VLAN
 - [x] Mise à jour automatique chaque nuit avec retour arrière
 - [x] Notes, responsable, étiquettes, machines critiques
@@ -718,8 +719,9 @@ curl -N "http://localhost:8080/api/events?token=$TOKEN"
 - `DEMO=true` suffit pour travailler sur l'interface : pas besoin de nmap ni d'un vrai réseau.
 - Les couleurs viennent de `design/tokens.json` ; `tokens.css` est **généré** au build, ne le
   modifiez pas à la main.
-- La disposition de la carte est mémorisée dans le navigateur ; le bouton ↻ la recalcule.
-- Raccourcis clavier : `/` pour chercher, `Échap` pour fermer.
+- La carte ne connaît que des liens (`frontend/src/graph/links.ts`) : une autre source qu'Omada
+  s'ajoute comme une fonction de `SOURCES`.
+- Raccourcis clavier : `/` ou `Ctrl K` pour chercher, flèches pour parcourir la carte, `Échap` pour fermer.
 - Sans les droits root, nmap ne voit ni les MAC ni le système : le service tourne en root
   (c'est ce que fait le paquet Pi).
 

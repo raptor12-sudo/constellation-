@@ -649,9 +649,25 @@ outbound call.
 
 - **Overview** starts with what to deal with: findings and alerts merged, each problem once, one
   action per row.
-- **Docker is a layer of the map**, off by default and remembered in the browser. Phones show the
-  map as a tree by default, since the graph is not readable there without zooming.
+- **Docker is a layer of the map**, off by default and remembered in the browser.
 - **Colours**: a status colour is on an icon, never the only carrier of text, to keep AA contrast
   with the existing tokens.
 - **Global search** (Ctrl+K) works on the loaded state, without a new endpoint; `/` still filters the
   current page.
+
+## Network map as a tree (2026-12-23)
+
+- **HTML instead of a graph**: names stay readable without zooming, on a phone too, and the keyboard
+  and screen readers work. Cytoscape and fcose are removed (about 580 kB), with the organic and
+  topology views and the `f` and `r` shortcuts.
+- **Links do not depend on Omada**: `frontend/src/graph/links.ts` turns each source into links that
+  are certain or supposed. Another controller, or LLDP, is one more function in `SOURCES`.
+- **Down, cut, absent**: *down* is fixed equipment, a critical device or a container in error. *Cut*
+  needs a certain link, a parent that is down or cut, and a device that answered until then. Anything
+  else is *absent*. A supposed link is dashed and never used to deduce a cut.
+- **Unknown connections** go to a dashed zone per subnet, so the map is useful without a controller.
+- **Known limit**: Omada only lists connected clients and `apply_l2` clears the others, so with a
+  real controller a client that drops becomes absent in the zone, not cut. Keeping the last known
+  link of an offline device needs a backend change.
+- **Tabs replace the sidebar** on every page, to give the map the full width.
+- **IBM Plex Sans and Mono** (OFL-1.1, embedded) replace Inter and JetBrains Mono.
