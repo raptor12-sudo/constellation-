@@ -155,9 +155,10 @@ programme et cette copie sont remis ensemble.
 > ⚠️ **Perte de données possible.** Si le format de la base a changé avec la mise à jour, l'ancienne
 > version ne sait plus la lire : `--rollback` restaure alors la copie faite avant la mise à jour, et
 > tout ce qui a été enregistré depuis n'y figure pas. La base récente est gardée dans `backups/`
-> (`before-rollback-<date>.db`, les 2 dernières), sans être fusionnée. Une confirmation est demandée
+> (`before-rollback-<date>-<n>.db`, les 2 dernières), sans être fusionnée. Une confirmation est demandée
 > dans un terminal ; sans terminal, la commande continue sans attendre. Si le format n'a pas changé,
-> la base actuelle est conservée et rien n'est perdu.
+> la base actuelle est conservée et rien n'est perdu. S'il ne peut pas être lu (service tué en
+> pleine écriture), l'ancienne version est d'abord essayée avec la base actuelle.
 
 Après un retour en arrière, la mise à jour de nuit réinstalle la dernière version : mettez
 `AUTO_UPDATE=false` pour rester sur l'ancienne.

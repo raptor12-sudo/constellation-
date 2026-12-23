@@ -56,6 +56,9 @@ BIN=/usr/local/bin/constellation
 TMP="$(mktemp -d)"
 STOPPED=0
 cleanup() {
+  # Nothing may prevent the restart: neither a second signal nor a closed terminal.
+  set +e
+  trap '' INT TERM HUP PIPE
   rm -rf "$TMP"
   rm -f "$BIN.new" "$BIN.rollback" "$BACKUP.tmp" "$BACKUP.tmp-wal"
   if [ "$STOPPED" = 1 ]; then
@@ -64,7 +67,9 @@ cleanup() {
   fi
 }
 interruptible() { trap 'exit 130' INT; trap 'exit 143' TERM HUP; }
-uninterruptible() { trap '' INT TERM HUP; }
+# From the replacement of the binary to the verdict of the health check, nothing stops the script,
+# signal or failed command: it must end with a binary and a database that work together.
+uninterruptible() { trap '' INT TERM HUP PIPE; set +e; }
 
 stop_service() {
   STOPPED=1
@@ -76,13 +81,14 @@ stop_service() {
 # A failed start is not fatal here: the health check decides.
 start_service() { systemctl start constellation || true; STOPPED=0; }
 
-# Waits up to 30 s for version $1 (any version if empty) and prints the one that answers.
+# Waits about 30 s for version $1 (any version if empty) and prints the one that answers.
 wait_health() {
-  local now
+  local now end=$((SECONDS + 30))
   for _ in $(seq 1 15); do
     sleep 2
     now="$(health)"
     if [ -n "$now" ] && [ "$now" = "${1:-$now}" ]; then echo "$now"; return 0; fi
+    [ "$SECONDS" -lt "$end" ] || break
   done
   return 1
 }
@@ -111,12 +117,25 @@ check_space() {
   fi
 }
 
-# move_db FROM TO: database and WAL. The WAL goes first: a database never meets another one's.
+# move_db FROM TO: database and WAL. TO is removed first and the WAL moves first: a database never
+# meets the WAL of another one.
 move_db() {
-  rm -f "$2-wal" "$2-shm"
-  if [ -s "$1-wal" ]; then mv "$1-wal" "$2-wal"; fi
-  mv -f "$1" "$2"
+  rm -f "$2" "$2-wal" "$2-shm"
+  if [ -s "$1-wal" ]; then mv "$1-wal" "$2-wal" || return 1; fi
+  mv "$1" "$2" && return 0
+  if [ -f "$2-wal" ]; then mv "$2-wal" "$1-wal"; fi
+  return 1
 }
+
+# Copies the current database to $BACKUP, replacing the one of an older version.
+backup_db() {
+  echo "Sauvegarde de la base."
+  # Left by a power cut: a stale WAL here would corrupt the new copy.
+  rm -f "$BACKUP.tmp" "$BACKUP.tmp-wal"
+  (umask 077 && cp "$DB" "$BACKUP.tmp" && { [ ! -s "$DB-wal" ] || cp "$DB-wal" "$BACKUP.tmp-wal"; }) || return 1
+  sync
+}
+keep_backup() { move_db "$BACKUP.tmp" "$BACKUP"; }
 
 # Schema version of a database: PRAGMA user_version, a big-endian integer at offset 60 of the
 # file. Prints nothing if it cannot be trusted (not SQLite, or changes still in the WAL).
@@ -125,50 +144,67 @@ schema() {
   od -An -tu1 -j60 -N4 "$1" | awk 'NF == 4 { print (($1 * 256 + $2) * 256 + $3) * 256 + $4 }'
 }
 
-# Puts the backup in place of the current database, which is kept as $BACKUPS/<label>-<date>.db
-# (path in ASIDE). Only the <keep> most recent ones are kept. Renames only: needs no disk space.
+# Puts the backup in place of the current database, which is kept as $BACKUPS/<label>-<date>-<pid>.db
+# (path in ASIDE). Renames only: needs no disk space. On failure the current database stays.
 ASIDE=""
 restore_db() {
-  local label="$1" keep="$2" old
-  if [ -f "$DB" ]; then
-    ASIDE="$BACKUPS/$label-$(date +%Y%m%d-%H%M%S).db"
-    move_db "$DB" "$ASIDE"
-    chmod 0600 "$ASIDE"*
+  local to
+  to="$BACKUPS/$1-$(date +%Y%m%d-%H%M%S)-$$.db"
+  if [ -s "$DB-wal" ] || [ -s "$BACKUP-wal" ]; then
+    move_db "$DB" "$to" || return 1
+    move_db "$BACKUP" "$DB" || { move_db "$to" "$DB"; return 1; }
+  else
+    # The path never disappears: after a power cut the service would create an empty database.
+    ln "$DB" "$to" || return 1
+    rm -f "$DB-wal" "$DB-shm"
+    mv -f "$BACKUP" "$DB" || { rm -f "$to"; return 1; }
   fi
-  move_db "$BACKUP" "$DB"
-  # Dated names: the glob sorts them from the oldest to the newest.
-  set -- "$BACKUPS/$label"-*.db
-  while [ "$#" -gt "$keep" ]; do old="$1"; shift; rm -f "$old" "$old-wal"; done
+  ASIDE="$to"
+  chmod 0600 "$ASIDE"*
+}
+# prune LABEL KEEP: deletes the oldest databases set aside, never the one of this run (the clock of
+# a Pi may be late, so its name may not sort last).
+prune() {
+  local label="$1" keep="$2" f old=()
+  for f in "$BACKUPS/$label"-*.db; do
+    if [ "$f" = "$ASIDE" ]; then keep=$((keep - 1)); else old+=("$f"); fi
+  done
+  for ((i = 0; i < ${#old[@]} - keep; i++)); do rm -f "${old[i]}" "${old[i]}-wal"; done
 }
 
-# Back to the binary kept by the last update; the current one becomes the "previous".
+# Exchanges the current binary, already linked as $BIN.rollback, and the previous one.
 swap_binaries() {
-  mv -f "$BIN.new" "$BIN"
+  mv -f "$BIN.previous" "$BIN"
   mv -f "$BIN.rollback" "$BIN.previous"
-}
-prepare_swap() {
-  install -m 0755 "$BIN.previous" "$BIN.new"
-  install -m 0755 "$BIN" "$BIN.rollback"
 }
 
 if [ "$MODE" = "--rollback" ]; then
   if [ ! -f "$BIN.previous" ]; then echo "Aucune version précédente conservée." >&2; exit 1; fi
   FROM="$(health)"
-  prepare_swap
+  # Without a backup (older updater, or second rollback in a row), the current database is copied:
+  # it goes with the binary that becomes the "previous".
+  COPY=0
+  if [ -f "$DB" ] && [ ! -f "$BACKUP" ]; then
+    install -d -m 0700 "$BACKUPS"
+    check_space "$BACKUPS" "$DB" "$DB-wal"
+    COPY=1
+  fi
   stop_service
   # The previous binary refuses a database with a newer schema than its own. Its own is the one of
   # the backup: that binary had migrated and used this database until the update. With the same
-  # schema, the current database is kept and nothing is lost.
-  RESTORE=0
+  # schema, the current database is kept and nothing is lost. If a schema is unknown, the previous
+  # binary is tried on the current database first: it refuses it without changing it.
+  RESTORE=no
   if [ -f "$BACKUP" ]; then
     HAVE="$(schema "$DB")"; WANT="$(schema "$BACKUP")"
-    if [ -z "$HAVE" ] || [ -z "$WANT" ] || [ "$HAVE" -gt "$WANT" ]; then RESTORE=1; fi
-  else
-    echo "Aucune sauvegarde de la base : essai de la version précédente avec la base actuelle."
+    if [ -z "$HAVE" ] || [ -z "$WANT" ]; then RESTORE=maybe
+    elif [ "$HAVE" -gt "$WANT" ]; then RESTORE=yes; fi
   fi
-  if [ "$RESTORE" = 1 ]; then
-    echo "ATTENTION : la version précédente ne sait pas lire la base actuelle. La base sauvegardée le $(date -r "$BACKUP" '+%d/%m/%Y à %H:%M') sera restaurée."
-    echo "Tout ce qui a été enregistré depuis (appareils, notes, historique, réglages) n'y figurera pas. La base actuelle sera conservée dans $BACKUPS, sans être fusionnée."
+  if [ "$RESTORE" != no ]; then
+    SAVED="la base sauvegardée le $(date -r "$BACKUP" '+%d/%m/%Y à %H:%M')"
+    if [ "$RESTORE" = yes ]; then echo "ATTENTION : la version précédente ne sait pas lire la base actuelle ; $SAVED sera restaurée."
+    else echo "ATTENTION : si la version précédente ne sait pas lire la base actuelle, $SAVED sera restaurée."; fi
+    echo "Dans ce cas, tout ce qui a été enregistré depuis (appareils, notes, historique, réglages) n'y figurera pas. La base actuelle sera conservée dans $BACKUPS, sans être fusionnée."
     # Without a terminal (web interface, which has its own confirmation), never wait for input.
     if [ -t 0 ]; then
       ANSWER=""
@@ -176,24 +212,44 @@ if [ "$MODE" = "--rollback" ]; then
       case "$ANSWER" in o|O|oui|Oui|OUI) ;; *) echo "Retour en arrière annulé." >&2; exit 1 ;; esac
     fi
   fi
+  if [ "$COPY" = 1 ] && ! backup_db; then echo "La sauvegarde de la base a échoué : retour en arrière annulé." >&2; exit 1; fi
+  ln -f "$BIN" "$BIN.rollback"
   uninterruptible
-  if [ "$RESTORE" = 1 ]; then restore_db before-rollback 2; fi
+  if [ "$COPY" = 1 ]; then keep_backup || exit 1; fi
+  if [ "$RESTORE" = yes ] && ! restore_db before-rollback; then
+    echo "La restauration de la base a échoué : retour en arrière annulé." >&2
+    exit 1
+  fi
   swap_binaries
   start_service
-  interruptible
-  if NOW="$(wait_health)"; then
+  echo "Vérification (une minute au plus)…"
+  NOW="$(wait_health)"
+  if [ -z "$NOW" ] && [ "$RESTORE" = maybe ]; then
+    stop_service
+    restore_db before-rollback
+    start_service
+    NOW="$(wait_health)"
+  fi
+  if [ -n "$NOW" ]; then
     echo "Retour de ${FROM:-?} à $NOW."
     if [ -n "$ASIDE" ]; then echo "Base d'avant le retour en arrière : $ASIDE"; fi
+    prune before-rollback 2
     if [ "$(conf AUTO_UPDATE)" != "false" ]; then
       echo "La mise à jour automatique réinstallera la dernière version cette nuit. Pour rester sur $NOW : AUTO_UPDATE=false dans /etc/constellation.env."
     fi
     exit 0
   fi
   echo "La version précédente ne répond pas : remise de ${FROM:-la version actuelle}." >&2
-  prepare_swap
   stop_service
-  uninterruptible
-  if [ -n "$ASIDE" ]; then move_db "$DB" "$BACKUP"; move_db "$ASIDE" "$DB"; fi
+  if [ "$COPY" = 1 ]; then
+    # This copy goes with the binary that is put back; the other one may have migrated the database.
+    restore_db before-rollback
+    prune before-rollback 2
+  elif [ -n "$ASIDE" ]; then
+    move_db "$DB" "$BACKUP"
+    move_db "$ASIDE" "$DB"
+  fi
+  ln -f "$BIN" "$BIN.rollback"
   swap_binaries
   start_service
   exit 1
@@ -245,22 +301,28 @@ if [ ! -f "$DB" ] && [ "$MODE" != "--force" ]; then
   echo "Base introuvable ($DB) : mise à jour annulée, rien à sauvegarder. Vérifiez DATA_DIR dans /etc/constellation.env, ou relancez avec --force." >&2
   exit 1
 fi
-install -d -m 0700 "$BACKUPS"
-check_space "$BACKUPS" "$DB" "$DB-wal"
 install -m 0755 "$TMP/$ASSET/constellation" "$BIN.new"
-if [ -f "$BIN" ]; then install -m 0755 "$BIN" "$BIN.rollback"; fi
+# The same binary again (--force, or a service that did not answer): the previous binary and its
+# database are still the right way back, so they are left alone.
+SAME=0
+if cmp -s "$BIN.new" "$BIN"; then SAME=1; fi
+if [ "$SAME" = 0 ] && [ -f "$DB" ]; then
+  install -d -m 0700 "$BACKUPS"
+  check_space "$BACKUPS" "$DB" "$DB-wal"
+fi
 
 stop_service
-if [ -f "$DB" ]; then
-  echo "Sauvegarde de la base."
-  (umask 077; cp "$DB" "$BACKUP.tmp"; if [ -s "$DB-wal" ]; then cp "$DB-wal" "$BACKUP.tmp-wal"; fi)
-  sync
+if [ "$SAME" = 0 ] && [ -f "$DB" ] && ! backup_db; then
+  echo "La sauvegarde de la base a échoué : mise à jour annulée." >&2
+  exit 1
 fi
+if [ "$SAME" = 0 ] && [ -f "$BIN" ]; then ln -f "$BIN" "$BIN.rollback"; fi
 uninterruptible
-if [ -f "$BACKUP.tmp" ]; then move_db "$BACKUP.tmp" "$BACKUP"; else rm -f "$BACKUP" "$BACKUP-wal"; fi
-if [ -f "$BIN.rollback" ]; then mv -f "$BIN.rollback" "$BIN.previous"; fi
+if [ "$SAME" = 0 ]; then
+  if [ -f "$BACKUP.tmp" ]; then keep_backup || exit 1; else rm -f "$BACKUP" "$BACKUP-wal"; fi
+  if [ -f "$BIN.rollback" ]; then mv -f "$BIN.rollback" "$BIN.previous"; fi
+fi
 mv -f "$BIN.new" "$BIN"
-interruptible
 install -m 0755 "$TMP/$ASSET/update.sh" /usr/local/bin/constellation-update
 install -m 0644 "$TMP/$ASSET/constellation.service" /etc/systemd/system/constellation.service
 for u in constellation-update.service constellation-update.timer; do
@@ -268,6 +330,7 @@ for u in constellation-update.service constellation-update.timer; do
 done
 systemctl daemon-reload
 start_service
+echo "Vérification (une minute au plus)…"
 
 # What changed between the installed version and this one (sections of CHANGELOG.md newer than
 # the installed version, up to the new one).
@@ -298,16 +361,19 @@ if wait_health "${LATEST#v}" >/dev/null; then
   show_changes
   exit 0
 fi
+if [ "$SAME" = 1 ]; then
+  echo "La version ${LATEST#v} ne répond pas : journalctl -u constellation. Pour revenir à la précédente : sudo constellation-update --rollback" >&2
+  exit 1
+fi
 echo "La nouvelle version ne répond pas : retour à la version précédente." >&2
 if [ -f "$BIN.previous" ]; then
-  install -m 0755 "$BIN.previous" "$BIN.new"
   stop_service
-  uninterruptible
-  if [ -f "$BACKUP" ]; then restore_db failed-update 1; fi
-  mv -f "$BIN.new" "$BIN"
+  if [ -f "$BACKUP" ]; then restore_db failed-update; fi
+  mv -f "$BIN.previous" "$BIN"
   start_service
-  interruptible
-  if NOW="$(wait_health)"; then echo "Constellation $NOW fonctionne de nouveau." >&2
+  NOW="$(wait_health)"
+  if [ -n "$NOW" ]; then echo "Constellation $NOW fonctionne de nouveau." >&2
   else echo "La version précédente ne répond pas non plus : journalctl -u constellation" >&2; fi
+  prune failed-update 1
 fi
 exit 1

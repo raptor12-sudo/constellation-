@@ -607,10 +607,17 @@ outbound call.
   migrated the database when it started, so the backup's `user_version` is its own. The script reads
   the 4 bytes at offset 60 of the SQLite header, so the Pi does not need the `sqlite3` command. With
   a non-empty WAL the header may be out of date: the schema counts as unknown.
-- **Manual rollback** restores the backup only if the current schema is newer or unknown; otherwise
-  the current database is kept and nothing is lost. After a failed update the backup is always
+- **Manual rollback** restores the backup only if the current schema is newer; otherwise the current
+  database is kept and nothing is lost. If the schema is unknown, the old binary is tried on the
+  current database first, since it refuses a newer schema without changing it. Without a backup
+  (second rollback in a row), the current database is copied before the swap, and the rollback is
+  refused if the disk has no room for it. After a failed update the backup is always
   restored. The replaced database is moved aside, never deleted at once: the last 2 for rollbacks,
   the last 1 for failed updates (a nightly failure must not push out a rollback's copy).
+- **No way out between the swap and the verdict.** Signals and failed commands are ignored until the
+  health check has decided, so an interrupted run cannot leave a broken version in place.
+- **Same binary again** (`--force`, or a service that did not answer): the previous binary and its
+  database are left alone, otherwise a working way back would be replaced by a copy of the present.
 - **No terminal, no question.** The web interface has its own confirmation, so the script never waits
   for input without a terminal; at a terminal, no answer within 60 s cancels.
 - **Tests**: `deploy/tests/update_test.sh`, with real SQLite files and fake system commands. It is

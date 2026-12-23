@@ -29,13 +29,15 @@ case "$1" in
   is-active) [ -e "$T/running" ] ;;
   start)
     echo start >>"$T/events"; touch "$T/running"; rm -f "$T/answers"
+    if [ -e "$T/term-on-start" ]; then rm "$T/term-on-start"; kill -TERM "$(cat "$T/pid")"; fi
     read -r version schema <"$T/usr/local/bin/constellation"
     [ "$version" != "$(cat "$T/broken" 2>/dev/null)" ] || exit 0
     # Like the program: refuse a newer schema, else migrate and write.
     have="$(sqlite3 "$DB" 'PRAGMA user_version')"
     [ "$have" -le "$schema" ] || exit 0
     sqlite3 "$DB" "PRAGMA user_version=$schema; INSERT INTO t VALUES ('written by $version')"
-    echo "$version" >"$T/answers" ;;
+    # "mute": migrates and writes, but never answers.
+    [ "$version" = "$(cat "$T/mute" 2>/dev/null)" ] || echo "$version" >"$T/answers" ;;
 esac
 S
 stub curl <<'S'
@@ -49,7 +51,7 @@ case "$url" in
 esac
 S
 # cp and mv: no database may be touched while the service runs.
-for c in cp mv; do
+for c in cp mv ln; do
   stub "$c" <<S
 case "\$*" in *.db*)
   [ ! -e "\$T/running" ] || echo "$c \$*" >>"\$T/violations"
@@ -174,6 +176,92 @@ check "binary unchanged" 2.0.0 "$(version '')"
 check "database unchanged" "old,written by 2.0.0,written by 2.0.0" "$(rows "$DB")"
 common
 
+setup rollback-unknown-schema 1; run
+# Same schema, but the killed service left a WAL.
+sqlite3 "$DB" >/dev/null <<Q
+PRAGMA wal_autocheckpoint=0;
+INSERT INTO t VALUES ('in wal');
+.system cat "$DB" > "$T/k.db"; cat "$DB-wal" > "$T/k.db-wal"
+Q
+cat "$T/k.db" >"$DB"; cat "$T/k.db-wal" >"$DB-wal"; rm -f "$DB-shm"
+run --rollback
+check "exit code" 0 "$RC"
+check "binary" 1.0.0 "$(version '')"
+check "nothing lost" "old,written by 2.0.0,in wal,written by 1.0.0" "$(rows "$DB")"
+check "no database set aside" 0 "$(aside before-rollback)"
+common
+
+setup rollback-three-times 2; run; run --rollback; run --rollback
+check "forward: binary" 2.0.0 "$(version '')"
+check "forward: database of 1.0.0 saved" 1 "$(sql "$T/data/backups/previous.db" 'PRAGMA user_version')"
+run --rollback
+check "third: exit code" 0 "$RC"
+check "third: binary" 1.0.0 "$(version '')"
+check "third: database" 1 "$(sql "$DB" 'PRAGMA user_version')"
+common
+
+setup forward-fails-after-migration 2; run; run --rollback
+echo 2.0.0 >"$T/mute"; run --rollback
+check "exit code" 1 "$RC"
+check "working binary back" 1.0.0 "$(version '')"
+check "its database back" "old,written by 1.0.0,written by 1.0.0" "$(rows "$DB")"
+check "it answers" 1.0.0 "$(cat "$T/answers" 2>/dev/null)"
+common
+
+setup set-aside-fails 2; run; touch "$T/fail-mv" "$T/fail-ln"; run --rollback
+check "exit code" 1 "$RC"
+check "binary unchanged" 2.0.0 "$(version '')"
+check "nothing lost" "old,written by 2.0.0,written by 2.0.0" "$(rows "$DB")"
+check "backup still there" old "$(rows "$T/data/backups/previous.db")"
+common
+
+setup rollback-disk-full 2; run; run --rollback; echo 100 >"$T/free"; : >"$T/events"; run --rollback
+check "refused" 1 "$RC"
+check "service never stopped" "" "$(cat "$T/events")"
+
+setup update-mute 2; echo 2.0.0 >"$T/mute"; run
+check "exit code" 1 "$RC"
+check "old binary back" 1.0.0 "$(version '')"
+check "migrated database replaced" "old,written by 1.0.0" "$(rows "$DB")"
+check "it answers" 1.0.0 "$(cat "$T/answers" 2>/dev/null)"
+common
+
+setup rollback-late-clock 2; run
+for i in 1 2; do cat "$DB" >"$T/data/backups/before-rollback-2999010$i-000000.db"; done
+run --rollback
+check "database of this run kept" yes "$([ -e "$(sed -n "s/^Base d'avant le retour en arrière : //p" "$T/out")" ] && echo yes)"
+check "limit" 2 "$(aside before-rollback)"
+
+setup rollback-hangup 2; run
+PATH="$STUBS:$PATH" python3 - "$T/update.sh" <<'P'
+import os, pty, sys, time
+pid, fd = pty.fork()
+if pid == 0:
+    os.execvp("bash", ["bash", sys.argv[1], "--rollback"])
+out = b""
+while b"[o/N]" not in out: out += os.read(fd, 1024)
+os.close(fd)  # The SSH connection drops.
+os.waitpid(pid, 0)
+P
+check "binary unchanged" 2.0.0 "$(version '')"
+common
+
+setup same-version 2; run; echo 3.0.0 >"$T/answers"; run
+check "exit code" 0 "$RC"
+check "previous binary kept" 1.0.0 "$(version .previous)"
+check "its database kept" 1 "$(sql "$T/data/backups/previous.db" 'PRAGMA user_version')"
+echo 2.0.0 >"$T/broken"; run --force
+check "broken: exit code" 1 "$RC"
+check "broken: previous binary kept" 1.0.0 "$(version .previous)"
+run --rollback
+check "rollback still works" 1.0.0 "$(version '')"
+common
+
+setup stale-temporary-wal 2; mkdir "$T/data/backups"; echo junk >"$T/data/backups/previous.db.tmp-wal"; run
+check "exit code" 0 "$RC"
+check "no foreign WAL" no "$([ -e "$T/data/backups/previous.db-wal" ] && echo yes || echo no)"
+common
+
 # ---- Failed update
 setup update-broken 2; echo 2.0.0 >"$T/broken"; run
 check "exit code" 1 "$RC"
@@ -185,6 +273,16 @@ for i in 1 2 3; do
   "$(command -v mv)" "$T"/data/backups/failed-update-*.db "$T/data/backups/failed-update-2000010$i-000000.db"; run
 done
 check "failed databases limited" 1 "$(aside failed-update)"
+
+for c in TERM-during-check install-fails-after-swap; do
+  setup "broken-$c" 2; echo 2.0.0 >"$T/broken"
+  case "$c" in TERM*) touch "$T/term-on-start" ;; *) rm "$T/pkg/constellation-linux-amd64/constellation.service"; tar -C "$T/pkg" -czf "$T/asset.tar.gz" constellation-linux-amd64 ;; esac
+  run
+  check "exit code" 1 "$RC"
+  check "old binary back" 1.0.0 "$(version '')"
+  check "old database back" "old,written by 1.0.0" "$(rows "$DB")"
+  common
+done
 
 setup rollback-limit 2; run
 for i in 1 2 3; do cat "$DB" >"$T/data/backups/before-rollback-2000010$i-000000.db"; done
