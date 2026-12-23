@@ -48,6 +48,14 @@ export function setChildren(el: Element, ...children: (Child | Child[])[]): void
   append(el, children);
 }
 
+/** Runs a re-render of `root` and gives the focus back to the control with the same `data-k`. */
+export function keepFocus(root: HTMLElement, render: () => void): void {
+  const at = document.activeElement;
+  const key = at instanceof HTMLElement && root.contains(at) ? at.dataset.k : undefined;
+  render();
+  if (key) root.querySelector<HTMLElement>(`[data-k="${CSS.escape(key)}"]`)?.focus({ preventScroll: true });
+}
+
 export function isMobile(): boolean {
   return window.matchMedia('(max-width: 767px)').matches;
 }

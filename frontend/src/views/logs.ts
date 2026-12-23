@@ -31,6 +31,12 @@ function savePrefs(p: DockPrefs): void {
 const LEVEL_RANK: Record<LogLevel, number> = { info: 0, warn: 1, error: 2 };
 const LEVEL_LABEL: Record<LogLevel, string> = { info: 'info', warn: 'avert', error: 'erreur' };
 
+/** One short line for the folded journal; the whole message is in the open one. */
+function summary(l: LogLine): string {
+  const head = l.message.split(' : ')[0];
+  return head === 'Alerte' ? 'Nouvelle alerte' : head;
+}
+
 /** Journal dock: live SSE lines, level filter, auto-scroll that pauses when scrolled up, clear view. */
 export function createLogs(): HTMLElement {
   const prefs = loadPrefs();
@@ -170,7 +176,7 @@ export function createLogs(): HTMLElement {
   const renderLast = (): void => {
     const l = state.logs.at(-1);
     last.replaceChildren();
-    if (l) last.append(h('span.ts', {}, clock(l.ts)), h('span.msg', {}, l.message));
+    if (l) last.append(h('span.ts', {}, clock(l.ts)), h('span.msg', {}, summary(l)));
   };
 
   subscribe((changed) => {

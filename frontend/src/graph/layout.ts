@@ -2,6 +2,9 @@ import type cytoscape from 'cytoscape';
 
 const KEY = 'constellation.positions.v1';
 
+/** Leaves room around the graph for the controls and the folded legend. */
+export const FIT_PADDING = 56;
+
 type Positions = Record<string, { x: number; y: number }>;
 
 export function loadPositions(): Positions {
@@ -45,7 +48,7 @@ const reduced = (): boolean => window.matchMedia('(prefers-reduced-motion: reduc
 
 /** fcose options: long hub–hub edges, short hub–leaf edges, repulsion scaled to the graph size. */
 export function fcoseOptions(cy: cytoscape.Core, randomize: boolean): cytoscape.LayoutOptions {
-  const n = cy.nodes(':visible').length;
+  const n = cy.nodes(':not(.hidden)').length;
   return {
     name: 'fcose',
     quality: 'proof',
@@ -54,7 +57,7 @@ export function fcoseOptions(cy: cytoscape.Core, randomize: boolean): cytoscape.
     animationDuration: randomize ? 900 : 600,
     animationEasing: 'ease-out-cubic',
     fit: randomize,
-    padding: 40,
+    padding: FIT_PADDING,
     nodeDimensionsIncludeLabels: true,
     uniformNodeDimensions: false,
     packComponents: true,

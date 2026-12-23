@@ -24,12 +24,15 @@ export const TOOLBAR_ROUTES: Route[] = ['devices', 'containers', 'ports', 'web',
 /** organic: force layout; topology: Omada-style tree, Internet → gateway → switches → APs → clients. */
 export type MapMode = 'organic' | 'topology';
 const MODE_KEY = 'constellation.mapmode.v1';
+const OFFLINE_KEY = 'constellation.showOffline';
+const DOCKER_KEY = 'constellation.map.docker';
 
 export interface Filters {
   query: string;
   kind: 'all' | 'host' | 'container';
   offline: boolean; // show offline / stopped devices
   network: string; // '' = all networks
+  docker: boolean; // map: containers and Docker networks
 }
 
 export interface AppState {
@@ -57,7 +60,7 @@ export const state: AppState = {
   snapshot: null,
   route: 'overview',
   selected: null,
-  filters: { query: '', kind: 'all', offline: readShowOffline(), network: '' },
+  filters: { query: '', kind: 'all', offline: readFlag(OFFLINE_KEY), network: '', docker: readFlag(DOCKER_KEY) },
   scans: new Map(),
   logs: [],
   connected: false,
@@ -130,26 +133,29 @@ function readMode(): MapMode {
   }
 }
 
-const OFFLINE_KEY = 'constellation.showOffline';
-
-/** Off by default: only current networks and active devices are shown. */
-function readShowOffline(): boolean {
+/** Both off by default: only current networks and active devices, without the Docker layer. */
+function readFlag(key: string): boolean {
   try {
-    return window.localStorage.getItem(OFFLINE_KEY) === '1';
+    return window.localStorage.getItem(key) === '1';
   } catch {
     return false;
   }
 }
 
-/** Shows or hides old networks and offline devices, remembered in this browser. */
-export function setShowOffline(on: boolean): void {
+/** Changes a display filter remembered in this browser. */
+function setFlag(key: string, filter: 'offline' | 'docker', on: boolean): void {
   try {
-    window.localStorage.setItem(OFFLINE_KEY, on ? '1' : '0');
+    window.localStorage.setItem(key, on ? '1' : '0');
   } catch {
     /* storage disabled */
   }
-  update({ filters: { ...state.filters, offline: on } });
+  update({ filters: { ...state.filters, [filter]: on } });
 }
+
+/** Shows or hides old networks and offline devices. */
+export const setShowOffline = (on: boolean): void => setFlag(OFFLINE_KEY, 'offline', on);
+/** Shows or hides containers and Docker networks on the map. */
+export const setDockerLayer = (on: boolean): void => setFlag(DOCKER_KEY, 'docker', on);
 
 export function setMapMode(mode: MapMode): void {
   try {

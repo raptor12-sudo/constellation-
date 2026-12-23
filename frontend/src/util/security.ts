@@ -1,5 +1,5 @@
 import type { Alert, Device, Severity, StateSnapshot } from '../types';
-import { deviceName, isOnline } from './format';
+import { deviceName, isOnline, plural } from './format';
 import { portInventory } from './ports';
 
 /** A security observation derived from real scan data, with what to do about it. */
@@ -7,6 +7,9 @@ export interface Finding {
   id: string;
   severity: Severity;
   title: string;
+  /** Title that reads well before « sur <appareil> ». */
+  short?: string;
+  hint?: string;
   detail: string;
   advice: string;
   devices: string[];
@@ -41,7 +44,7 @@ const DOCKER_RISKS: Record<string, { label: string; sev: Severity; advice: strin
   root_user: { label: 'Conteneurs qui tournent en root', sev: 'info', advice: 'Quand l’image le permet, définissez un utilisateur non root (user: 1000:1000).' },
 };
 
-const SEV_ORDER: Record<Severity, number> = { critical: 0, warning: 1, info: 2 };
+export const SEV_ORDER: Record<Severity, number> = { critical: 0, warning: 1, info: 2 };
 
 export function findings(snap: StateSnapshot | null, alerts: Alert[] = []): Finding[] {
   if (!snap) return [];
@@ -93,6 +96,8 @@ export function findings(snap: StateSnapshot | null, alerts: Alert[] = []): Find
       id: `port-${key}`,
       severity: r.sev,
       title: `${r.label} ouvert (${key.replace('/', ' ')})`,
+      short: `${r.label} ouvert`,
+      hint: `Port ${key.split('/')[1]}`,
       detail: `Sur ${[...ids].map((id) => deviceName(byId.get(id) as Device)).join(', ')}.`,
       advice: r.advice,
       devices: [...ids],
@@ -103,18 +108,22 @@ export function findings(snap: StateSnapshot | null, alerts: Alert[] = []): Find
   const now = Date.now() / 1000;
   const expired: string[] = [];
   const soon: string[] = [];
+  let soonest = Infinity;
   const selfSigned: string[] = [];
   for (const d of devices) {
     for (const s of d.services) {
       if (!s.cert) continue;
       if (s.cert.not_after < now) expired.push(d.id);
-      else if (s.cert.not_after - now < 14 * 86400) soon.push(d.id);
+      else if (s.cert.not_after - now < 14 * 86400) {
+        soon.push(d.id);
+        soonest = Math.min(soonest, s.cert.not_after - now);
+      }
       if (s.cert.self_signed) selfSigned.push(d.id);
     }
   }
   const names = (ids: string[]): string => [...new Set(ids)].map((id) => deviceName(byId.get(id) as Device)).join(', ');
-  if (expired.length) out.push({ id: 'cert-expired', severity: 'critical', title: 'Certificats expirés', detail: `Sur ${names(expired)}.`, advice: 'Renouvelez le certificat (Let’s Encrypt, ou celui de l’appareil).', devices: [...new Set(expired)] });
-  if (soon.length) out.push({ id: 'cert-soon', severity: 'warning', title: 'Certificats qui expirent sous 14 jours', detail: `Sur ${names(soon)}.`, advice: 'Vérifiez que le renouvellement automatique fonctionne.', devices: [...new Set(soon)] });
+  if (expired.length) out.push({ id: 'cert-expired', severity: 'critical', title: 'Certificats expirés', short: 'Certificat expiré', detail: `Sur ${names(expired)}.`, advice: 'Renouvelez le certificat (Let’s Encrypt, ou celui de l’appareil).', devices: [...new Set(expired)] });
+  if (soon.length) out.push({ id: 'cert-soon', severity: 'warning', title: 'Certificats qui expirent sous 14 jours', short: 'Certificat bientôt expiré', hint: `Expire dans ${plural(Math.max(1, Math.ceil(soonest / 86400)), 'jour', 'jours')}${new Set(soon).size > 1 ? ' au plus tôt' : ''}`, detail: `Sur ${names(soon)}.`, advice: 'Vérifiez que le renouvellement automatique fonctionne.', devices: [...new Set(soon)] });
   if (selfSigned.length) out.push({ id: 'cert-self', severity: 'info', title: 'Certificats auto-signés', detail: `Sur ${names(selfSigned)}.`, advice: 'Normal pour un équipement local ; pour un service utilisé souvent, préférez une autorité locale ou Let’s Encrypt.', devices: [...new Set(selfSigned)] });
 
   // Docker analysis.

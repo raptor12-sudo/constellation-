@@ -21,7 +21,7 @@ function healthClasses(h: Health | undefined): string[] {
   if (!h?.alert || h.alert === 'info') return [];
   return [`alert-${h.alert}`, h.security && h.security !== 'info' ? 'sec' : ''];
 }
-import { clearPositions, fcoseOptions, loadPositions, savePositions } from './layout';
+import { clearPositions, fcoseOptions, FIT_PADDING, loadPositions, savePositions } from './layout';
 import { buildStyle, readPalette } from './style';
 
 cytoscape.use(fcose);
@@ -292,12 +292,18 @@ export function createGraph(container: HTMLElement, opts: GraphOptions): GraphAp
     return sel.nonempty() ? sel.first() : null;
   };
 
+  /** Elements the filters keep. `:visible` can still be out of date right after a filter change. */
+  const shown = (): cytoscape.CollectionReturnValue => {
+    const nodes = cy.nodes(':not(.hidden)');
+    return nodes.union(nodes.edgesWith(nodes));
+  };
+
   let mode: MapMode = 'organic';
   /** Omada-style tree: Internet on top, then gateway, switches, access points, clients. */
   const runTree = (): void => {
     layout?.stop();
     const roots = cy.getElementById(INTERNET);
-    layout = cy.elements(':visible').layout({
+    layout = shown().layout({
       name: 'breadthfirst',
       directed: true,
       roots: roots.nonempty() ? roots : undefined,
@@ -307,7 +313,7 @@ export function createGraph(container: HTMLElement, opts: GraphOptions): GraphAp
       animate: !window.matchMedia('(prefers-reduced-motion: reduce)').matches,
       animationDuration: 450,
       fit: true,
-      padding: 40,
+      padding: FIT_PADDING,
     } as cytoscape.LayoutOptions);
     layout.run();
   };
@@ -315,11 +321,11 @@ export function createGraph(container: HTMLElement, opts: GraphOptions): GraphAp
   const runLayout = (randomize: boolean, fitAfter = false): void => {
     if (mode === 'topology') return runTree();
     layout?.stop();
-    const visible = cy.elements(':visible');
+    const visible = shown();
     layout = visible.layout(fcoseOptions(cy, randomize));
     layout.one('layoutstop', () => {
       savePositions(cy);
-      if (fitAfter && !randomize) cy.animate({ fit: { eles: cy.elements(':visible'), padding: 40 } }, { duration: 300 });
+      if (fitAfter && !randomize) cy.animate({ fit: { eles: shown(), padding: FIT_PADDING } }, { duration: 300 });
     });
     layout.run();
   };
@@ -448,7 +454,7 @@ export function createGraph(container: HTMLElement, opts: GraphOptions): GraphAp
 
       if (first) {
         if (added.length === 0) {
-          cy.fit(cy.elements(':visible'), 40);
+          cy.fit(shown(), FIT_PADDING);
           first = false;
         } else {
           runLayout(added.length === cy.nodes().length, true);
@@ -463,7 +469,7 @@ export function createGraph(container: HTMLElement, opts: GraphOptions): GraphAp
             if (p) n.position(p);
           });
           if (added.length === 0) {
-            cy.animate({ fit: { eles: cy.elements(':visible'), padding: 40 } }, { duration: 300 });
+            cy.animate({ fit: { eles: shown(), padding: FIT_PADDING } }, { duration: 300 });
           } else runLayout(false);
         } else runLayout(false, true);
       }
@@ -501,6 +507,7 @@ export function createGraph(container: HTMLElement, opts: GraphOptions): GraphAp
     },
 
     filter(f) {
+      const layer = !!lastFilters && lastFilters.docker !== f.docker;
       lastFilters = f;
       const q = f.query.trim().toLowerCase();
       cy.batch(() => {
@@ -508,9 +515,11 @@ export function createGraph(container: HTMLElement, opts: GraphOptions): GraphAp
           const dev = (n.data('dev') ?? n.data('grp')) as string | undefined;
           let hidden = false;
           if (dev) {
-            if (f.kind !== 'all' && n.data('kind') !== f.kind) hidden = true;
+            if (!f.docker && n.data('kind') === 'container') hidden = true;
             if (!f.offline && !n.data('online')) hidden = true;
             if (f.network && !String(n.data('nets')).split(' ').includes(f.network)) hidden = true;
+          } else if (!f.docker && n.hasClass('docker')) {
+            hidden = true;
           } else if (f.network && n.data('net') !== f.network) {
             hidden = true;
           } else if (!f.offline && n.data('live') === false) {
@@ -520,10 +529,12 @@ export function createGraph(container: HTMLElement, opts: GraphOptions): GraphAp
           n.toggleClass('dim', !!q && !String(n.data('search')).includes(q));
         });
       });
+      // The layer was not part of the last layout: place it, or close the gap it leaves.
+      if (layer && !first) runLayout(false, true);
     },
 
     fit() {
-      cy.animate({ fit: { eles: cy.elements(':visible'), padding: 40 } }, { duration: 300 });
+      cy.animate({ fit: { eles: shown(), padding: FIT_PADDING } }, { duration: 300 });
     },
 
     zoomBy(k) {
