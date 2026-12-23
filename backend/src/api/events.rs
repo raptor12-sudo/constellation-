@@ -47,7 +47,7 @@ pub async fn sse(State(st): State<AppState>) -> Sse<impl Stream<Item = Result<Ev
         };
         async move { out.map(Ok) }
     });
-    Sse::new(hello.chain(live)).keep_alive(
+    Sse::new(hello.chain(live).take_until(st.stopping())).keep_alive(
         KeepAlive::new()
             .interval(Duration::from_secs(15))
             .event(Event::default().event("ping").data("")),

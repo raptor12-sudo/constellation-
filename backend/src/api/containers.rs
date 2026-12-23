@@ -96,11 +96,13 @@ pub async fn logs(
         .boxed()
     };
     let end = stream::once(async { Ok(Event::default().event("end").data("{}")) });
-    Ok(Sse::new(lines.chain(end).boxed()).keep_alive(
-        KeepAlive::new()
-            .interval(Duration::from_secs(15))
-            .event(Event::default().event("ping").data("")),
-    ))
+    Ok(
+        Sse::new(lines.chain(end).take_until(st.stopping()).boxed()).keep_alive(
+            KeepAlive::new()
+                .interval(Duration::from_secs(15))
+                .event(Event::default().event("ping").data("")),
+        ),
+    )
 }
 
 #[derive(Debug, Deserialize)]

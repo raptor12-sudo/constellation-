@@ -596,3 +596,9 @@ outbound call.
 - Images: `ghcr.io/<owner>/constellation:{latest,X.Y,X.Y.Z}`, pushed by the release workflow
   with the job token (`packages: write`).
 
+
+## Shutdown with open streams (2026-12-23)
+
+- Event and container log streams never end by themselves, so the graceful shutdown waited for the
+  browsers to leave, until systemd killed the process without a WAL checkpoint. They now end when
+  the process is asked to stop, and any other open request is dropped after 5 s.
