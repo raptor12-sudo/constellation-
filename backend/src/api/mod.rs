@@ -88,6 +88,11 @@ pub fn router(state: AppState) -> Router {
         .route("/api/devices/{id}/action", post(containers::action))
         .route("/api/alerts", get(alerts::list))
         .route("/api/alerts/{id}/ack", post(alerts::ack))
+        .route("/api/alerts/{id}/restore", post(alerts::restore))
+        .route(
+            "/api/devices/{id}/maintenance",
+            axum::routing::put(alerts::start_maintenance).delete(alerts::stop_maintenance),
+        )
         .route(
             "/api/networks/{id}/policy",
             axum::routing::put(alerts::put_policy),

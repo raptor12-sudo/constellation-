@@ -413,6 +413,11 @@ enregistrés dans la base et ne sont jamais renvoyés par l'API.
 
 ---
 
+**Maintenance** (page Alertes) : pendant 1, 4 ou 24 heures, les alertes d'un appareil ne sont plus
+envoyées, ni dans le navigateur. Les alertes de sécurité (appareil inconnu, port sensible, conflit
+d'IP, passerelle) partent toujours. À la fin, une alerte encore active est envoyée. Le début et la
+fin sont dans le journal.
+
 ## 🔐 Authentification
 
 Dès que `AUTH_PASSWORD` (ou `AUTH_PASSWORD_HASH`) est défini, toute l'API est protégée. Sans mot
@@ -570,7 +575,10 @@ demandent l'en-tête `Authorization: Bearer <jeton>`.
 - `POST   /api/images/check` : vérifier maintenant les mises à jour d'images (`IMAGE_UPDATE_CHECK=true`)
 - `POST   /api/scans` : lancer un scan, `{ "type": "fast" | "deep" | "docker" | "all", "targets"?: [...] }`
 - `GET    /api/alerts?all=` : alertes en cours (`all=true` : avec l'historique)
-- `POST   /api/alerts/{id}/ack` : marquer une alerte comme vue
+- `POST   /api/alerts/{id}/ack` : ignorer une alerte (elle reste listée, et revient si elle s'aggrave)
+- `POST   /api/alerts/{id}/restore` : rétablir une alerte ignorée
+- `PUT    /api/devices/{id}/maintenance` : `{ "hours": 1 | 4 | 24 }`, coupe l'envoi des alertes de cet
+  appareil, sauf celles de sécurité ; `DELETE` : reprendre la surveillance
 - `PUT    /api/networks/{id}/policy` : réseau critique, serveurs DHCP autorisés
 - `GET    /api/scans` : historique des scans
 - `GET    /api/monitoring?hours=` : disponibilité et latence par hôte (1 à 168 h)

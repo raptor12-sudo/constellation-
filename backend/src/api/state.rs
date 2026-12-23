@@ -1,5 +1,7 @@
 //! Health, state snapshot, devices and export.
 
+use std::collections::BTreeMap;
+
 use axum::{
     Json,
     extract::{Path, Query, State},
@@ -15,6 +17,7 @@ use crate::{
     error::{AppError, AppResult},
     store::{
         alerts::{self, AlertCounts},
+        now,
         query::{self, DeviceDto, NetworkDto, ScanRow, Stats},
     },
 };
@@ -46,6 +49,8 @@ pub struct StateResponse {
     pub scans: ScansState,
     pub settings: Settings,
     pub alerts: AlertCounts,
+    /// Devices in maintenance: id → end (Unix seconds).
+    pub maintenance: BTreeMap<String, i64>,
     pub features: Features,
 }
 
@@ -66,7 +71,7 @@ pub async fn get_state(State(st): State<AppState>) -> AppResult<Json<StateRespon
     // Read the version first: a change during the query will trigger another reload.
     let version = st.bus.version();
     let settings = st.settings.read().await.clone();
-    let (devices, networks, running, last, alerts) = st
+    let (devices, networks, running, last, alerts, maintenance) = st
         .store
         .call(|c| {
             let devices = query::load_devices(c)?;
@@ -77,8 +82,9 @@ pub async fn get_state(State(st): State<AppState>) -> AppResult<Json<StateRespon
                 deep: query::last_finished_scan(c, "deep")?,
                 docker: query::last_finished_scan(c, "docker")?,
             };
-            let alerts = alerts::counts(c)?;
-            Ok((devices, networks, running, last, alerts))
+            let alerts = alerts::counts_at(c, now())?;
+            let maintenance = alerts::maintenance(c, now())?;
+            Ok((devices, networks, running, last, alerts, maintenance))
         })
         .await?;
     let stats = query::stats(&devices, &networks);
@@ -91,6 +97,7 @@ pub async fn get_state(State(st): State<AppState>) -> AppResult<Json<StateRespon
         scans: ScansState { running, last },
         settings,
         alerts,
+        maintenance,
         features: Features {
             image_update_check: st.runner.image_checks_enabled().await,
             docker_actions: st.runner.docker_actions_enabled().await,

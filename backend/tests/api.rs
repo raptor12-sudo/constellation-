@@ -7,7 +7,7 @@ use axum::{
     body::{Body, to_bytes},
     http::{Request, StatusCode, header},
 };
-use constellation::{api, auth::Auth, build_state, config::Config, store::Store};
+use constellation::{api, auth::Auth, build_state, config::Config, events::BusEvent, store::Store};
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
@@ -907,4 +907,101 @@ async fn notification_settings_hide_tokens_and_demo_sends_nothing() {
     .await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
     assert!(e["error"].as_str().unwrap().contains("démo"), "{e}");
+}
+
+/// Journal messages, newest or oldest first: only their presence matters here.
+async fn journal(app: &Router) -> String {
+    call(app, "GET", "/api/logs?limit=500", None, None)
+        .await
+        .1
+        .to_string()
+}
+
+#[tokio::test]
+async fn ignore_and_maintenance_from_the_api() {
+    let state = build_state(
+        config(&[]),
+        Store::open_in_memory().unwrap(),
+        Auth::disabled(),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let mut bus = state.bus.subscribe();
+    let app = api::router(state);
+    call(
+        &app,
+        "POST",
+        "/api/scans",
+        Some(json!({ "type": "all" })),
+        None,
+    )
+    .await;
+    wait_idle(&app, None).await;
+    let (_, alerts) = call(&app, "GET", "/api/alerts", None, None).await;
+    let a = alerts
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["kind"] == "cert_expiry")
+        .unwrap();
+    let (id, dev) = (a["id"].as_i64().unwrap(), a["device_id"].as_str().unwrap());
+
+    // Ignore, then restore.
+    let status = async || {
+        let (_, l) = call(&app, "GET", "/api/alerts", None, None).await;
+        let l = l.as_array().unwrap().clone();
+        l.iter().find(|x| x["id"] == id).unwrap()["status"].clone()
+    };
+    for (action, want) in [("ack", "acked"), ("restore", "open")] {
+        let uri = format!("/api/alerts/{id}/{action}");
+        assert_eq!(call(&app, "POST", &uri, None, None).await.0, StatusCode::OK);
+        assert_eq!(status().await, want);
+        assert_eq!(
+            call(&app, "POST", &uri, None, None).await.0,
+            StatusCode::NOT_FOUND
+        );
+    }
+
+    // Maintenance: 1, 4 or 24 hours, on a known device.
+    let uri = format!("/api/devices/{dev}/maintenance");
+    for bad in [json!({ "hours": 48 }), json!({ "hours": 0 })] {
+        assert_eq!(
+            call(&app, "PUT", &uri, Some(bad), None).await.0,
+            StatusCode::BAD_REQUEST
+        );
+    }
+    let hour = || Some(json!({ "hours": 1 }));
+    assert_eq!(
+        call(&app, "PUT", "/api/devices/nope/maintenance", hour(), None)
+            .await
+            .0,
+        StatusCode::NOT_FOUND
+    );
+    let (st, r) = call(&app, "PUT", &uri, hour(), None).await;
+    assert_eq!(st, StatusCode::OK);
+    let (_, s) = call(&app, "GET", "/api/state", None, None).await;
+    assert_eq!(s["maintenance"][dev], r["until"]);
+    assert!(journal(&app).await.contains("commencée pour 1 h"));
+
+    while bus.try_recv().is_ok() {}
+    assert_eq!(
+        call(&app, "DELETE", &uri, None, None).await.0,
+        StatusCode::OK
+    );
+    // The alert still active is sent at the end.
+    let mut sent = Vec::new();
+    while let Ok(ev) = bus.try_recv() {
+        if let BusEvent::Alert(a) = ev {
+            sent.push((a.device_id.unwrap(), a.kind));
+        }
+    }
+    assert!(sent.contains(&(dev.to_string(), "cert_expiry".to_string())));
+    assert!(sent.iter().all(|(d, _)| d == dev), "{sent:?}");
+    let (_, s) = call(&app, "GET", "/api/state", None, None).await;
+    assert_eq!(s["maintenance"], json!({}));
+    assert!(journal(&app).await.contains("arrêtée à la main"));
+    assert_eq!(
+        call(&app, "DELETE", &uri, None, None).await.0,
+        StatusCode::NOT_FOUND
+    );
 }

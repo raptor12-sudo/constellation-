@@ -628,3 +628,28 @@ outbound call.
 - Event and container log streams never end by themselves, so the graceful shutdown waited for the
   browsers to leave, until systemd killed the process without a WAL checkpoint. They now end when
   the process is asked to stop, and any other open request is dropped after 5 s.
+
+## Ignored alerts and maintenance (2026-12-23)
+
+- **Ignore** is the former "seen" (`acked`) under a clearer name: the engine already reopened an
+  acknowledged alert whose severity rises. `restore` undoes it.
+- **Maintenance** holds back the alerts of one device for 1, 4 or 24 h, never longer. Alerts are
+  still recorded and shown as waiting; only their sending (channels and browser) stops.
+  `SECURITY_KINDS` are always sent.
+- **At the end**, planned or by hand, every alert of the device that is still open is sent, except
+  the ignored ones. This includes alerts already sent before the maintenance: a reminder is safer
+  than a silence.
+- **Stored in the settings table** (`alerts.maintenance`: device → end), so there is no migration and
+  an older version ignores it. An end more than 24 h away means the clock went back: the
+  maintenance is over, so a Pi without a hardware clock cannot stay silent.
+
+## Overview, map and search (2026-12-23)
+
+- **Overview** starts with what to deal with: findings and alerts merged, each problem once, one
+  action per row.
+- **Docker is a layer of the map**, off by default and remembered in the browser. Phones show the
+  map as a tree by default, since the graph is not readable there without zooming.
+- **Colours**: a status colour is on an icon, never the only carrier of text, to keep AA contrast
+  with the existing tokens.
+- **Global search** (Ctrl+K) works on the loaded state, without a new endpoint; `/` still filters the
+  current page.

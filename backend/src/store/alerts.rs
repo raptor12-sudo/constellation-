@@ -6,13 +6,13 @@
 //! Alerts show in the journal, the alert centre and the browser; `crate::notify` can also send
 //! them to ntfy, Gotify or a webhook when the user sets one up.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use super::ingest::event;
+use super::{ingest::event, query};
 use crate::scan::arp::PROXY_ARP_THRESHOLD;
 
 /// A critical machine must stay unreachable this long before it raises an alert.
@@ -125,7 +125,7 @@ fn alert_row(r: &Row) -> rusqlite::Result<AlertDto> {
     })
 }
 
-fn name_of(tx: &Transaction, id: &str) -> rusqlite::Result<String> {
+fn name_of(tx: &Connection, id: &str) -> rusqlite::Result<String> {
     tx.query_row(
         "SELECT COALESCE(name, hostname, id) FROM devices WHERE id = ?1",
         [id],
@@ -587,6 +587,115 @@ pub fn evaluate(conn: &mut Connection, now: i64, window: i64) -> anyhow::Result<
     Ok(ev)
 }
 
+// ---------------------------------------------------------------- maintenance
+
+/// Durations a maintenance can last, in hours. There is no unlimited one.
+pub const MAINTENANCE_HOURS: &[i64] = &[1, 4, 24];
+const MAINTENANCE_MAX: i64 = 24 * 3600;
+/// Settings-table key: device id → end (Unix seconds).
+const MAINTENANCE_KEY: &str = "alerts.maintenance";
+/// End written by [`stop_maintenance`]: the next [`tick`] closes it.
+const STOPPED: i64 = 0;
+
+type Maintenance = BTreeMap<String, i64>;
+
+/// An end further away than the longest duration means the clock went back: it counts as over,
+/// so a machine without a hardware clock cannot stay silent for days.
+fn in_maintenance(until: i64, now: i64) -> bool {
+    now < until && until - now <= MAINTENANCE_MAX
+}
+
+fn load_maintenance(c: &Connection) -> anyhow::Result<Maintenance> {
+    Ok(query::get_kv(c, MAINTENANCE_KEY)?.unwrap_or_default())
+}
+
+/// Devices in maintenance now, with the end of each.
+pub fn maintenance(c: &Connection, now: i64) -> anyhow::Result<Maintenance> {
+    let mut m = load_maintenance(c)?;
+    m.retain(|_, until| in_maintenance(*until, now));
+    Ok(m)
+}
+
+/// Starts (or restarts) a maintenance of `hours`, one of [`MAINTENANCE_HOURS`]. Returns its end.
+pub fn start_maintenance(c: &Connection, id: &str, hours: i64, now: i64) -> anyhow::Result<i64> {
+    anyhow::ensure!(
+        MAINTENANCE_HOURS.contains(&hours),
+        "invalid maintenance duration"
+    );
+    let until = now + hours * 3600;
+    let mut m = load_maintenance(c)?;
+    m.insert(id.to_string(), until);
+    query::set_kv(c, MAINTENANCE_KEY, &m)?;
+    Ok(until)
+}
+
+/// Asks for the end of a maintenance, closed by the next [`tick`]. `false`: there is none.
+pub fn stop_maintenance(c: &Connection, id: &str, now: i64) -> anyhow::Result<bool> {
+    let mut m = load_maintenance(c)?;
+    match m.get_mut(id) {
+        Some(until) if in_maintenance(*until, now) => *until = STOPPED,
+        _ => return Ok(false),
+    }
+    query::set_kv(c, MAINTENANCE_KEY, &m)?;
+    Ok(true)
+}
+
+/// Whether a maintenance of the device keeps this alert from being sent. Security never waits.
+fn muted(m: &Maintenance, a: &AlertDto) -> bool {
+    !SECURITY_KINDS.contains(&a.kind.as_str())
+        && a.device_id.as_ref().is_some_and(|d| m.contains_key(d))
+}
+
+/// A maintenance that is over.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ended {
+    pub name: String,
+    /// Stopped by the user before its end.
+    pub stopped: bool,
+}
+
+/// One round of the engine: what changed, and what is to be sent.
+#[derive(Debug, Default)]
+pub struct Round {
+    pub changes: Evaluation,
+    /// Maintenances that ended since the last round.
+    pub ended: Vec<Ended>,
+    /// What to send: the changes that are not muted, and the alerts still open on a device
+    /// whose maintenance ended.
+    pub send: Evaluation,
+}
+
+/// Runs the rules, closes finished maintenances and decides what is sent.
+pub fn tick(c: &mut Connection, now: i64, window: i64) -> anyhow::Result<Round> {
+    let changes = evaluate(c, now, window)?;
+    let (active, over): (Maintenance, Maintenance) = load_maintenance(c)?
+        .into_iter()
+        .partition(|(_, until)| in_maintenance(*until, now));
+    let mut send = changes.clone();
+    send.opened.retain(|a| !muted(&active, a));
+    send.resolved.retain(|a| !muted(&active, a));
+    let mut ended = Vec::new();
+    if !over.is_empty() {
+        let sent: HashSet<i64> = send.opened.iter().map(|a| a.id).collect();
+        let late = list(c, true, i64::MAX)?
+            .into_iter()
+            .filter(|a| a.status == "open" && muted(&over, a) && !sent.contains(&a.id));
+        send.opened.extend(late);
+        for (id, until) in &over {
+            ended.push(Ended {
+                name: name_of(c, id)?,
+                stopped: *until == STOPPED,
+            });
+        }
+        query::set_kv(c, MAINTENANCE_KEY, &active)?;
+    }
+    Ok(Round {
+        changes,
+        ended,
+        send,
+    })
+}
+
 // ---------------------------------------------------------------- queries
 
 pub fn list(c: &Connection, live_only: bool, limit: i64) -> anyhow::Result<Vec<AlertDto>> {
@@ -605,12 +714,21 @@ pub fn list(c: &Connection, live_only: bool, limit: i64) -> anyhow::Result<Vec<A
         .collect::<Result<_, _>>()?)
 }
 
-/// Acknowledges a live alert: it stays listed until its condition clears, but no longer counts
-/// as unread. Returns `false` if there is no such live alert.
+/// Ignores a live alert: it stays listed until its condition clears, but no longer counts as
+/// unread. It comes back by itself if it gets worse (see [`evaluate`]). Returns `false` if there
+/// is no such open alert.
 pub fn ack(c: &Connection, id: i64, now: i64) -> anyhow::Result<bool> {
     Ok(c.execute(
         "UPDATE alerts SET status = 'acked', acked_ts = ?2 WHERE id = ?1 AND status = 'open'",
         params![id, now],
+    )? > 0)
+}
+
+/// Undoes [`ack`]. Returns `false` if there is no such ignored alert.
+pub fn restore(c: &Connection, id: i64) -> anyhow::Result<bool> {
+    Ok(c.execute(
+        "UPDATE alerts SET status = 'open', acked_ts = NULL WHERE id = ?1 AND status = 'acked'",
+        [id],
     )? > 0)
 }
 
@@ -653,13 +771,27 @@ pub fn device_health(c: &Connection) -> anyhow::Result<HashMap<String, DeviceHea
     Ok(out)
 }
 
-/// Counts of live alerts by severity, for the header badge.
+/// Counts of live alerts by severity.
 #[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
 pub struct AlertCounts {
     pub critical: u32,
     pub warning: u32,
     pub info: u32,
     pub unread: u32,
+    /// Alerts asking for attention: neither ignored nor waiting for the end of a maintenance.
+    pub active: u32,
+}
+
+/// [`counts`], with the active alerts.
+pub fn counts_at(c: &Connection, now: i64) -> anyhow::Result<AlertCounts> {
+    let m = maintenance(c, now)?;
+    let mut n = counts(c)?;
+    for a in list(c, true, i64::MAX)? {
+        if a.status == "open" && !muted(&m, &a) {
+            n.active += 1;
+        }
+    }
+    Ok(n)
 }
 
 pub fn counts(c: &Connection) -> anyhow::Result<AlertCounts> {
@@ -1016,5 +1148,187 @@ mod tests {
         )
         .unwrap();
         assert_eq!(at(&mut c, expired + 10).resolved.len(), 1);
+    }
+
+    /// Puts a certificate expiring in `days` on a device.
+    fn cert(c: &Connection, id: &str, now: i64, days: i64) {
+        c.execute(
+            "INSERT OR REPLACE INTO tls_certs (device_id, port, subject, not_before, not_after, self_signed, sha256, first_seen, last_seen)
+             VALUES (?1, 443, 'x', 0, ?2, 1, 'aa', ?3, ?3)",
+            params![id, now + days * 86_400, now],
+        )
+        .unwrap();
+    }
+
+    /// Makes a sensitive port appear on a device.
+    fn telnet(c: &Connection, id: &str, now: i64) {
+        c.execute(
+            r#"UPDATE devices SET ports = '[{"port":23,"proto":"tcp"}]' WHERE id = ?1"#,
+            [id],
+        )
+        .unwrap();
+        c.execute(
+            r#"INSERT INTO device_events (device_id, ts, kind, message, data)
+               VALUES (?1, ?2, 'port_opened', '', '{"port":23}')"#,
+            params![id, now],
+        )
+        .unwrap();
+    }
+
+    const T0: i64 = 1_000_000;
+
+    #[test]
+    fn ignored_alert_stays_listed_and_can_be_restored() {
+        let mut c = db();
+        host(&c, "nas", "10.0.0.10", "online", "[]");
+        cert(&c, "nas", T0, 20);
+        let id = tick(&mut c, T0, W).unwrap().send.opened[0].id;
+        assert!(!restore(&c, id).unwrap(), "not ignored yet");
+        assert!(ack(&c, id, T0).unwrap());
+        // The same condition keeps it ignored, and listed.
+        let r = tick(&mut c, T0 + 30, W).unwrap();
+        assert!(r.send.opened.is_empty() && r.changes.opened.is_empty());
+        assert_eq!(list(&c, true, 10).unwrap()[0].status, "acked");
+        assert_eq!(counts_at(&c, T0).unwrap().active, 0);
+        assert!(restore(&c, id).unwrap());
+        let a = &list(&c, true, 10).unwrap()[0];
+        assert_eq!((a.status.as_str(), a.acked_ts), ("open", None));
+        assert_eq!(counts_at(&c, T0).unwrap().active, 1);
+    }
+
+    #[test]
+    fn ignored_alert_comes_back_only_when_it_gets_worse() {
+        let mut c = db();
+        host(&c, "nas", "10.0.0.10", "online", "[]");
+        cert(&c, "nas", T0, 5);
+        let id = tick(&mut c, T0, W).unwrap().send.opened[0].id;
+        ack(&c, id, T0).unwrap();
+        cert(&c, "nas", T0, 20); // Less severe: still ignored.
+        assert!(tick(&mut c, T0 + 30, W).unwrap().send.opened.is_empty());
+        assert_eq!(list(&c, true, 10).unwrap()[0].status, "acked");
+        cert(&c, "nas", T0, 0);
+        let r = tick(&mut c, T0 + 60, W).unwrap();
+        assert_eq!(r.send.opened.len(), 1);
+        assert_eq!(r.send.opened[0].id, id);
+        assert_eq!(r.send.opened[0].status, "open");
+        assert_eq!(r.send.opened[0].severity, Severity::Critical);
+    }
+
+    #[test]
+    fn maintenance_mutes_its_device_only_and_never_security() {
+        let mut c = db();
+        host(&c, "nas", "10.0.0.10", "online", "[]");
+        host(&c, "pi", "10.0.0.11", "online", "[]");
+        start_maintenance(&c, "nas", 1, T0).unwrap();
+        cert(&c, "nas", T0, 5);
+        cert(&c, "pi", T0, 5);
+        telnet(&c, "nas", T0);
+        let r = tick(&mut c, T0 + 10, W).unwrap();
+        assert_eq!(r.changes.opened.len(), 3, "everything is recorded");
+        let mut sent: Vec<_> = r
+            .send
+            .opened
+            .iter()
+            .map(|a| (a.device_id.as_deref().unwrap(), a.kind.as_str()))
+            .collect();
+        sent.sort_unstable();
+        assert_eq!(sent, [("nas", "risky_port"), ("pi", "cert_expiry")]);
+        assert_eq!(counts_at(&c, T0 + 10).unwrap().active, 2);
+
+        // An unknown device on a critical network is sent too.
+        c.execute(
+            "INSERT INTO network_policies (network_id, critical, dhcp_servers, updated)
+             VALUES ('subnet:10.0.0.0/24', 1, '[]', 0)",
+            [],
+        )
+        .unwrap();
+        c.execute("UPDATE interfaces SET last_seen = ?1", [T0])
+            .unwrap();
+        let r = tick(&mut c, T0 + 20, W).unwrap();
+        assert!(
+            r.send
+                .opened
+                .iter()
+                .any(|a| a.kind == "new_on_critical" && a.device_id.as_deref() == Some("nas"))
+        );
+        // Resolutions are muted the same way.
+        c.execute("DELETE FROM tls_certs", []).unwrap();
+        let r = tick(&mut c, T0 + 30, W).unwrap();
+        assert_eq!(r.changes.resolved.len(), 2);
+        assert_eq!(r.send.resolved.len(), 1);
+        assert_eq!(r.send.resolved[0].device_id.as_deref(), Some("pi"));
+    }
+
+    #[test]
+    fn end_of_maintenance_sends_what_is_still_active_once() {
+        let mut c = db();
+        for (id, ip) in [("a", "10.0.0.10"), ("b", "10.0.0.11"), ("c", "10.0.0.12")] {
+            host(&c, id, ip, "online", "[]");
+            start_maintenance(&c, id, 1, T0).unwrap();
+            cert(&c, id, T0, 5);
+        }
+        telnet(&c, "a", T0);
+        let r = tick(&mut c, T0 + 10, W).unwrap();
+        assert_eq!(r.send.opened.len(), 1, "security only");
+        let of = |dev: &str| {
+            r.changes
+                .opened
+                .iter()
+                .find(|a| a.device_id.as_deref() == Some(dev) && a.kind == "cert_expiry")
+                .unwrap()
+                .id
+        };
+        // b: ignored meanwhile; c: fixed meanwhile.
+        ack(&c, of("b"), T0 + 20).unwrap();
+        c.execute("DELETE FROM tls_certs WHERE device_id = 'c'", [])
+            .unwrap();
+        assert!(tick(&mut c, T0 + 3599, W).unwrap().ended.is_empty());
+
+        let end = tick(&mut c, T0 + 3600, W).unwrap();
+        assert_eq!(end.ended.len(), 3);
+        assert!(end.ended.iter().all(|e| !e.stopped));
+        let sent: Vec<i64> = end.send.opened.iter().map(|a| a.id).collect();
+        assert_eq!(sent, [of("a")]);
+        assert!(maintenance(&c, T0 + 3600).unwrap().is_empty());
+        let after = tick(&mut c, T0 + 3630, W).unwrap();
+        assert!(after.ended.is_empty() && after.send.opened.is_empty());
+    }
+
+    #[test]
+    fn alert_opened_as_the_maintenance_ends_is_sent_once() {
+        let mut c = db();
+        host(&c, "nas", "10.0.0.10", "online", "[]");
+        start_maintenance(&c, "nas", 1, T0).unwrap();
+        cert(&c, "nas", T0, 5);
+        let r = tick(&mut c, T0 + 3600, W).unwrap();
+        assert_eq!((r.ended.len(), r.send.opened.len()), (1, 1));
+    }
+
+    #[test]
+    fn maintenance_is_bounded_and_can_be_stopped() {
+        let mut c = db();
+        host(&c, "nas", "10.0.0.10", "online", "[]");
+        for h in [-1, 0, 2, 25, i64::MAX] {
+            assert!(start_maintenance(&c, "nas", h, T0).is_err(), "{h}");
+        }
+        assert_eq!(
+            start_maintenance(&c, "nas", 24, T0).unwrap(),
+            T0 + 24 * 3600
+        );
+        // The clock went back by a day: the maintenance does not get longer.
+        assert!(maintenance(&c, T0 - 86_400).unwrap().is_empty());
+        cert(&c, "nas", T0, 5);
+        assert!(tick(&mut c, T0 + 10, W).unwrap().send.opened.is_empty());
+        assert!(stop_maintenance(&c, "nas", T0 + 20).unwrap());
+        assert!(!stop_maintenance(&c, "nas", T0 + 20).unwrap());
+        let r = tick(&mut c, T0 + 20, W).unwrap();
+        assert_eq!(
+            r.ended,
+            [Ended {
+                name: "nas".into(),
+                stopped: true
+            }]
+        );
+        assert_eq!(r.send.opened.len(), 1);
     }
 }
