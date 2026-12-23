@@ -59,5 +59,8 @@ export function todos(snap: StateSnapshot, alerts: Alert[]): Todo[] {
     if (covered.has(a.id) || out.some((t) => t.id === `alert-${a.id}`)) continue;
     out.push({ id: `alert-${a.id}`, severity: a.severity, title: a.title, detail: a.detail, devices: a.device_id ? [a.device_id] : [] });
   }
-  return out.sort((x, y) => SEV_ORDER[x.severity] - SEV_ORDER[y.severity]);
+  // Something that stopped working comes before a weakness of the same severity.
+  const down = new Set(active.filter((a) => a.kind === 'critical_down' || a.kind === 'service_down').map((a) => `alert-${a.id}`));
+  const rank = (t: Todo): number => SEV_ORDER[t.severity] * 2 + (down.has(t.id) ? 0 : 1);
+  return out.sort((x, y) => rank(x) - rank(y));
 }

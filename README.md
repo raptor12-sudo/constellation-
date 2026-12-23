@@ -575,7 +575,8 @@ demandent l'en-tête `Authorization: Bearer <jeton>`.
 - `POST   /api/images/check` : vérifier maintenant les mises à jour d'images (`IMAGE_UPDATE_CHECK=true`)
 - `POST   /api/scans` : lancer un scan, `{ "type": "fast" | "deep" | "docker" | "all", "targets"?: [...] }`
 - `GET    /api/alerts?all=` : alertes en cours (`all=true` : avec l'historique)
-- `POST   /api/alerts/{id}/ack` : ignorer une alerte (elle reste listée, et revient si elle s'aggrave)
+- `POST   /api/alerts/{id}/ack` : ignorer une alerte (elle reste listée, et revient si elle s'aggrave) ;
+  `?severity=` : gravité affichée, refus `409` si l'alerte est devenue plus grave
 - `POST   /api/alerts/{id}/restore` : rétablir une alerte ignorée
 - `PUT    /api/devices/{id}/maintenance` : `{ "hours": 1 | 4 | 24 }`, coupe l'envoi des alertes de cet
   appareil, sauf celles de sécurité ; `DELETE` : reprendre la surveillance

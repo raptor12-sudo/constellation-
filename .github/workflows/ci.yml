@@ -21,7 +21,7 @@ jobs:
           cache-dependency-path: frontend/package-lock.json
       - name: Frontend build
         working-directory: frontend
-        run: npm ci && npm run build
+        run: npm ci && npm run build && npm test
       - name: Rust toolchain
         run: rustup update stable && rustup default stable && rustup component add rustfmt clippy
       - uses: Swatinem/rust-cache@v2

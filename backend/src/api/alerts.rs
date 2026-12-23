@@ -11,7 +11,7 @@ use super::AppState;
 use crate::{
     error::{AppError, AppResult},
     store::{
-        alerts::{self, AlertDto, NetworkPolicy},
+        alerts::{self, AlertDto, NetworkPolicy, Severity},
         now, query,
     },
 };
@@ -36,8 +36,33 @@ pub async fn list(
     Ok(Json(rows))
 }
 
-pub async fn ack(State(st): State<AppState>, Path(id): Path<i64>) -> AppResult<Json<Value>> {
-    let ok = st.store.call(move |c| alerts::ack(c, id, now())).await?;
+#[derive(Deserialize)]
+pub struct AckQuery {
+    /// Severity the user was looking at.
+    pub severity: Option<Severity>,
+}
+
+/// Ignores an alert, unless it got worse than what the user saw: it would stay silent for good.
+pub async fn ack(
+    State(st): State<AppState>,
+    Path(id): Path<i64>,
+    Query(q): Query<AckQuery>,
+) -> AppResult<Json<Value>> {
+    let (ok, worse) = st
+        .store
+        .call(move |c| {
+            let now_is = alerts::open_severity(c, id)?;
+            if q.severity.is_some_and(|seen| now_is > Some(seen)) {
+                return Ok((false, true));
+            }
+            Ok((alerts::ack(c, id, now())?, false))
+        })
+        .await?;
+    if worse {
+        return Err(AppError::Conflict(
+            "cette alerte s’est aggravée, vérifiez-la avant de l’ignorer".into(),
+        ));
+    }
     if !ok {
         return Err(AppError::NotFound);
     }

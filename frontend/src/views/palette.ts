@@ -23,7 +23,7 @@ const MAX_HITS = 12;
 const norm = (s: string): string => s.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
 
 /** Devices by name, host name, IP, MAC or exact port, exact matches first; then pages and actions. */
-function search(raw: string, commands: Command[], openDevice: (id: string) => void): Hit[] {
+export function search(raw: string, commands: Command[], openDevice: (id: string) => void): Hit[] {
   const q = norm(raw.trim());
   const cmds = commands.filter((c) => norm(c.label).includes(q)).map((c): Hit => ({ ...c, sub: c.group === 'Pages' ? 'Page' : 'Action' }));
   if (!q) return cmds;
@@ -50,8 +50,9 @@ function search(raw: string, commands: Command[], openDevice: (id: string) => vo
     });
   }
   const best = found.sort((a, b) => a.rank - b.rank).slice(0, MAX_HITS).map((f) => f.hit);
-  // Grouped for reading; the order inside a group stays the relevance.
-  return [...best.filter((x) => x.group === 'Appareils'), ...best.filter((x) => x.group === 'Conteneurs'), ...cmds].slice(0, MAX_HITS);
+  // Grouped for reading, the group of the best match first.
+  const first = best[0]?.group;
+  return [...best.filter((x) => x.group === first), ...best.filter((x) => x.group !== first), ...cmds].slice(0, MAX_HITS);
 }
 
 /** Global search (Ctrl+K). The focus goes back to `from` when it closes without a choice. */

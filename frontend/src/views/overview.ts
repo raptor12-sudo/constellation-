@@ -1,4 +1,4 @@
-import { ChevronRight } from 'lucide';
+import { ChevronDown } from 'lucide';
 import { api } from '../api';
 import { deviceById, state, subscribe } from '../state';
 import type { Alert, MonitoringReport } from '../types';
@@ -32,7 +32,10 @@ function explainPassword(): void {
 /** Overview: what needs attention first, then the state of the network. */
 export function createOverview(openDevice: (id: string) => void): HTMLElement {
   const view = h('section.view.view-page.view-overview', { 'aria-label': 'Vue d’ensemble' });
-  let alerts: Alert[] = [];
+  /** `null`: not loaded, which is not the same as no alert. */
+  let alerts: Alert[] | null = null;
+  let failed = false;
+  let showAll = false;
   let mon: MonitoringReport | null = null;
   let loadedAt = 0;
 
@@ -41,6 +44,7 @@ export function createOverview(openDevice: (id: string) => void): HTMLElement {
     const stale = Date.now() - loadedAt > 30_000;
     if (stale) loadedAt = Date.now();
     const [a, m] = await Promise.allSettled([api.alerts(), stale ? api.monitoring(24) : mon]);
+    failed = a.status === 'rejected';
     if (a.status === 'fulfilled') alerts = a.value;
     if (m.status === 'fulfilled') mon = m.value;
     render();
@@ -57,13 +61,19 @@ export function createOverview(openDevice: (id: string) => void): HTMLElement {
     return btn(`Voir les ${devs.length} ${devs.every((d) => d.kind === 'container') ? 'conteneurs' : 'appareils'}`, () => showFinding(t.id));
   }
 
+  function expand(): void {
+    showAll = true;
+    render();
+    view.querySelectorAll<HTMLElement>('.todo-list .btn')[SHOWN]?.focus();
+  }
+
   function render(): void {
     const snap = state.snapshot;
     if (!snap) return;
     const s = snap.stats;
-    const score = securityScore(findings(snap, alerts));
-    const all = todos(snap, alerts);
-    const rest = all.length - SHOWN;
+    const score = securityScore(findings(snap, alerts ?? []));
+    const all = todos(snap, alerts ?? []);
+    const rest = showAll ? 0 : all.length - SHOWN;
     const todo = h(
       'section.todo',
       { 'aria-labelledby': 'todo-title' },
@@ -71,10 +81,13 @@ export function createOverview(openDevice: (id: string) => void): HTMLElement {
       h(
         'ul.todo-list',
         {},
+        failed ? h('li.none', { role: 'alert' }, alerts ? 'Alertes non mises à jour : le serveur n’a pas répondu.' : 'Les alertes n’ont pas pu être chargées : cette liste est incomplète.') : null,
         all.length
-          ? all.slice(0, SHOWN).map((t) => h('li', {}, sevMark(t.severity), h('div.what', {}, h('div.t', {}, t.title), h('p.muted', {}, t.detail)), action(t)))
-          : h('li.none', {}, 'Rien à traiter : aucun problème détecté.'),
-        rest > 0 ? h('li.more', {}, h('a', { href: '#/security' }, rest > 1 ? `Voir les ${rest} autres points` : 'Voir l’autre point', icon(ChevronRight))) : null,
+          ? all.slice(0, showAll ? undefined : SHOWN).map((t) => h('li', {}, sevMark(t.severity), h('div.what', {}, h('div.t', {}, t.title), h('p.muted', {}, t.detail)), action(t)))
+          : failed
+            ? null
+            : h('li.none', {}, alerts ? 'Rien à traiter : aucun problème détecté.' : 'Chargement…'),
+        rest > 0 ? h('li.more', {}, h('button', { onclick: () => expand() }, rest > 1 ? `Voir les ${rest} autres points` : 'Voir l’autre point', icon(ChevronDown))) : null,
       ),
     );
 
@@ -143,6 +156,7 @@ export function createOverview(openDevice: (id: string) => void): HTMLElement {
 
   subscribe((c) => {
     if (state.route !== 'overview') return;
+    if (c.has('route')) showAll = false;
     if (c.has('route') || c.has('snapshot')) void load();
   });
   return view;

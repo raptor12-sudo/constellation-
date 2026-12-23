@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "node scripts/gen-tokens.mjs && vite",
     "build": "node scripts/gen-tokens.mjs && tsc --noEmit && vite build",
+    "test": "node scripts/test.mjs",
     "typecheck": "tsc --noEmit",
     "tokens": "node scripts/gen-tokens.mjs",
     "preview": "vite preview"

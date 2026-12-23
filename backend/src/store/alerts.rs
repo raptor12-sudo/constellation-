@@ -483,7 +483,13 @@ impl Evaluation {
 /// be to count (a few discovery intervals).
 pub fn evaluate(conn: &mut Connection, now: i64, window: i64) -> anyhow::Result<Evaluation> {
     let tx = conn.transaction()?;
-    let conds = conditions(&tx, now, window)?;
+    let ev = evaluate_in(&tx, now, window)?;
+    tx.commit()?;
+    Ok(ev)
+}
+
+fn evaluate_in(tx: &Transaction, now: i64, window: i64) -> anyhow::Result<Evaluation> {
+    let conds = conditions(tx, now, window)?;
     let live: HashMap<String, (i64, String, Option<String>)> = tx
         .prepare("SELECT key, id, severity, device_id FROM alerts WHERE status != 'resolved'")?
         .query_map([], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?, r.get(3)?))))?
@@ -535,7 +541,7 @@ pub fn evaluate(conn: &mut Connection, now: i64, window: i64) -> anyhow::Result<
         };
         if let Some(dev) = &c.device_id {
             event(
-                &tx,
+                tx,
                 dev,
                 now,
                 "alert",
@@ -569,7 +575,7 @@ pub fn evaluate(conn: &mut Connection, now: i64, window: i64) -> anyhow::Result<
         )?;
         if let Some(dev) = dev {
             event(
-                &tx,
+                tx,
                 dev,
                 now,
                 "alert_resolved",
@@ -583,7 +589,6 @@ pub fn evaluate(conn: &mut Connection, now: i64, window: i64) -> anyhow::Result<
         "DELETE FROM alerts WHERE status = 'resolved' AND resolved_ts < ?1",
         [now - ALERT_RETENTION_DAYS * 86_400],
     )?;
-    tx.commit()?;
     Ok(ev)
 }
 
@@ -591,28 +596,44 @@ pub fn evaluate(conn: &mut Connection, now: i64, window: i64) -> anyhow::Result<
 
 /// Durations a maintenance can last, in hours. There is no unlimited one.
 pub const MAINTENANCE_HOURS: &[i64] = &[1, 4, 24];
-const MAINTENANCE_MAX: i64 = 24 * 3600;
-/// Settings-table key: device id → end (Unix seconds).
+/// How far the clock may step back during a maintenance without ending it.
+const CLOCK_TOLERANCE: i64 = 300;
+/// Settings-table key: device id → [`Span`].
 const MAINTENANCE_KEY: &str = "alerts.maintenance";
 /// End written by [`stop_maintenance`]: the next [`tick`] closes it.
 const STOPPED: i64 = 0;
 
-type Maintenance = BTreeMap<String, i64>;
-
-/// An end further away than the longest duration means the clock went back: it counts as over,
-/// so a machine without a hardware clock cannot stay silent for days.
-fn in_maintenance(until: i64, now: i64) -> bool {
-    now < until && until - now <= MAINTENANCE_MAX
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+struct Span {
+    from: i64,
+    until: i64,
 }
+
+impl Span {
+    /// A clock set back to before the start ends the maintenance, so a machine without a hardware
+    /// clock is not silenced for days. A smaller step back still extends it by that step.
+    fn contains(self, now: i64) -> bool {
+        self.from - CLOCK_TOLERANCE <= now && now < self.until
+    }
+}
+
+type Maintenance = BTreeMap<String, Span>;
 
 fn load_maintenance(c: &Connection) -> anyhow::Result<Maintenance> {
     Ok(query::get_kv(c, MAINTENANCE_KEY)?.unwrap_or_default())
 }
 
 /// Devices in maintenance now, with the end of each.
-pub fn maintenance(c: &Connection, now: i64) -> anyhow::Result<Maintenance> {
+pub fn maintenance(c: &Connection, now: i64) -> anyhow::Result<BTreeMap<String, i64>> {
+    Ok(active_maintenance(c, now)?
+        .into_iter()
+        .map(|(id, s)| (id, s.until))
+        .collect())
+}
+
+fn active_maintenance(c: &Connection, now: i64) -> anyhow::Result<Maintenance> {
     let mut m = load_maintenance(c)?;
-    m.retain(|_, until| in_maintenance(*until, now));
+    m.retain(|_, s| s.contains(now));
     Ok(m)
 }
 
@@ -624,7 +645,7 @@ pub fn start_maintenance(c: &Connection, id: &str, hours: i64, now: i64) -> anyh
     );
     let until = now + hours * 3600;
     let mut m = load_maintenance(c)?;
-    m.insert(id.to_string(), until);
+    m.insert(id.to_string(), Span { from: now, until });
     query::set_kv(c, MAINTENANCE_KEY, &m)?;
     Ok(until)
 }
@@ -633,7 +654,7 @@ pub fn start_maintenance(c: &Connection, id: &str, hours: i64, now: i64) -> anyh
 pub fn stop_maintenance(c: &Connection, id: &str, now: i64) -> anyhow::Result<bool> {
     let mut m = load_maintenance(c)?;
     match m.get_mut(id) {
-        Some(until) if in_maintenance(*until, now) => *until = STOPPED,
+        Some(s) if s.contains(now) => s.until = STOPPED,
         _ => return Ok(false),
     }
     query::set_kv(c, MAINTENANCE_KEY, &m)?;
@@ -665,30 +686,33 @@ pub struct Round {
     pub send: Evaluation,
 }
 
-/// Runs the rules, closes finished maintenances and decides what is sent.
+/// Runs the rules, closes finished maintenances and decides what is sent. All or nothing: a
+/// failed round leaves its alerts new for the next one.
 pub fn tick(c: &mut Connection, now: i64, window: i64) -> anyhow::Result<Round> {
-    let changes = evaluate(c, now, window)?;
-    let (active, over): (Maintenance, Maintenance) = load_maintenance(c)?
+    let tx = c.transaction()?;
+    let changes = evaluate_in(&tx, now, window)?;
+    let (active, over): (Maintenance, Maintenance) = load_maintenance(&tx)?
         .into_iter()
-        .partition(|(_, until)| in_maintenance(*until, now));
+        .partition(|(_, s)| s.contains(now));
     let mut send = changes.clone();
     send.opened.retain(|a| !muted(&active, a));
     send.resolved.retain(|a| !muted(&active, a));
     let mut ended = Vec::new();
     if !over.is_empty() {
         let sent: HashSet<i64> = send.opened.iter().map(|a| a.id).collect();
-        let late = list(c, true, i64::MAX)?
+        let late = list(&tx, true, i64::MAX)?
             .into_iter()
             .filter(|a| a.status == "open" && muted(&over, a) && !sent.contains(&a.id));
         send.opened.extend(late);
-        for (id, until) in &over {
+        for (id, s) in &over {
             ended.push(Ended {
-                name: name_of(c, id)?,
-                stopped: *until == STOPPED,
+                name: name_of(&tx, id)?,
+                stopped: s.until == STOPPED,
             });
         }
-        query::set_kv(c, MAINTENANCE_KEY, &active)?;
+        query::set_kv(&tx, MAINTENANCE_KEY, &active)?;
     }
+    tx.commit()?;
     Ok(Round {
         changes,
         ended,
@@ -722,6 +746,17 @@ pub fn ack(c: &Connection, id: i64, now: i64) -> anyhow::Result<bool> {
         "UPDATE alerts SET status = 'acked', acked_ts = ?2 WHERE id = ?1 AND status = 'open'",
         params![id, now],
     )? > 0)
+}
+
+/// Severity of an open alert, `None` if there is no such open alert.
+pub fn open_severity(c: &Connection, id: i64) -> anyhow::Result<Option<Severity>> {
+    Ok(c.query_row(
+        "SELECT severity FROM alerts WHERE id = ?1 AND status = 'open'",
+        [id],
+        |r| r.get::<_, String>(0),
+    )
+    .optional()?
+    .map(|s| Severity::parse(&s)))
 }
 
 /// Undoes [`ack`]. Returns `false` if there is no such ignored alert.
@@ -784,7 +819,7 @@ pub struct AlertCounts {
 
 /// [`counts`], with the active alerts.
 pub fn counts_at(c: &Connection, now: i64) -> anyhow::Result<AlertCounts> {
-    let m = maintenance(c, now)?;
+    let m = active_maintenance(c, now)?;
     let mut n = counts(c)?;
     for a in list(c, true, i64::MAX)? {
         if a.status == "open" && !muted(&m, &a) {
@@ -1315,8 +1350,10 @@ mod tests {
             start_maintenance(&c, "nas", 24, T0).unwrap(),
             T0 + 24 * 3600
         );
-        // The clock went back by a day: the maintenance does not get longer.
-        assert!(maintenance(&c, T0 - 86_400).unwrap().is_empty());
+        // The clock went back: the maintenance does not get longer, but a small step is ignored.
+        for (back, active) in [(86_400, false), (7200, false), (2, true)] {
+            assert_eq!(maintenance(&c, T0 - back).unwrap().len(), active as usize);
+        }
         cert(&c, "nas", T0, 5);
         assert!(tick(&mut c, T0 + 10, W).unwrap().send.opened.is_empty());
         assert!(stop_maintenance(&c, "nas", T0 + 20).unwrap());
@@ -1330,5 +1367,18 @@ mod tests {
             }]
         );
         assert_eq!(r.send.opened.len(), 1);
+    }
+
+    #[test]
+    fn a_failed_round_does_not_lose_its_alerts() {
+        let mut c = db();
+        host(&c, "nas", "10.0.0.10", "online", "[]");
+        cert(&c, "nas", T0, 5);
+        c.execute_batch("ALTER TABLE settings RENAME TO settings_away")
+            .unwrap();
+        assert!(tick(&mut c, T0, W).is_err());
+        c.execute_batch("ALTER TABLE settings_away RENAME TO settings")
+            .unwrap();
+        assert_eq!(tick(&mut c, T0 + 30, W).unwrap().send.opened.len(), 1);
     }
 }

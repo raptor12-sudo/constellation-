@@ -94,6 +94,15 @@ async function act(what: string, fn: () => Promise<unknown>): Promise<void> {
   cache = null;
 }
 
+/** Ignores an alert as shown here; one that is already closed or ignored needs nothing. */
+async function ignore(a: Alert): Promise<void> {
+  try {
+    await api.ackAlert(a.id, a.severity);
+  } catch (e) {
+    if (!(e instanceof ApiError && e.status === 404)) throw e;
+  }
+}
+
 /** « 23:40 », or « demain à 22:40 ». */
 function endsAt(ts: number): string {
   const d = new Date(ts * 1000);
@@ -136,6 +145,7 @@ function policyRow(n: Net): HTMLElement {
 export function createAlertsView(openDevice: (id: string) => void): HTMLElement {
   let history = false;
   let showIgnored = false;
+  let refreshSkipped = false;
   let rows: Alert[] | null = null;
   let error = '';
   let sending: NotifyConfig | null = null;
@@ -219,7 +229,7 @@ export function createAlertsView(openDevice: (id: string) => void): HTMLElement 
         {
           'data-k': `ignore-${key}`,
           'aria-label': `Ignorer ${alerts.length > 1 ? `les ${alerts.length} alertes` : 'l’alerte'} de ${name}`,
-          onclick: () => void act('Alerte non ignorée', () => Promise.all(alerts.map((a) => api.ackAlert(a.id)))).then(refresh),
+          onclick: () => void act('Alerte non ignorée', () => Promise.all(alerts.map(ignore))).then(refresh),
         },
         icon(BellOff),
         'Ignorer',
@@ -237,6 +247,8 @@ export function createAlertsView(openDevice: (id: string) => void): HTMLElement 
             run: () => void act('Maintenance non commencée', () => api.startMaintenance(d.id, hours)).then(refresh),
           })),
           'Les alertes de sécurité restent envoyées.',
+          // The menu closes on press: redrawing before the click lands would swallow it.
+          () => void setTimeout(() => refreshSkipped && render(), 500),
         ),
       );
       acts.append(btn);
@@ -255,14 +267,15 @@ export function createAlertsView(openDevice: (id: string) => void): HTMLElement 
     );
   }
 
-  function maintenanceRow(id: string, until: number, waiting: number): HTMLElement {
+  function maintenanceRow(id: string, until: number, waiting: Alert[]): HTMLElement {
     const d = deviceById(id);
     return h(
       'div.alert-fold',
       {},
       icon(Wrench),
-      h('span', {}, h('b', {}, d ? deviceName(d) : id), ` est en maintenance encore ${remaining(until)}.`, waiting ? ` ${plural(waiting, 'alerte en attente', 'alertes en attente')}.` : ''),
+      h('span', {}, h('b', {}, d ? deviceName(d) : id), ` est en maintenance encore ${remaining(until)}.`, waiting.length ? ` ${plural(waiting.length, 'alerte en attente', 'alertes en attente')}.` : ''),
       h('button.btn', { 'data-k': `resume-${id}`, onclick: () => void act('Surveillance non reprise', () => api.stopMaintenance(id)).then(refresh) }, 'Reprendre la surveillance'),
+      waiting.length ? h('ul', {}, waiting.map((a) => h('li', {}, sevMark(a.severity), h('span', {}, a.title)))) : null,
     );
   }
 
@@ -304,7 +317,8 @@ export function createAlertsView(openDevice: (id: string) => void): HTMLElement 
 
   function render(): void {
     // An open menu is not taken away by a background refresh.
-    if (list.querySelector('.menu')) return;
+    refreshSkipped = !!list.querySelector('.menu');
+    if (refreshSkipped) return;
     if (!rows) {
       setChildren(list, h('p.empty', {}, error || 'Chargement…'));
       return;
@@ -326,7 +340,7 @@ export function createAlertsView(openDevice: (id: string) => void): HTMLElement 
         list,
         [...groups].map(([id, alerts]) => block(id, alerts)),
         active.length ? null : h('p.empty', {}, icon(Check), 'Rien à traiter.'),
-        Object.entries(snap?.maintenance ?? {}).map(([id, until]) => maintenanceRow(id, until, waiting.filter((a) => a.device_id === id).length)),
+        Object.entries(snap?.maintenance ?? {}).map(([id, until]) => maintenanceRow(id, until, waiting.filter((a) => a.device_id === id))),
         ignored.length ? ignoredRow(ignored) : null,
         history ? h('h3.sep', {}, done.length ? 'Résolues' : 'Aucune alerte résolue ces 90 derniers jours.') : null,
         history && done.length ? h('ul.alert-list', {}, done.map(alertItem)) : null,

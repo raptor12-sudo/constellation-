@@ -1,4 +1,4 @@
-import type { NotifyConfig, NotifyKind, UpdateStatus, MonitoringReport, ScanRow, TrafficReport, Alert, LogLine, NetworkPolicy, ScanType, Settings, SettingsResponse, StateSnapshot, DeviceEvent, Notes, ContainerAction } from './types';
+import type { Severity, NotifyConfig, NotifyKind, UpdateStatus, MonitoringReport, ScanRow, TrafficReport, Alert, LogLine, NetworkPolicy, ScanType, Settings, SettingsResponse, StateSnapshot, DeviceEvent, Notes, ContainerAction } from './types';
 
 const TOKEN_KEY = 'constellation.token';
 
@@ -81,7 +81,8 @@ export const api = {
   checkImages: () => request<{ checked: number }>('POST', '/api/images/check'),
   approveAll: () => request<{ approved: number }>('POST', '/api/devices/approve'),
   alerts: (all = false) => request<Alert[]>('GET', `/api/alerts${all ? '?all=true' : ''}`),
-  ackAlert: (id: number) => request<{ ok: boolean }>('POST', `/api/alerts/${id}/ack`),
+  /** Refused (409) if the alert is now worse than `seen`. */
+  ackAlert: (id: number, seen: Severity) => request<{ ok: boolean }>('POST', `/api/alerts/${id}/ack?severity=${seen}`),
   restoreAlert: (id: number) => request<{ ok: boolean }>('POST', `/api/alerts/${id}/restore`),
   startMaintenance: (deviceId: string, hours: 1 | 4 | 24) => request<{ until: number }>('PUT', `/api/devices/${encodeURIComponent(deviceId)}/maintenance`, { hours }),
   stopMaintenance: (deviceId: string) => request<{ ok: boolean }>('DELETE', `/api/devices/${encodeURIComponent(deviceId)}/maintenance`),

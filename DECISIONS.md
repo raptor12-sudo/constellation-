@@ -639,9 +639,11 @@ outbound call.
 - **At the end**, planned or by hand, every alert of the device that is still open is sent, except
   the ignored ones. This includes alerts already sent before the maintenance: a reminder is safer
   than a silence.
-- **Stored in the settings table** (`alerts.maintenance`: device → end), so there is no migration and
-  an older version ignores it. An end more than 24 h away means the clock went back: the
-  maintenance is over, so a Pi without a hardware clock cannot stay silent.
+- **Stored in the settings table** (`alerts.maintenance`: device → start and end), so there is no
+  migration and an older version ignores it. A clock set back to before the start ends the
+  maintenance, so a Pi without a hardware clock cannot stay silent.
+- **Ignoring** sends the severity on screen: if the alert got worse meanwhile, the server refuses
+  (409), since nothing would bring a critical alert back.
 
 ## Overview, map and search (2026-12-23)
 

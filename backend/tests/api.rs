@@ -927,6 +927,7 @@ async fn ignore_and_maintenance_from_the_api() {
     )
     .unwrap();
     let mut bus = state.bus.subscribe();
+    let (store, runner) = (state.store.clone(), state.runner.clone());
     let app = api::router(state);
     call(
         &app,
@@ -942,9 +943,17 @@ async fn ignore_and_maintenance_from_the_api() {
         .as_array()
         .unwrap()
         .iter()
-        .find(|a| a["kind"] == "cert_expiry")
+        .find(|a| a["kind"] == "cert_expiry" && a["severity"] == "warning")
         .unwrap();
     let (id, dev) = (a["id"].as_i64().unwrap(), a["device_id"].as_str().unwrap());
+
+    // The user saw something less severe than what it is now: refused, still open.
+    let uri = format!("/api/alerts/{id}/ack");
+    let stale = format!("{uri}?severity=info");
+    assert_eq!(
+        call(&app, "POST", &stale, None, None).await.0,
+        StatusCode::CONFLICT
+    );
 
     // Ignore, then restore.
     let status = async || {
@@ -982,6 +991,25 @@ async fn ignore_and_maintenance_from_the_api() {
     let (_, s) = call(&app, "GET", "/api/state", None, None).await;
     assert_eq!(s["maintenance"][dev], r["until"]);
     assert!(journal(&app).await.contains("commencée pour 1 h"));
+
+    // Meanwhile, an alert of this device is recorded, not published. Without
+    // their rows, all the alerts are new again.
+    while bus.try_recv().is_ok() {}
+    store
+        .with(|c| {
+            c.execute("DELETE FROM alerts", [])?;
+            Ok(())
+        })
+        .unwrap();
+    runner.evaluate_alerts().await;
+    let mut published = Vec::new();
+    while let Ok(ev) = bus.try_recv() {
+        if let BusEvent::Alert(a) = ev {
+            published.push((a.device_id.unwrap(), a.kind));
+        }
+    }
+    assert!(!published.is_empty(), "the other devices are not muted");
+    assert!(!published.contains(&(dev.to_string(), "cert_expiry".to_string())));
 
     while bus.try_recv().is_ok() {}
     assert_eq!(

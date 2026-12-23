@@ -204,16 +204,16 @@ export function createTree(onOpen: (id: string) => void): TreeApi {
       ),
       rows.length ? null : h('li.none', { role: 'none' }, 'Aucun appareil avec ces filtres.'),
     );
-    if (focused) focusRow(current);
+    if (focused) focusRow(current, true);
   }
 
   const rowEl = (id: string | null): HTMLElement | undefined => [...list.querySelectorAll<HTMLElement>('.tree-row')].find((r) => r.dataset.id === id);
-  function focusRow(id: string | null): void {
+  function focusRow(id: string | null, keepScroll = false): void {
     rowEl(current)?.setAttribute('tabindex', '-1');
     current = id;
     const r = rowEl(id);
     r?.setAttribute('tabindex', '0');
-    r?.focus();
+    r?.focus({ preventScroll: keepScroll });
   }
 
   list.addEventListener('keydown', (e) => {
