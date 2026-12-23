@@ -1,221 +1,239 @@
-import { ChevronDown, ChevronUp, LoaderCircle, Maximize, Network, Orbit, RefreshCw, ZoomIn, ZoomOut } from 'lucide';
-import type { GraphApi } from '../graph/graph';
-import { deviceById, setDockerLayer, setMapMode, state, subscribe, toggleGroup, update, type MapMode } from '../state';
-import { h, icon, isMobile, setChildren } from '../util/dom';
-import { timeAgo } from '../util/format';
+import { Boxes, ChevronsDownUp, ChevronsUpDown } from 'lucide';
 import { api } from '../api';
-import { newCount } from './device-extras';
+import type { NetMap, NodeState } from '../graph/links';
+import { deviceById, setDockerLayer, state, subscribe, update } from '../state';
+import type { Alert, Device, MonitoringReport } from '../types';
+import { h, icon, isMobile, keepFocus, setChildren } from '../util/dom';
+import { deviceName, plural, primaryIp, timeAgo, typeLabel } from '../util/format';
+import { todos } from '../util/todo';
+import { byState, createNetMap, linkText, stateMark, STATE_LABEL } from './netmap';
+import { bars, meter, rttFmt, sevMark } from './page-kit';
+import { showFinding } from './security';
 import { toast } from './toast';
-import { createTree, type TreeApi } from './tree';
 
-let graph: GraphApi | null = null;
-/** False while the only layout ran in a hidden (zero-size) container. */
-let laidOutVisible = false;
-let pendingFocus: string | null = null;
-let tree: TreeApi | null = null;
-/** Phones: the tree reads without zoom, the graph is one tap away. */
-let phoneView: 'tree' | 'graph' = 'tree';
-const treeShown = (): boolean => isMobile() && phoneView === 'tree';
+const TODO_SHOWN = 5;
+const ROWS_SHOWN = 25;
+let pendingReveal: string | null = null;
 
-/** Selects a device on the map and centers it (from the table, or after a route change). */
+/** Selects a device on the map and brings it into view (from the search, or after a route change). */
 export function focusOnMap(id: string): void {
-  // A container cannot be centered while its layer is hidden.
+  // A container cannot be shown while its layer is hidden.
   if (deviceById(id)?.kind === 'container' && !state.filters.docker) setDockerLayer(true);
-  if (treeShown()) tree?.reveal(id);
-  if (graph) graph.select(id, true);
-  else pendingFocus = id;
+  pendingReveal = id;
+  update({ selected: id, details: false });
 }
 
-export function mapActions(): { fit: () => void; relayout: () => void } {
-  return { fit: () => graph?.fit(), relayout: () => graph?.relayout() };
-}
+const names = (list: Device[]): string => list.slice(0, 3).map(deviceName).join(', ') + (list.length > 3 ? ` et ${list.length - 3} autre${list.length > 4 ? 's' : ''}` : '');
+const ms = (us: number): string => rttFmt(us).replace('.', ',');
 
-function legendItem(shape: string, color: string, label: string): HTMLElement {
-  return h('li', {}, h(`span.sw.${shape}`, { style: `--c: var(${color})` }), label);
-}
-
-export function createMapView(): { view: HTMLElement; switcher: HTMLElement } {
-  const canvas = h('div.map-canvas', { role: 'application', 'aria-label': 'Carte du réseau. La page Appareils donne la même liste au clavier.' });
-  const grid = h('div.map-grid');
-  const tip = h('div.map-tip', { hidden: true });
-  const loading = h('div.map-loading', {}, h('span', { style: 'display:flex;gap:8px;align-items:center' }, icon(LoaderCircle, 'spin'), 'Chargement de la carte…'));
-  const statsBox = h('div.map-panel.mini-stats', { 'aria-live': 'off' });
-
-  // Collapsed unless the user opened it: it covers part of the map.
-  const LEGEND_KEY = 'constellation.legend.open';
-  let legendCollapsed = (() => {
-    try {
-      return window.localStorage.getItem(LEGEND_KEY) !== '1';
-    } catch {
-      return true;
-    }
-  })();
-  const legendList = h(
-    'ul',
-    {},
-    legendItem('circle', '--color-node-subnet', 'Sous-réseau'),
-    legendItem('rect', '--color-node-docker', 'Réseau Docker'),
-    legendItem('hex', '--color-node-self', 'Cet hôte'),
-    legendItem('diamond', '--color-node-gateway', 'Passerelle'),
-    legendItem('circle', '--color-category-computer', 'Appareil (couleur par type)'),
-    legendItem('rect', '--color-node-container-from', 'Conteneur'),
-    legendItem('rect.stack', '--color-node-container-from', 'Projet compose'),
-    legendItem('circle', '--color-status-info', 'Nouveau, à valider'),
-    legendItem('circle', '--color-status-warning', 'Alerte (avertissement)'),
-    legendItem('circle', '--color-status-error', 'Alerte critique'),
-    legendItem('circle.double', '--color-status-error', 'Alerte de sécurité'),
-    h('li', {}, h('span.sw.line'), 'Câble (port du switch)'),
-    h('li', {}, h('span.sw.line.dotted'), 'Wi-Fi (SSID, signal)'),
-    h('li', {}, h('span.sw.dashed'), 'Hors ligne / arrêté'),
-  );
-  const legendBtn = h('button', { 'aria-label': 'Afficher ou masquer la légende', 'aria-expanded': String(!legendCollapsed) }, icon(legendCollapsed ? ChevronUp : ChevronDown));
-  const legend = h('div.map-panel.legend', { class: legendCollapsed ? 'collapsed' : '' }, h('h4', {}, 'Légende', legendBtn), legendList);
-  legendBtn.addEventListener('click', () => {
-    legendCollapsed = !legendCollapsed;
-    legend.classList.toggle('collapsed', legendCollapsed);
-    legendBtn.setAttribute('aria-expanded', String(!legendCollapsed));
-    legendBtn.replaceChildren(icon(legendCollapsed ? ChevronUp : ChevronDown));
-    try {
-      window.localStorage.setItem(LEGEND_KEY, legendCollapsed ? '0' : '1');
-    } catch {
-      /* storage disabled */
-    }
-  });
-
-  const ctl = (ic: Parameters<typeof icon>[0], label: string, fn: () => void): HTMLElement =>
-    h('button', { 'aria-label': label, title: label, onclick: fn }, icon(ic));
-  const modeBtn = (m: MapMode, ic: Parameters<typeof icon>[0], label: string): HTMLElement =>
-    h('button', { 'aria-label': label, title: label, 'aria-pressed': String(state.mapMode === m), 'data-mode': m, onclick: () => setMapMode(m) }, icon(ic));
-  const modes = h('div', { role: 'group', 'aria-label': 'Disposition de la carte', style: 'display:contents' }, modeBtn('organic', Orbit, 'Vue organique'), modeBtn('topology', Network, 'Vue topologie (Internet, passerelle, switchs, points d’accès)'));
-  const markMode = (): void => modes.querySelectorAll('button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.mode === state.mapMode)));
-  const controls = h(
-    'div.map-panel.map-controls',
-    {},
-    ctl(ZoomIn, 'Zoom avant', () => graph?.zoomBy(1.25)),
-    ctl(ZoomOut, 'Zoom arrière', () => graph?.zoomBy(0.8)),
-    h('hr'),
-    ctl(Maximize, 'Ajuster la vue (f)', () => graph?.fit()),
-    ctl(RefreshCw, 'Relancer la disposition (r)', () => graph?.relayout()),
-    h('hr'),
-    modes,
-  );
-
-  const view = h('section.view.view-map', { 'aria-label': 'Carte' }, grid, canvas, loading, statsBox, legend, controls, tip);
-
-  const seg = (v: 'tree' | 'graph', label: string): HTMLElement =>
-    h('button', { 'aria-pressed': String(phoneView === v), onclick: () => setPhoneView(v) }, label);
-  const segBtns = [seg('tree', 'Arbre'), seg('graph', 'Graphe')];
-  const switcher = h('div.segmented.map-switch', { role: 'group', 'aria-label': 'Affichage de la carte' }, segBtns);
-  tree = createTree((id) => update({ selected: id }));
-  view.append(tree.el);
-  view.dataset.view = phoneView;
-  const renderTree = (): void => {
-    if (state.route === 'map' && treeShown()) tree?.render();
+/** Network map: key figures, the map, what is selected and what to deal with, then the list. */
+export function createMapView(): HTMLElement {
+  const tiles = h('div.tiles');
+  const layer = h('button.btn.docker-layer', { role: 'switch', onclick: () => setDockerLayer(!state.filters.docker) }, icon(Boxes), 'Docker', h('span.switch', { 'aria-hidden': 'true' }, h('span')));
+  const view = createNetMap((id) => update({ selected: id, details: false }));
+  const fold = (on: boolean): HTMLElement => {
+    const label = on ? 'Tout replier' : 'Tout déplier';
+    return h('button.btn.btn-icon', { 'aria-label': label, title: label, onclick: () => view.foldAll(on) }, icon(on ? ChevronsDownUp : ChevronsUpDown));
   };
-  function setPhoneView(v: 'tree' | 'graph'): void {
-    phoneView = v;
-    view.dataset.view = v;
-    segBtns[0].setAttribute('aria-pressed', String(v === 'tree'));
-    segBtns[1].setAttribute('aria-pressed', String(v === 'graph'));
-    renderTree();
-    if (v === 'graph') graph?.fit();
+  const key = (s: NodeState, label: string): HTMLElement => h('li', {}, stateMark(s), label);
+  const legend = h(
+    'ul.map-legend',
+    { 'aria-label': 'Légende' },
+    key('ok', 'En ligne'),
+    key('down', 'En panne'),
+    key('cut', 'Coupé'),
+    key('absent', 'Absent'),
+    key('new', 'Nouveau'),
+    h('li', {}, h('span.line'), 'Lien connu'),
+    h('li', {}, h('span.line.guess'), 'Lien supposé'),
+  );
+  const picked = h('section.side-box.picked', { 'aria-label': 'Appareil sélectionné' });
+  const todo = h('section.side-box', { 'aria-label': 'À traiter' });
+  const table = h('section.map-table', { 'aria-label': 'Liste des appareils' });
+  const page = h(
+    'section.view.view-map',
+    { 'aria-label': 'Carte du réseau' },
+    tiles,
+    h('div.map-row', {}, h('div.map-card', {}, h('div.map-head', {}, legend, h('span.spacer'), layer, fold(true), fold(false)), view.el), h('div.map-side', {}, picked, todo)),
+    table,
+  );
+
+  let map: NetMap | null = null;
+  let allRows = false;
+  let alerts: Alert[] | null = null;
+  let alertsFailed = false;
+  let mon: MonitoringReport | null = null;
+  let monAt = 0;
+  const rtt = (id: string): number | undefined => mon?.hosts.find((x) => x.id === id)?.latency?.last;
+
+  async function load(): Promise<void> {
+    const stale = Date.now() - monAt > 30_000;
+    if (stale) monAt = Date.now();
+    const [a, m] = await Promise.allSettled([api.alerts(), stale ? api.monitoring(24) : mon]);
+    alertsFailed = a.status === 'rejected';
+    if (a.status === 'fulfilled') alerts = a.value;
+    if (m.status === 'fulfilled') mon = m.value;
+    renderAround();
   }
-  window.matchMedia('(max-width: 767px)').addEventListener('change', renderTree);
 
-  const renderStats = (): void => {
-    const s = state.snapshot?.stats;
-    if (!s) return;
-    const last = state.snapshot?.scans.last.fast?.finished;
-    setChildren(statsBox, 
-      h('span', {}, h('b', {}, `${s.hosts_online}/${s.hosts}`), ' hôtes en ligne'),
-      h('span', {}, h('b', {}, `${s.containers_running}`), ' conteneurs actifs'),
-      h('span', {}, h('b', {}, `${s.open_ports}`), ' ports ouverts'),
-      last ? h('span', { title: 'Dernière découverte' }, `Vu ${timeAgo(last)}`) : null,
-      newCount()
-        ? h(
-            'button.new-pill',
-            {
-              title: 'Marquer tous les nouveaux appareils comme connus',
-              onclick: () =>
-                void api
-                  .approveAll()
-                  .then((r) => toast('ok', `${r.approved} appareil(s) validé(s)`))
-                  .catch(() => toast('error', 'Validation impossible')),
-            },
-            h('b', {}, String(newCount())),
-            ' nouveau(x) · Tout valider',
-          )
-        : null,
+  function renderTiles(m: NetMap): void {
+    const hosts = [...m.nodes.values()].filter((n) => n.device.kind === 'host').sort(byState);
+    const on = hosts.filter((n) => n.state === 'ok' || n.state === 'new' || n.device.status === 'online').length;
+    const off = hosts.filter((n) => n.device.status !== 'online');
+    const fresh = hosts.filter((n) => n.device.kind === 'host' && n.device.role !== 'self' && n.device.notes?.approved === false);
+    const gw = hosts.find((n) => n.device.role === 'gateway');
+    const lat = mon?.hosts.find((x) => x.id === gw?.device.id);
+    const tile = (label: string, value: (Node | string)[], ...rest: (Node | string | null)[]): HTMLElement => h('div.tile', {}, h('h2', {}, label), h('div.big', {}, value), rest);
+    keepFocus(tiles, () =>
+      setChildren(
+        tiles,
+        tile('En ligne', [h('b', {}, String(on)), ` / ${hosts.length}`], meter(hosts.length ? on / hosts.length : 0, 'ok')),
+        lat?.latency
+          ? tile('Latence passerelle', [h('b', {}, ms(lat.latency.last))], lat.series.length > 1 ? bars(lat.series.map((p) => p[1]), 160, 26, `Latence sur 24 h, moyenne ${ms(lat.latency.avg)}`) : h('p', {}, `Moyenne ${ms(lat.latency.avg)}`))
+          : null,
+        tile('Hors ligne', [stateMark(off.some((n) => n.state === 'down') ? 'down' : off.length ? 'absent' : 'ok'), h('b', {}, String(off.length))], h('p', {}, off.length ? names(off.map((n) => n.device)) : 'Tous les appareils répondent')),
+        tile(
+          'Nouveaux à approuver',
+          [stateMark(fresh.length ? 'new' : 'ok'), h('b', {}, String(fresh.length))],
+          h('p', {}, fresh.length ? names(fresh.map((n) => n.device)) : 'Aucun'),
+          fresh.length ? h('button.btn', { 'data-k': 'approve', onclick: () => void approve() }, 'Tout approuver') : null,
+        ),
+      ),
     );
+  }
+
+  const approve = async (): Promise<void> => {
+    try {
+      const r = await api.approveAll();
+      toast('ok', plural(r.approved, 'appareil approuvé', 'appareils approuvés'));
+    } catch {
+      toast('error', 'Approbation impossible');
+    }
   };
 
-  // Cytoscape is loaded lazily so the first paint does not wait for ~500 kB of JS.
-  void import('../graph/graph').then(({ createGraph }) => {
-    laidOutVisible = state.route === 'map';
-    graph = createGraph(canvas, {
-      onSelect: (id) => update({ selected: id }),
-      onToggleGroup: (id) => toggleGroup(id),
-      onViewport: (pan, zoom) => {
-        let size = 24 * zoom;
-        while (size < 12) size *= 2;
-        grid.style.backgroundSize = `${size}px ${size}px`;
-        grid.style.backgroundPosition = `${pan.x}px ${pan.y}px`;
-      },
-      insets: () => {
-        const det = document.querySelector<HTMLElement>('.details');
-        const sheet = document.querySelector<HTMLElement>('.sheet');
-        const mobile = window.matchMedia('(max-width: 767px)').matches;
-        return {
-          right: !mobile && det && !det.hidden ? det.offsetWidth + 24 : 0,
-          bottom: mobile && sheet?.classList.contains('half') ? canvas.clientHeight * 0.45 : 0,
-        };
-      },
-      onHover: (info) => {
-        if (!info) {
-          tip.hidden = true;
-          return;
-        }
-        setChildren(tip, h('b', {}, info.title), info.sub ? h('span', {}, info.sub) : null);
-        tip.style.left = `${info.x}px`;
-        tip.style.top = `${info.y}px`;
-        tip.hidden = false;
-      },
-    });
-    loading.remove();
-    graph.filter(state.filters);
-    if (state.snapshot) graph.update(state.snapshot, new Set(), state.expanded, state.mapMode);
-    if (pendingFocus) {
-      graph.select(pendingFocus, true);
-      pendingFocus = null;
-    } else if (state.selected) graph.select(state.selected, false);
-  });
+  /** Where a device is plugged in; `null` when it is not known. */
+  function plugged(id: string): string | null {
+    const l = map?.nodes.get(id)?.link;
+    const p = l?.certain ? map?.nodes.get(l.parent) : undefined;
+    return l && p ? [deviceName(p.device), linkText(l)].filter(Boolean).join(', ') : null;
+  }
 
-  let prevSelected = state.selected;
-  subscribe((changed) => {
-    if (changed.has('snapshot')) renderStats();
-    if (changed.has('mapMode')) markMode();
-    if (['snapshot', 'filters', 'expanded', 'selected', 'route'].some((k) => changed.has(k as 'route'))) renderTree();
-    if ((changed.has('snapshot') || changed.has('expanded') || changed.has('mapMode')) && graph && state.snapshot) {
-      graph.update(state.snapshot, changed.has('snapshot') ? state.fresh : new Set(), state.expanded, state.mapMode);
-      if (changed.has('expanded') && state.selected) graph.select(state.selected, false);
+  function renderPicked(): void {
+    const n = state.selected ? map?.nodes.get(state.selected) : undefined;
+    if (!n) return setChildren(picked, h('h2', {}, 'Appareil sélectionné'), h('p.muted', {}, 'Choisissez un appareil sur la carte ou dans la liste.'));
+    const d = n.device;
+    const lat = rtt(d.id);
+    const mac = d.interfaces.find((i) => i.mac)?.mac;
+    const row = (k: string, v: string | null | undefined, mono = false): Node[] => (v ? [h('dt', {}, k), h(mono ? 'dd.mono' : 'dd', {}, v)] : []);
+    keepFocus(picked, () =>
+      setChildren(
+        picked,
+        h('h2', {}, 'Appareil sélectionné'),
+        h('div.who', {}, stateMark(n.state), h('b', {}, deviceName(d)), h('span', {}, n.label || STATE_LABEL[n.state])),
+        h(
+          'dl',
+          {},
+          row('Type', typeLabel(d)),
+          row('Adresse', primaryIp(d), true),
+          row('MAC', mac, true),
+          row('Fabricant', d.vendor),
+          row('Raccordé à', plugged(d.id)),
+          row('Latence', lat === undefined ? null : ms(lat), true),
+          row('Ports ouverts', d.ports.length ? d.ports.slice(0, 8).map((p) => p.port).join(', ') + (d.ports.length > 8 ? '…' : '') : null, true),
+          row('Vu', timeAgo(d.last_seen)),
+        ),
+        h('button.btn', { 'data-k': 'full', onclick: () => update({ details: true }) }, 'Fiche complète'),
+      ),
+    );
+  }
+
+  function renderTodo(): void {
+    const snap = state.snapshot;
+    if (!snap) return;
+    const all = todos(snap, alerts ?? []);
+    const open = (id: string, devices: string[]): void => {
+      const known = [...new Set(devices)].filter((x) => deviceById(x));
+      if (known.length === 1) focusOnMap(known[0]);
+      else if (id.startsWith('alert-')) location.hash = '#/alerts';
+      else showFinding(id);
+    };
+    keepFocus(todo, () =>
+      setChildren(
+        todo,
+        h('h2', {}, 'À traiter', all.length ? h('span.n', {}, String(all.length)) : null),
+        alertsFailed ? h('p.muted', { role: 'alert' }, 'Alertes non chargées : cette liste est incomplète.') : null,
+        all.length ? h('ul', {}, all.slice(0, TODO_SHOWN).map((t) => h('li', {}, h('button', { 'data-k': `todo-${t.id}`, onclick: () => open(t.id, t.devices) }, sevMark(t.severity), h('span', {}, t.title))))) : alertsFailed ? null : h('p.muted', {}, alerts ? 'Rien à traiter.' : 'Chargement…'),
+        all.length > TODO_SHOWN ? h('a.link', { href: '#/overview' }, `Voir les ${all.length} points`) : null,
+      ),
+    );
+  }
+
+  function renderTable(m: NetMap): void {
+    const hosts = [...m.nodes.values()].filter((n) => n.device.kind === 'host').sort(byState);
+    const links = hosts.some((n) => n.link?.certain);
+    const timed = hosts.some((n) => rtt(n.device.id) !== undefined);
+    keepFocus(table, () =>
+      setChildren(
+        table,
+        h(
+          'table',
+          {},
+          h('thead', {}, h('tr', {}, ['Appareil', 'Adresse', links ? 'Raccordé à' : null, timed ? 'Latence' : null, 'État'].map((t) => (t ? h('th', { scope: 'col' }, t) : null)))),
+          h(
+            'tbody',
+            {},
+            hosts.slice(0, allRows ? undefined : ROWS_SHOWN).map((n) => {
+              const d = n.device;
+              const lat = n.device.status === 'online' ? rtt(d.id) : undefined;
+              return h(
+                'tr',
+                { 'aria-selected': String(state.selected === d.id), onclick: () => (isMobile() ? update({ selected: d.id }) : focusOnMap(d.id)) },
+                h('td', {}, h('button', { 'data-k': `row-${d.id}` }, deviceName(d))),
+                h('td.mono', {}, primaryIp(d) ?? '—'),
+                links ? h('td', {}, plugged(d.id) ?? (d.role === 'gateway' ? '—' : h('span.muted', {}, 'Inconnu'))) : null,
+                timed ? h('td.mono', {}, lat === undefined ? '—' : ms(lat)) : null,
+                h('td', {}, h('span.st', {}, stateMark(n.state), n.label || STATE_LABEL[n.state])),
+              );
+            }),
+          ),
+        ),
+        hosts.length > ROWS_SHOWN && !allRows
+          ? h(
+              'button.btn',
+              {
+                onclick: () => {
+                  allRows = true;
+                  renderTable(m);
+                  table.querySelectorAll<HTMLElement>('tbody button')[ROWS_SHOWN]?.focus();
+                },
+              },
+              `Voir les ${hosts.length} appareils`,
+            )
+          : null,
+      ),
+    );
+  }
+
+  function renderAround(): void {
+    if (!map) return;
+    renderTiles(map);
+    renderPicked();
+    renderTodo();
+    renderTable(map);
+  }
+
+  subscribe((c) => {
+    if (state.route !== 'map' || !state.snapshot) return;
+    if (!['route', 'snapshot', 'filters', 'selected'].some((k) => c.has(k as 'route'))) return;
+    layer.setAttribute('aria-checked', String(state.filters.docker));
+    layer.hidden = !state.snapshot.stats.containers;
+    map = view.render(state.snapshot);
+    if (pendingReveal) {
+      view.reveal(pendingReveal);
+      pendingReveal = null;
     }
-    if (changed.has('filters')) graph?.filter(state.filters);
-    if (changed.has('selected') && state.selected !== prevSelected) {
-      prevSelected = state.selected;
-      graph?.select(state.selected, false);
-    }
-    if (changed.has('route') && state.route === 'map')
-      requestAnimationFrame(() => {
-        graph?.resize();
-        // Laid out while hidden (another section was open first): lay out again at the real size.
-        if (graph && !laidOutVisible) {
-          laidOutVisible = true;
-          graph.relayout();
-        }
-      });
+    renderAround();
+    if (c.has('route') || c.has('snapshot')) void load();
   });
-  window.addEventListener('resize', () => graph?.resize());
-  const mo = new MutationObserver(() => graph?.retheme());
-  mo.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
-  return { view, switcher };
+  return page;
 }

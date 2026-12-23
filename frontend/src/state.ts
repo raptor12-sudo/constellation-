@@ -20,10 +20,7 @@ export type Route =
 /** Routes rendered by the table view, each with its own content. */
 export const TABLE_ROUTES: Route[] = ['devices', 'containers', 'ports', 'web'];
 /** Routes that use the search and filter toolbar. */
-export const TOOLBAR_ROUTES: Route[] = ['devices', 'containers', 'ports', 'web', 'map'];
-/** organic: force layout; topology: Omada-style tree, Internet → gateway → switches → APs → clients. */
-export type MapMode = 'organic' | 'topology';
-const MODE_KEY = 'constellation.mapmode.v1';
+export const TOOLBAR_ROUTES: Route[] = ['devices', 'containers', 'ports', 'web'];
 const OFFLINE_KEY = 'constellation.showOffline';
 const DOCKER_KEY = 'constellation.map.docker';
 
@@ -48,7 +45,8 @@ export interface AppState {
   fresh: Set<string>;
   /** Compose groups ("group:<project>") shown container by container. */
   expanded: Set<string>;
-  mapMode: MapMode;
+  /** Map on a wide screen: the full card of the selected device is open. */
+  details: boolean;
 }
 
 type Key = keyof AppState;
@@ -66,7 +64,7 @@ export const state: AppState = {
   connected: false,
   fresh: new Set(),
   expanded: loadExpanded(),
-  mapMode: readMode(),
+  details: false,
 };
 
 let pending = new Set<Key>();
@@ -124,15 +122,6 @@ export function toggleGroup(id: string, open?: boolean): void {
   update({ expanded: next });
 }
 
-/** The structured topology view is the default: it reads like a homelab map. */
-function readMode(): MapMode {
-  try {
-    return window.localStorage.getItem(MODE_KEY) === 'organic' ? 'organic' : 'topology';
-  } catch {
-    return 'topology';
-  }
-}
-
 /** Both off by default: only current networks and active devices, without the Docker layer. */
 function readFlag(key: string): boolean {
   try {
@@ -156,12 +145,3 @@ function setFlag(key: string, filter: 'offline' | 'docker', on: boolean): void {
 export const setShowOffline = (on: boolean): void => setFlag(OFFLINE_KEY, 'offline', on);
 /** Shows or hides containers and Docker networks on the map. */
 export const setDockerLayer = (on: boolean): void => setFlag(DOCKER_KEY, 'docker', on);
-
-export function setMapMode(mode: MapMode): void {
-  try {
-    window.localStorage.setItem(MODE_KEY, mode);
-  } catch {
-    /* storage disabled */
-  }
-  update({ mapMode: mode });
-}

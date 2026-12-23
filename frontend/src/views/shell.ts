@@ -24,7 +24,6 @@ import {
   Layers,
   X,
   ArrowUpCircle,
-  PanelLeft,
   LayoutDashboard,
   Activity,
   ArrowLeftRight,
@@ -32,18 +31,18 @@ import {
   History,
 } from 'lucide';
 import { downloadExport, setToken, type ExportFormat } from '../api';
-import { deviceById, runningTypes, setDockerLayer, setShowOffline, state, subscribe, TABLE_ROUTES, TOOLBAR_ROUTES, update, type Route } from '../state';
+import { deviceById, runningTypes, setShowOffline, state, subscribe, TABLE_ROUTES, TOOLBAR_ROUTES, update, type Route } from '../state';
 import type { ScanType } from '../types';
 import { api, ApiError } from '../api';
 import { h, icon, isMobile, setChildren } from '../util/dom';
-import { netLabel, plural, scanLabel, timeAgo } from '../util/format';
+import { clock, netLabel, scanLabel, timeAgo } from '../util/format';
 import { toggleTheme } from '../util/theme';
 import { brandMark } from './brand';
 import { composeGroups, isGroupId } from '../util/groups';
 import { renderDetails, renderGroupDetails } from './details';
 import { createAlertsView } from './alerts';
 import { createLogs } from './logs';
-import { createMapView, focusOnMap, mapActions } from './map';
+import { createMapView, focusOnMap } from './map';
 import { renderSettingsPage } from './settings';
 import { createOverview } from './overview';
 import { openPalette, type Command } from './palette';
@@ -70,18 +69,18 @@ const PAGES: Record<Route, { title: string; desc: string }> = {
   logs: { title: 'Journal', desc: 'Activité des scans et événements du système.' },
 };
 
-/** The ten sections, in the order of the sidebar. */
-const SECTIONS: { route: Route; icon: typeof Radar; label: string; group: string; also?: Route[] }[] = [
-  { route: 'overview', icon: LayoutDashboard, label: 'Vue d’ensemble', group: 'Réseau' },
-  { route: 'devices', icon: Table2, label: 'Appareils', group: 'Réseau', also: ['containers', 'web'] },
-  { route: 'map', icon: MapIcon, label: 'Carte du réseau', group: 'Réseau' },
-  { route: 'ports', icon: EthernetPort, label: 'Scanner de ports', group: 'Réseau' },
-  { route: 'monitoring', icon: Activity, label: 'Supervision', group: 'Analyse' },
-  { route: 'traffic', icon: ArrowLeftRight, label: 'Trafic', group: 'Analyse' },
-  { route: 'security', icon: ShieldCheck, label: 'Sécurité', group: 'Analyse' },
-  { route: 'alerts', icon: Bell, label: 'Alertes', group: 'Analyse' },
-  { route: 'scans', icon: History, label: 'Historique des scans', group: 'Analyse' },
-  { route: 'settings', icon: SettingsIcon, label: 'Réglages', group: 'Système' },
+/** The ten sections, in the order of the tabs. */
+const SECTIONS: { route: Route; icon: typeof Radar; label: string; also?: Route[] }[] = [
+  { route: 'overview', icon: LayoutDashboard, label: 'Vue d’ensemble' },
+  { route: 'devices', icon: Table2, label: 'Appareils', also: ['containers', 'web'] },
+  { route: 'map', icon: MapIcon, label: 'Carte' },
+  { route: 'ports', icon: EthernetPort, label: 'Ports' },
+  { route: 'monitoring', icon: Activity, label: 'Supervision' },
+  { route: 'traffic', icon: ArrowLeftRight, label: 'Trafic' },
+  { route: 'security', icon: ShieldCheck, label: 'Sécurité' },
+  { route: 'alerts', icon: Bell, label: 'Alertes' },
+  { route: 'scans', icon: History, label: 'Scans' },
+  { route: 'settings', icon: SettingsIcon, label: 'Réglages' },
 ];
 /** Section highlighted for a route (sub-pages light up their parent). */
 const sectionOf = (r: Route): Route => SECTIONS.find((x) => x.route === r || x.also?.includes(r))?.route ?? r;
@@ -121,57 +120,20 @@ export function mountShell(root: HTMLElement, opts: ShellOptions): void {
     );
   }
 
-  // ── Sidebar ────────────────────────────────────────────────────────────
-  const navItem = (route: Route, ic: typeof Radar, label: string): HTMLAnchorElement =>
-    h('a.nav-item', { href: `#/${route}`, 'data-nav': route, title: label }, icon(ic), h('span.label', {}, label), h('span.count'));
-  const nav = SECTIONS.map((x) => navItem(x.route, x.icon, x.label));
+  // ── Top bar: brand and tabs, then the page title ───────────────────────
+  const navItem = (route: Route, label: string): HTMLAnchorElement =>
+    h('a.nav-item', { href: `#/${route}`, 'data-nav': route }, label, h('span.count'));
+  const nav = [...SECTIONS.map((x) => navItem(x.route, x.label)), navItem('logs', 'Journal')];
   const navByRoute = (r: Route): HTMLAnchorElement => nav.find((a) => a.dataset.nav === r) ?? nav[0];
-  const journalLink = navItem('logs', ScrollText, 'Journal');
-  const groups = [...new Set(SECTIONS.map((x) => x.group))];
-  const navGroups = groups.map((g) =>
-    h(
-      'div.nav-group',
-      {},
-      h('div.nav-group-label', {}, g),
-      h(
-        'nav.nav',
-        { 'aria-label': g },
-        SECTIONS.flatMap((x, i) => (x.group === g ? [nav[i]] : [])),
-        g === 'Système' ? journalLink : null,
-      ),
-    ),
-  );
-  const updateNote = h('a.update-note', { href: '#/settings', hidden: true }, icon(ArrowUpCircle), h('span', {}, h('b', {}, 'Nouvelle version'), h('span.v')));
-  const initials = (opts.user ?? 'C').slice(0, 2).toUpperCase();
-  const userBlock = h(
-    'div.user-block',
-    {},
-    h('span.avatar', { 'aria-hidden': 'true' }, opts.authEnabled ? initials : icon(TriangleAlert)),
-    h('span.user-text', {}, h('b', {}, opts.authEnabled ? (opts.user ?? 'Administrateur') : 'Sans mot de passe'), h('span.version')),
-    opts.authEnabled ? h('button.icon-btn', { onclick: logout, 'aria-label': 'Se déconnecter', title: 'Se déconnecter' }, icon(LogOut)) : null,
-  );
-  const sidebar = h(
-    'aside.sidebar',
-    {},
-    h('a.brand', { href: '#/overview' }, h('span.brand-box', {}, brandMark()), h('span.brand-text', {}, h('b', {}, 'Constellation'), h('span', {}, 'Réseau et Docker'))),
-    h('div.sidebar-scroll', {}, navGroups),
-    h('div.sidebar-foot', {}, updateNote, userBlock),
-  );
-  const COLLAPSE_KEY = 'constellation.sidebar.collapsed';
-  const setCollapsed = (on: boolean): void => {
-    app.classList.toggle('sidebar-collapsed', on);
-    try {
-      localStorage.setItem(COLLAPSE_KEY, on ? '1' : '0');
-    } catch {
-      /* storage disabled */
-    }
-  };
-  if (localStorage.getItem(COLLAPSE_KEY) === '1') app.classList.add('sidebar-collapsed');
-  const toggleSidebar = h('button.icon-btn.sidebar-toggle', { 'aria-label': 'Replier ou déplier le menu', title: 'Replier / déplier le menu', onclick: () => setCollapsed(!app.classList.contains('sidebar-collapsed')) }, icon(PanelLeft));
+  const updateNote = h('a.btn.update-note', { href: '#/settings', hidden: true }, icon(ArrowUpCircle), h('span.v'));
+  const session = opts.authEnabled
+    ? h('button.icon-btn', { onclick: logout, 'aria-label': `Se déconnecter (${opts.user ?? 'administrateur'})`, title: 'Se déconnecter' }, icon(LogOut))
+    : null;
   const crumbParent = h('a.crumb', { href: '#/devices', hidden: true });
+  const crumbSep = h('span.crumb-sep', { 'aria-hidden': 'true', hidden: true }, '/');
   const pageTitle = h('h1.topbar-title');
-  const breadcrumb = h('nav.breadcrumb', { 'aria-label': 'Fil d’Ariane' }, h('a.crumb.hide-mobile', { href: '#/overview' }, 'Constellation'), h('span.crumb-sep.hide-mobile', { 'aria-hidden': 'true' }, '/'), crumbParent, h('span.crumb-sep.parent-sep', { 'aria-hidden': 'true', hidden: true }, '/'), pageTitle);
-  const conn = h('span.conn.hide-mobile');
+  const pageSub = h('span.page-sub');
+  const conn = h('span.conn');
   const progress = h('div.scan-progress', { hidden: true, role: 'progressbar', 'aria-label': 'Progression du scan' }, h('span'));
   const scanBtnLabel = h('span.hide-mobile', {}, 'Scanner');
   const scanBtnIcon = h('span', { style: 'display:grid' }, icon(Radar));
@@ -224,7 +186,7 @@ export function mountShell(root: HTMLElement, opts: ShellOptions): void {
   });
 
   const themeBtn = h('button.icon-btn.theme-btn', { 'aria-label': 'Basculer thème clair / sombre', title: 'Thème clair / sombre', onclick: toggleTheme }, icon(Moon, 'sun'), icon(Sun, 'moon'));
-  const searchBtn = h('button.btn.global-search', { 'aria-label': 'Rechercher partout (Ctrl K)', 'aria-haspopup': 'dialog', onclick: () => openSearch(searchBtn) }, icon(Search), h('span.hide-mobile', {}, 'Rechercher partout'), h('kbd.hide-mobile', {}, 'Ctrl K'));
+  const searchBtn = h('button.btn.global-search', { 'aria-label': 'Rechercher partout (Ctrl K)', 'aria-haspopup': 'dialog', onclick: () => openSearch(searchBtn) }, icon(Search), h('kbd.hide-mobile', {}, 'Ctrl K'));
   const go = (route: Route): (() => void) => () => (location.hash = `#/${route}`);
   const page = (route: Route, ic: typeof Radar): Command => ({ group: 'Pages', label: PAGES[route].title, icon: ic, run: go(route) });
   const commands: Command[] = [
@@ -240,18 +202,17 @@ export function mountShell(root: HTMLElement, opts: ShellOptions): void {
   const topbar = h(
     'header.topbar',
     {},
-    h('a.brand.brand-m', { href: '#/overview', 'aria-label': 'Vue d’ensemble' }, brandMark()),
-    toggleSidebar,
-    h('span.vsep.hide-mobile.sep-toggle'),
-    breadcrumb,
+    h('a.brand', { href: '#/overview' }, brandMark(), 'Constellation'),
+    h('nav.nav', { 'aria-label': 'Sections' }, nav),
     h('span.spacer'),
-    conn,
+    updateNote,
     searchBtn,
     themeBtn,
-    h('span.vsep.hide-mobile'),
+    session,
     scanWrap,
     progress,
   );
+  const pagebar = h('div.pagebar', {}, h('div.breadcrumb', {}, crumbParent, crumbSep, pageTitle), pageSub, h('span.spacer'), conn);
 
   // ── Toolbar ────────────────────────────────────────────────────────────
   const search = h('input.input', { type: 'search', placeholder: 'Filtrer : nom, IP ou MAC', 'aria-label': 'Filtrer cette page', autocomplete: 'off', spellcheck: 'false' });
@@ -261,15 +222,6 @@ export function mountShell(root: HTMLElement, opts: ShellOptions): void {
   const kinds = [kindBtn('all', 'Tout', Network), kindBtn('host', 'Hôtes', Server), kindBtn('container', 'Conteneurs', Boxes)];
   const kindsM = [kindBtn('all', 'Tout', Network), kindBtn('host', 'Hôtes', Server), kindBtn('container', 'Conteneurs', Boxes)];
 
-  const dockerCount = h('span.n');
-  const dockerBtn = h(
-    'button.btn.docker-layer',
-    { role: 'switch', onclick: () => setDockerLayer(!state.filters.docker) },
-    icon(Boxes),
-    'Docker',
-    dockerCount,
-    h('span.switch', { 'aria-hidden': 'true' }, h('span')),
-  );
   const offlineInput = h('input', { type: 'checkbox', role: 'switch', checked: state.filters.offline, 'aria-label': 'Afficher les appareils hors ligne' });
   offlineInput.addEventListener('change', () => setShowOffline(offlineInput.checked));
   const netSelect = h('select.input.select', { 'aria-label': 'Filtrer par réseau' });
@@ -331,8 +283,6 @@ export function mountShell(root: HTMLElement, opts: ShellOptions): void {
     {},
     h('label.search', {}, icon(Search), search, h('span.kbd.hide-mobile', { 'aria-hidden': 'true' }, '/')),
     h('div.segmented.kinds', { role: 'group', 'aria-label': 'Type' }, kinds),
-    map.switcher,
-    dockerBtn,
     filterWrap,
     h('span.spacer'),
     summary,
@@ -352,7 +302,7 @@ export function mountShell(root: HTMLElement, opts: ShellOptions): void {
     createScans(),
     settingsView,
   ];
-  const workspace = h('div.workspace', {}, map.view, tableView, alertsView, ...pages, details);
+  const workspace = h('div.workspace', {}, map, tableView, alertsView, ...pages, details);
   const dock = createLogs();
 
   // ── Mobile: tab bar and bottom sheet ───────────────────────────────────
@@ -383,16 +333,17 @@ export function mountShell(root: HTMLElement, opts: ShellOptions): void {
   const sheet = h('div.sheet', { role: 'dialog', 'aria-label': 'Détails de l’appareil' }, handle, sheetBody);
   setupSheet(sheet, handle, () => update({ selected: null }));
 
-  const main = h('div.main', {}, banner, topbar, toolbar, workspace, dock);
-  app.append(sidebar, main, tabbar);
+  const main = h('div.main', {}, banner, topbar, pagebar, toolbar, workspace, dock);
+  app.append(main, tabbar);
   root.replaceChildren(app, sheet);
 
   function markNav(): void {
     const current = sectionOf(state.route);
-    for (const a of [...nav, journalLink, ...tabs, ...moreItems]) {
+    for (const a of [...nav, ...tabs, ...moreItems]) {
       if (a.dataset.nav === current) a.setAttribute('aria-current', 'page');
       else a.removeAttribute('aria-current');
     }
+    navByRoute(current).scrollIntoView({ block: 'nearest', inline: 'nearest' });
     if (moreItems.some((a) => a.dataset.nav === current)) moreBtn.setAttribute('aria-current', 'page');
     else moreBtn.removeAttribute('aria-current');
   }
@@ -423,7 +374,7 @@ export function mountShell(root: HTMLElement, opts: ShellOptions): void {
     // Sub-pages of Devices read "Appareils / Conteneurs".
     const sub = sectionOf(state.route) !== state.route;
     crumbParent.hidden = !sub;
-    breadcrumb.querySelector<HTMLElement>('.parent-sep')!.hidden = !sub;
+    crumbSep.hidden = !sub;
     if (sub) {
       crumbParent.textContent = PAGES[sectionOf(state.route)].title;
       crumbParent.setAttribute('href', `#/${sectionOf(state.route)}`);
@@ -443,9 +394,7 @@ export function mountShell(root: HTMLElement, opts: ShellOptions): void {
     if (!s) return;
     const avail = state.snapshot?.features?.update_available;
     updateNote.hidden = !avail;
-    updateNote.querySelector('.v')!.textContent = avail ? ` ${avail} disponible` : '';
-    const version = state.snapshot?.features?.version ?? '';
-    userBlock.querySelector('.version')!.textContent = `${version ? `v${version}` : ''}${state.snapshot?.demo ? ' · démo' : ''}`;
+    updateNote.querySelector('.v')!.textContent = avail ? `Version ${avail}` : '';
     setChildren(
       summary,
       h('span', { title: 'Hôtes en ligne / connus' }, h('b', {}, `${s.hosts_online}/${s.hosts}`), ' hôtes'),
@@ -471,12 +420,8 @@ export function mountShell(root: HTMLElement, opts: ShellOptions): void {
       const n = { all: snap.stats.devices, host: snap.stats.hosts, container: snap.stats.containers };
       for (const b of [...kinds, ...kindsM]) b.querySelector('.n')!.textContent = String(n[b.dataset.kind as keyof typeof n]);
     }
-    dockerBtn.setAttribute('aria-checked', String(f.docker));
-    const boxes = snap?.stats.containers ?? 0;
-    dockerCount.textContent = String(boxes);
-    dockerBtn.setAttribute('aria-label', `Afficher Docker, ${plural(boxes, 'conteneur', 'conteneurs')}`);
     offlineInput.checked = f.offline;
-    const active = (f.offline ? 1 : 0) + (f.network ? 1 : 0) + (isMobile() && state.route !== 'map' && f.kind !== 'all' ? 1 : 0);
+    const active = (f.offline ? 1 : 0) + (f.network ? 1 : 0) + (isMobile() && f.kind !== 'all' ? 1 : 0);
     filterCount.hidden = active === 0;
     filterCount.textContent = String(active);
     if (snap) {
@@ -484,6 +429,19 @@ export function mountShell(root: HTMLElement, opts: ShellOptions): void {
       netSelect.replaceChildren(...opts);
       netSelect.value = f.network;
     }
+  }
+
+  /** Subnets and time of the last discovery, on the map. */
+  function renderSub(): void {
+    const snap = state.snapshot;
+    const done = snap?.scans.last.fast?.finished;
+    const nets = (snap?.networks ?? []).filter((n) => n.kind === 'subnet').map((n) => netLabel(n, n.id));
+    const on = state.route === 'map';
+    setChildren(
+      pageSub,
+      on && nets.length ? h('span.mono', {}, nets.slice(0, 2).join(', ') + (nets.length > 2 ? ` et ${nets.length - 2} autres` : '')) : null,
+      on && done ? h('span', {}, 'Dernier scan à ', h('span.mono', {}, clock(done).slice(0, 5))) : null,
+    );
   }
 
   function renderScanState(): void {
@@ -506,9 +464,16 @@ export function mountShell(root: HTMLElement, opts: ShellOptions): void {
       conn,
       h(`span.dot${state.connected ? '.online' : ''}`, { title: state.connected ? 'Connecté en direct' : 'Reconnexion…' }),
       h('span.label', { title: latest?.summary ?? '' }, busy ? `${[...running].map((t) => scanLabel(t)).join(', ')}…` : latest ? `Scan ${timeAgo(latest.finished)}` : 'En attente'),
+      state.snapshot?.features?.version ? h('span.version', {}, `v${state.snapshot.features.version}`) : null,
       state.snapshot?.demo ? h('span.badge', {}, 'démo') : null,
     );
   }
+
+  /** The map shows a short card beside itself: the full one opens on demand, and closes back to it. */
+  const wideMap = window.matchMedia('(min-width: 1100px)');
+  const shortCard = (): boolean => state.route === 'map' && wideMap.matches;
+  const closeDetails = (): void => update(shortCard() && state.details ? { details: false } : { selected: null });
+  wideMap.addEventListener('change', () => renderDetailsPanels());
 
   let renderedFor: string | null = null;
   function renderDetailsPanels(): void {
@@ -518,7 +483,7 @@ export function mountShell(root: HTMLElement, opts: ShellOptions): void {
     renderedFor = state.selected;
     const g = isGroupId(state.selected) ? composeGroups(state.snapshot?.devices ?? []).get(state.selected) : undefined;
     const d = g ? undefined : deviceById(state.selected);
-    const close = (): void => update({ selected: null });
+    const close = closeDetails;
     const shown = !!(d || g);
     const body = (): HTMLElement => (g ? renderGroupDetails(g, close) : renderDetails(d, close));
     if (isMobile()) {
@@ -527,23 +492,24 @@ export function mountShell(root: HTMLElement, opts: ShellOptions): void {
       if (shown && !sheet.classList.contains('full')) sheet.classList.add('half');
       if (!shown) sheet.classList.remove('half', 'full');
     } else {
-      details.hidden = !shown;
-      if (shown) details.replaceChildren(body());
+      const open = shown && (!shortCard() || state.details);
+      details.hidden = !open;
+      if (open) details.replaceChildren(body());
       sheet.classList.remove('half', 'full');
     }
-    requestAnimationFrame(() => window.dispatchEvent(new Event('resize')));
   }
 
   let lastSelected: string | null = null;
   subscribe((c) => {
     if (c.has('route')) renderHeader();
     if (c.has('snapshot')) renderPills();
+    if (c.has('snapshot') || c.has('route')) renderSub();
     if (c.has('snapshot') || c.has('filters') || c.has('route')) renderToolbar();
     if (c.has('snapshot') || c.has('scans') || c.has('connected')) renderScanState();
     if ((c.has('snapshot') || c.has('filters') || c.has('selected') || c.has('route') || c.has('expanded')) && TABLE_ROUTES.includes(state.route)) renderTable(tableView, openDevice);
-    if (c.has('selected') || c.has('snapshot') || c.has('scans') || c.has('expanded')) {
+    if (['selected', 'snapshot', 'scans', 'expanded', 'route', 'details'].some((k) => c.has(k as 'route'))) {
       // Avoid rebuilding the panel on every scan tick unless the device changed.
-      if (c.has('selected') || c.has('snapshot') || c.has('expanded') || state.selected !== lastSelected) renderDetailsPanels();
+      if (c.has('selected') || c.has('snapshot') || c.has('expanded') || c.has('route') || c.has('details') || state.selected !== lastSelected) renderDetailsPanels();
       lastSelected = state.selected;
     }
   });
@@ -565,18 +531,16 @@ export function mountShell(root: HTMLElement, opts: ShellOptions): void {
         update({ filters: { ...state.filters, query: '' } });
         search.blur();
       } else if (menu) closeMenu();
-      else update({ selected: null });
+      else closeDetails();
       return;
     }
     if (typing || e.metaKey || e.ctrlKey || e.altKey) return;
     if (e.key === '/') {
       e.preventDefault();
+      // Pages without a filter of their own search everywhere.
+      if (!TOOLBAR_ROUTES.includes(state.route)) return openSearch(searchBtn);
       search.focus();
       search.select();
-    } else if (e.key === 'f' && state.route === 'map') {
-      mapActions().fit();
-    } else if (e.key === 'r' && state.route === 'map') {
-      mapActions().relayout();
     }
   });
 

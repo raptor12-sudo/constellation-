@@ -49,6 +49,45 @@ try {
   assert.equal(labels('10.0.0.1')[0], 'gw');
   assert.deepEqual(labels('aa-bb-cc-00-00-02'), ['gw']);
   assert.deepEqual(labels('443'), ['caddy-server']);
+
+  // Map: what hangs from what, and what may be deduced from it.
+  const { buildMap } = await vite.ssrLoadModule('/src/graph/links.ts');
+  const mac = (n) => `aa:00:00:00:00:${n}`;
+  const host = (id, n, more = {}) => device(id, { interfaces: [{ ip: `10.0.0.${n}`, mac: mac(n), network_id: 'subnet:10.0.0.0/24' }], last_seen: 100, ...more });
+  const on = (n, more = {}) => ({ meta: { l2: { uplink_mac: mac(n).toUpperCase(), uplink_port: '3', ...more } } });
+  const off = { status: 'offline' };
+  const net = (devices, maintenance) => buildMap({ ...snap(devices, maintenance), scans: { last: { docker: { started: 100 } } } }, true);
+  const states = (m) => Object.fromEntries([...m.nodes].map(([k, n]) => [k, n.state]));
+  const gw = host('gw', 10, { role: 'gateway' });
+  const sw = (more) => host('sw', 20, { category: 'switch', ...on(10), ...more });
+
+  // The switch is broken; what answered until then is cut, what had left before is absent.
+  let m = net([gw, sw(off), host('pc', 30, { ...on(20), ...off }), host('old', 40, { ...on(20), ...off, last_seen: 50 }), host('ok', 50, on(20))]);
+  assert.deepEqual(states(m), { gw: 'ok', sw: 'down', pc: 'cut', old: 'absent', ok: 'ok' });
+  assert.equal(m.nodes.get('pc').label, 'coupé, sw en panne');
+  // Two levels down, the origin is named; a planned stop cuts nothing.
+  const chain = [host('ap', 30, { category: 'ap', ...on(20), ...off }), host('tel', 40, { ...on(30, { wireless: true }), ...off })];
+  assert.equal(net([gw, sw(off), ...chain]).nodes.get('tel').label, 'coupé, sw en panne');
+  assert.deepEqual(states(net([gw, sw(off), host('pc', 30, { ...on(20), ...off })], { sw: 1 })), { gw: 'ok', sw: 'absent', pc: 'absent' });
+
+  // Without a controller: one zone under the gateway, and nothing is said to be cut.
+  m = net([{ ...gw, ...off }, host('pc', 30, off), host('nas', 40, { category: 'nas', ...off })]);
+  assert.deepEqual(states(m), { gw: 'down', pc: 'absent', nas: 'down' });
+  assert.deepEqual(m.zones.map((z) => [z.parent, z.members.length]), [['gw', 2]]);
+  // A switch plugged in somewhere unknown: supposed link, so never cut by the gateway.
+  m = net([{ ...gw, ...off }, host('sw', 20, { category: 'switch', ...off }), host('pc', 30, on(20))]);
+  assert.equal(m.nodes.get('sw').link.certain, false);
+  assert.equal(m.nodes.get('sw').state, 'down');
+  // Two switches that claim each other: every device is still drawn once.
+  m = net([gw, host('a', 20, on(30)), host('b', 30, on(20))]);
+  const drawn = (list) => list.flatMap((n) => [n.device.id, ...drawn(n.kids)]);
+  assert.deepEqual([...drawn(m.roots), ...m.zones.flatMap((z) => drawn(z.members))].sort(), ['a', 'b', 'gw']);
+
+  // Containers hang from the machine that runs them; a remote machine nobody knows is not replaced by this one.
+  const box = (id, more = {}) => device(id, { kind: 'container', status: 'running', last_seen: 100, ...more });
+  m = net([gw, host('pi', 20, { role: 'self' }), host('nas', 30, off), box('web'), box('far', { meta: { docker_host: { anchor: 'nas' } }, last_seen: 50 }), box('lost', { meta: { docker_host: { anchor: 'x' } } })]);
+  assert.deepEqual(['web', 'far', 'lost'].map((x) => m.nodes.get(x).link?.parent), ['pi', 'nas', undefined]);
+  assert.deepEqual(m.zones.find((z) => z.id === 'docker').members.map((n) => n.device.id), ['lost']);
   console.log('frontend checks ok');
 } finally {
   await vite.close();

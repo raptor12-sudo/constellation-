@@ -20,7 +20,7 @@ export function initTheme(): void {
 
 export function applyTheme(t: Theme): void {
   document.documentElement.dataset.theme = t;
-  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', t === 'dark' ? '#111113' : '#FAFAFA');
+  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', t === 'dark' ? '#0B0D10' : '#FFFFFF');
 }
 
 export function toggleTheme(): void {
