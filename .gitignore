@@ -8,7 +8,7 @@
 *.db-shm
 .secret
 *.tar.gz
-# Local notes on unfixed defects: this repository is public
+# Local working notes
 TECHNICAL_DEBT.md
 # Local agent logs
 .agent/

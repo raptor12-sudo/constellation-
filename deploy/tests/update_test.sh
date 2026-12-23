@@ -208,6 +208,17 @@ check "its database back" "old,written by 1.0.0,written by 1.0.0" "$(rows "$DB")
 check "it answers" 1.0.0 "$(cat "$T/answers" 2>/dev/null)"
 common
 
+setup failed-attempts-keep-user-data 2; run; sql "$DB" "INSERT INTO t VALUES ('recent')"; run --rollback
+echo 2.0.0 >"$T/mute"; run --rollback; run --rollback
+check "working binary" 1.0.0 "$(version '')"
+check "data set aside by the real rollback kept" yes "$(for f in "$T"/data/backups/before-rollback-*.db; do rows "$f"; done | grep -q recent && echo yes)"
+common
+
+setup no-hard-links 2; touch "$T/fail-ln"; echo 2.0.0 >"$T/mute"; run
+check "failed update: database back" "old,written by 1.0.0" "$(rows "$DB")"
+check "failed update: it answers" 1.0.0 "$(cat "$T/answers" 2>/dev/null)"
+common
+
 setup set-aside-fails 2; run; touch "$T/fail-mv" "$T/fail-ln"; run --rollback
 check "exit code" 1 "$RC"
 check "binary unchanged" 2.0.0 "$(version '')"

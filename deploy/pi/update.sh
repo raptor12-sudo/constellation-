@@ -155,9 +155,10 @@ restore_db() {
     move_db "$BACKUP" "$DB" || { move_db "$to" "$DB"; return 1; }
   else
     # The path never disappears: after a power cut the service would create an empty database.
-    ln "$DB" "$to" || return 1
+    # (Some filesystems have no hard links: a plain move then.)
+    ln "$DB" "$to" || mv "$DB" "$to" || return 1
     rm -f "$DB-wal" "$DB-shm"
-    mv -f "$BACKUP" "$DB" || { rm -f "$to"; return 1; }
+    mv -f "$BACKUP" "$DB" || { mv -f "$to" "$DB"; return 1; }
   fi
   ASIDE="$to"
   chmod 0600 "$ASIDE"*
@@ -243,8 +244,9 @@ if [ "$MODE" = "--rollback" ]; then
   stop_service
   if [ "$COPY" = 1 ]; then
     # This copy goes with the binary that is put back; the other one may have migrated the database.
-    restore_db before-rollback
-    prune before-rollback 2
+    # Not "before-rollback": failed attempts must not push out the data set aside by a real one.
+    restore_db failed-update
+    prune failed-update 1
   elif [ -n "$ASIDE" ]; then
     move_db "$DB" "$BACKUP"
     move_db "$ASIDE" "$DB"
