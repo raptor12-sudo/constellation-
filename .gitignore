@@ -8,3 +8,5 @@
 *.db-shm
 .secret
 *.tar.gz
+# Local notes on unfixed defects: this repository is public
+TECHNICAL_DEBT.md
