@@ -41,7 +41,14 @@ ensure_timer() {
 ensure_timer
 
 PORT="$(conf PORT)"
-health() { curl -fsS --max-time 5 "http://127.0.0.1:${PORT:-8080}/api/health" 2>/dev/null | grep -o '"version":"[^"]*"' | cut -d'"' -f4 || true; }
+# Where the service answers from this machine (same rule in the Dockerfile).
+HOST="$(conf BIND_ADDR)"
+case "$HOST" in
+  ""|0.0.0.0) HOST=127.0.0.1 ;;
+  ::) HOST="[::1]" ;;
+  *:*) HOST="[$HOST]" ;;
+esac
+health() { curl -fsS --max-time 5 "http://$HOST:${PORT:-8080}/api/health" 2>/dev/null | grep -o '"version":"[^"]*"' | cut -d'"' -f4 || true; }
 
 BIN=/usr/local/bin/constellation
 

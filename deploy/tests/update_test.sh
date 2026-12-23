@@ -2,7 +2,8 @@
 # Tests deploy/pi/update.sh in a temporary folder: real SQLite files, fake systemctl, curl, df...
 # Needs bash, sqlite3 and python3; no root, no systemd, no network. Usage: deploy/tests/update_test.sh
 set -euo pipefail
-SCRIPT="$(cd "$(dirname "$0")/../pi" && pwd)/update.sh"
+SCRIPT_DIR="$(cd "$(dirname "$0")/../pi" && pwd)"
+SCRIPT="$SCRIPT_DIR/update.sh"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 FAILED=0
@@ -206,6 +207,27 @@ setup no-database 2; rm "$DB"*; run; refused "no database"
 setup interrupted 2; touch "$T/term-on-cp"; run; refused "SIGTERM after the stop"
 check "exit code" 143 "$RC"
 check "started again" "stop start" "$(tr '\n' ' ' <"$T/events" | sed 's/ $//')"
+
+# ---- Health check address, in the updater and in the Dockerfile
+stub wget <<<'echo "${!#}"'
+HEALTHCHECK="$(awk '/^HEALTHCHECK/ { on = 1 } /^ENTRYPOINT/ { on = 0 } on' "$SCRIPT_DIR/../../Dockerfile" | sed -n '/ CMD /,$p' | sed 's/^ *CMD //')"
+while read -r bind port url; do
+  [ "$bind" != unset ] || bind=""
+  setup "health-$bind-$port" 2
+  printf 'BIND_ADDR=%s\nPORT=%s\n' "$bind" "$port" >>"$T/etc/constellation.env"
+  run
+  check "updater: exit code" 0 "$RC"
+  check "updater: address" "http://$url/api/health" "$(sort -u "$T/health-urls")"
+  check "Dockerfile: address" "http://$url/api/health" "$(PATH="$STUBS:$PATH" BIND_ADDR="$bind" PORT="$port" sh -c "$HEALTHCHECK")"
+done <<'L'
+unset 8080 127.0.0.1:8080
+0.0.0.0 9000 127.0.0.1:9000
+127.0.0.1 8080 127.0.0.1:8080
+192.168.1.20 9000 192.168.1.20:9000
+:: 8080 [::1]:8080
+::1 8080 [::1]:8080
+fd00::20 9000 [fd00::20]:9000
+L
 
 [ "$FAILED" = 0 ] && echo "All updater tests passed."
 exit "$FAILED"

@@ -41,7 +41,9 @@ ENV DATA_DIR=/data \
 VOLUME /data
 EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
-    CMD wget -q -O /dev/null "http://127.0.0.1:${PORT}/api/health" || exit 1
+    CMD h="$BIND_ADDR"; \
+        case "$h" in ""|0.0.0.0) h=127.0.0.1 ;; ::) h="[::1]" ;; *:*) h="[$h]" ;; esac; \
+        wget -q -O /dev/null "http://$h:${PORT:-8080}/api/health" || exit 1
 ENTRYPOINT ["/sbin/tini", "--", "/usr/local/bin/constellation"]
 LABEL org.opencontainers.image.title="Constellation" \
       org.opencontainers.image.description="Carte du réseau local et des conteneurs Docker" \

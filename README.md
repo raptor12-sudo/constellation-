@@ -265,7 +265,7 @@ changent aussi **depuis l'interface** (roue dentée), sans redémarrer.
 **Serveur**
 
 - `PORT` : port de l'interface web *(défaut : `8080`)*
-- `BIND_ADDR` : adresse d'écoute *(défaut : `0.0.0.0`)*
+- `BIND_ADDR` : adresse d'écoute, IPv4 ou IPv6 sans crochets ; le contrôle de santé la suit *(défaut : `0.0.0.0`)*
 - `DATA_DIR` : dossier de la base SQLite *(défaut : `/data` ; `/var/lib/constellation` sur le Pi)*
 - `LOG_LEVEL` : verbosité des logs, par exemple `info` ou `debug`
 - `DEMO` : `true` pour afficher un réseau simulé sans rien scanner *(défaut : `false`)*
