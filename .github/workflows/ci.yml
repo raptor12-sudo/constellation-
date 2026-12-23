@@ -1,11 +1,10 @@
-# Checks on every push and pull request: frontend build, Rust format, lint and tests, and the
-# Docker image built from source (amd64, not pushed).
+# Checks on pull requests, and when called by release.yml before publishing: frontend build,
+# Rust format, lint and tests, and the Docker image built from source (amd64, not pushed).
 name: CI
 
 on:
-  push:
-    branches: [main]
   pull_request:
+  workflow_call:
 
 permissions:
   contents: read

@@ -512,9 +512,10 @@ cargo zigbuild --release --target aarch64-unknown-linux-musl
 
 Deux workflows GitHub Actions :
 
-- **`ci.yml`**, à chaque push sur `main` et chaque pull request : build du frontend,
-  `cargo fmt`, `clippy` et les tests.
-- **`release.yml`**, à chaque push sur `main` : lit la `version` de `backend/Cargo.toml`. Si la
+- **`ci.yml`**, sur chaque pull request et appelé par `release.yml` pour les pushs sur `main` :
+  build du frontend, `cargo fmt`, `clippy`, les tests et l'image Docker.
+- **`release.yml`**, à chaque push sur `main` : lance d'abord les vérifications de `ci.yml` (rien
+  n'est publié si l'une d'elles échoue), puis lit la `version` de `backend/Cargo.toml`. Si la
   release `v<version>` n'existe pas encore, il compile l'interface, puis les binaires **arm64**
   et **x86_64** (statiques, musl), crée le tag et publie la release avec :
   - `constellation-pi-arm64.tar.gz`
