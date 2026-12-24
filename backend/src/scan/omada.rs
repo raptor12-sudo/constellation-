@@ -21,15 +21,31 @@
 
 use std::collections::HashMap;
 use std::net::Ipv4Addr;
+use std::sync::{
+    Arc, OnceLock,
+    atomic::{AtomicUsize, Ordering},
+};
 use std::time::Duration;
 
 use futures_util::{StreamExt, stream};
+use rustls::{
+    DigitallySignedStruct, SignatureScheme,
+    client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
+    crypto::{CryptoProvider, verify_tls12_signature, verify_tls13_signature},
+    pki_types::{CertificateDer, ServerName, UnixTime},
+};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use tokio::time::{Instant, timeout, timeout_at};
 
 use super::normalize_mac;
 
 const TIMEOUT: Duration = Duration::from_secs(20);
+/// Everything together: a slow controller never holds the scan.
+const TOTAL_TIMEOUT: Duration = Duration::from_secs(120);
+/// A page of 500 clients is about 1 MB.
+const MAX_ANSWER: usize = 4 << 20;
+const MAX_TOTAL: usize = 64 << 20;
 const PAGE: u64 = 500;
 /// Upper bound on client pages, so a misbehaving controller cannot loop forever.
 const MAX_PAGES: u64 = 40;
@@ -47,17 +63,29 @@ pub struct OmadaConfig {
     pub url: String,
     pub username: String,
     pub password: String,
-    /// Accept the controller's self-signed certificate (the usual case on a LAN).
-    pub insecure_tls: bool,
+    pub tls: Tls,
+}
+
+/// How the controller proves who it is.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Tls {
+    /// By a certificate from a known authority.
+    Verify,
+    /// By this certificate and no other (SHA-256, lowercase hexadecimal). Its certificate is
+    /// usually self-signed: `None` accepts the one of the first contact, for `collect` to return.
+    Pinned(Option<String>),
 }
 
 impl OmadaConfig {
-    /// Reads `OMADA_URL`, `OMADA_USERNAME`, `OMADA_PASSWORD`, `OMADA_INSECURE_TLS`.
-    /// `None` when the integration is not configured.
+    /// Reads `OMADA_URL`, `OMADA_USERNAME`, `OMADA_PASSWORD`, `OMADA_INSECURE_TLS`,
+    /// `OMADA_CERT_SHA256`. `None` when the integration is not configured.
     pub fn from_env() -> Option<Self> {
+        Self::from_lookup(|k| std::env::var(k).ok())
+    }
+
+    fn from_lookup(get: impl Fn(&str) -> Option<String>) -> Option<Self> {
         let get = |k: &str| {
-            std::env::var(k)
-                .ok()
+            get(k)
                 .map(|v| v.trim().to_string())
                 .filter(|v| !v.is_empty())
         };
@@ -71,7 +99,12 @@ impl OmadaConfig {
             url: url.trim_end_matches('/').to_string(),
             username: get("OMADA_USERNAME")?,
             password: get("OMADA_PASSWORD")?,
-            insecure_tls: get("OMADA_INSECURE_TLS").is_none_or(|v| v != "false"),
+            tls: match get("OMADA_CERT_SHA256") {
+                // As printed by openssl and browsers. A typo matches nothing: refused.
+                Some(f) => Tls::Pinned(Some(f.replace([':', ' '], "").to_lowercase())),
+                None if get("OMADA_INSECURE_TLS").is_some_and(|v| v == "false") => Tls::Verify,
+                None => Tls::Pinned(None),
+            },
         })
     }
 }
@@ -86,6 +119,90 @@ pub enum OmadaError {
     Api(String),
     #[error("version du contrôleur Omada non prise en charge : {0} (5.1 ou plus requis)")]
     Version(String),
+    #[error(
+        "le certificat du contrôleur Omada n'est pas celui attendu, connexion refusée. S'il a été \
+         renouvelé ou le contrôleur réinstallé, vérifiez son empreinte puis ajoutez \
+         OMADA_CERT_SHA256={0} à la configuration"
+    )]
+    Certificate(String),
+}
+
+/// Accepts one certificate only. The authority, name and dates are not looked at; the handshake
+/// signature is, otherwise anyone could show a copy of the certificate.
+#[derive(Debug)]
+struct Pin {
+    accepted: OnceLock<String>,
+    refused: OnceLock<String>,
+    provider: Arc<CryptoProvider>,
+}
+
+impl Pin {
+    fn new(expected: Option<String>) -> Self {
+        #[allow(deprecated)]
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        Self {
+            accepted: expected.map(OnceLock::from).unwrap_or_default(),
+            refused: OnceLock::new(),
+            provider,
+        }
+    }
+
+    fn client_config(self: &Arc<Self>) -> Result<rustls::ClientConfig, rustls::Error> {
+        Ok(
+            rustls::ClientConfig::builder_with_provider(self.provider.clone())
+                .with_safe_default_protocol_versions()?
+                .dangerous()
+                .with_custom_certificate_verifier(self.clone())
+                .with_no_client_auth(),
+        )
+    }
+}
+
+impl ServerCertVerifier for Pin {
+    fn verify_server_cert(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        _intermediates: &[CertificateDer<'_>],
+        _server_name: &ServerName<'_>,
+        _ocsp_response: &[u8],
+        _now: UnixTime,
+    ) -> Result<ServerCertVerified, rustls::Error> {
+        let got: String = Sha256::digest(end_entity)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        if *self.accepted.get_or_init(|| got.clone()) == got {
+            return Ok(ServerCertVerified::assertion());
+        }
+        let _ = self.refused.set(got);
+        Err(rustls::CertificateError::ApplicationVerificationFailure.into())
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        let algs = &self.provider.signature_verification_algorithms;
+        verify_tls12_signature(message, cert, dss, algs)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        let algs = &self.provider.signature_verification_algorithms;
+        verify_tls13_signature(message, cert, dss, algs)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.provider
+            .signature_verification_algorithms
+            .supported_schemes()
+    }
 }
 
 /// One network element as seen by the controller.
@@ -496,42 +613,42 @@ struct Session {
     id: String,
     token: String,
     version: String,
+    /// Bytes read so far.
+    read: AtomicUsize,
 }
 
 impl Session {
-    async fn open(cfg: &OmadaConfig) -> Result<Self, OmadaError> {
+    async fn open(cfg: &OmadaConfig, pin: Option<&Arc<Pin>>) -> Result<Self, OmadaError> {
         let parsed =
             reqwest::Url::parse(&cfg.url).map_err(|e| OmadaError::BadUrl(e.to_string()))?;
         if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
             return Err(OmadaError::BadUrl(cfg.url.clone()));
         }
-        let http = reqwest::Client::builder()
+        let mut http = reqwest::Client::builder()
             .timeout(TIMEOUT)
             .cookie_store(true)
-            .tls_danger_accept_invalid_certs(cfg.insecure_tls)
-            .no_proxy()
-            .build()?;
+            .no_proxy();
+        if let Some(pin) = pin {
+            let tls = pin
+                .client_config()
+                .map_err(|e| OmadaError::Api(e.to_string()))?;
+            http = http.tls_backend_preconfigured(tls);
+        }
+        let http = http.build()?;
         let base = cfg.url.clone();
-        let info = unwrap(
-            http.get(format!("{base}/api/info"))
-                .send()
-                .await?
-                .json()
-                .await?,
-        )?;
+        let read = AtomicUsize::new(0);
+        let info = answer(http.get(format!("{base}/api/info")), &read).await?;
         let id = s(&info, "omadacId").ok_or_else(|| OmadaError::Api("omadacId absent".into()))?;
         let version = s(&info, "controllerVer").unwrap_or_default();
         if !at_least(&version, 5, 1) {
             return Err(OmadaError::Version(version));
         }
-        let login = unwrap(
+        let login = answer(
             http.post(format!("{base}/{id}/api/v2/login"))
-                .json(&json!({ "username": cfg.username, "password": cfg.password }))
-                .send()
-                .await?
-                .json()
-                .await?,
-        )?;
+                .json(&json!({ "username": cfg.username, "password": cfg.password })),
+            &read,
+        )
+        .await?;
         let token = s(&login, "token")
             .ok_or_else(|| OmadaError::Api("jeton de connexion absent".into()))?;
         Ok(Self {
@@ -540,6 +657,7 @@ impl Session {
             id,
             token,
             version,
+            read,
         })
     }
 
@@ -554,13 +672,7 @@ impl Session {
 
     async fn get(&self, path: &str) -> Result<Value, OmadaError> {
         let url = format!("{}/{}/api/v2/{path}", self.base, self.id);
-        unwrap(
-            self.req(reqwest::Method::GET, url)
-                .send()
-                .await?
-                .json()
-                .await?,
-        )
+        answer(self.req(reqwest::Method::GET, url), &self.read).await
     }
 
     /// Completes connected equipment with its ports or radios. One that fails or takes too long is
@@ -596,46 +708,46 @@ impl Session {
         }
     }
 
-    async fn clients(&self, site: &str) -> Result<Vec<Value>, OmadaError> {
+    async fn clients(&self, site: &str, name: &str) -> Result<Vec<L2Info>, OmadaError> {
         let mut out = Vec::new();
+        let mut seen = 0;
         for page in 1..=MAX_PAGES {
             let res = if at_least(&self.version, 6, 2) {
                 let url = format!("{}/openapi/v2/{}/sites/{site}/clients", self.base, self.id);
                 let body = json!({ "filters": { "active": true }, "sorts": {}, "scope": 1, "page": page, "pageSize": PAGE });
-                unwrap(
-                    self.req(reqwest::Method::POST, url)
-                        .json(&body)
-                        .send()
-                        .await?
-                        .json()
-                        .await?,
-                )?
+                answer(self.req(reqwest::Method::POST, url).json(&body), &self.read).await?
             } else {
                 let url = format!("{}/{}/api/v2/sites/{site}/clients", self.base, self.id);
                 let q = [("currentPage", page), ("currentPageSize", PAGE)];
-                unwrap(
-                    self.req(reqwest::Method::GET, url)
-                        .query(&q)
-                        .send()
-                        .await?
-                        .json()
-                        .await?,
-                )?
+                answer(self.req(reqwest::Method::GET, url).query(&q), &self.read).await?
             };
             let data = res
                 .get("data")
                 .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default();
+                .map_or(&[][..], Vec::as_slice);
             let total = i(&res, "totalRows").unwrap_or(0);
-            let empty = data.is_empty();
-            out.extend(data);
-            if empty || out.len() as i64 >= total {
+            seen += data.len();
+            out.extend(data.iter().filter_map(|c| parse_client(c, name)));
+            if data.is_empty() || seen as i64 >= total {
                 break;
             }
         }
         Ok(out)
     }
+}
+
+/// Sends a request and reads its answer, within `MAX_ANSWER` and what is left of `MAX_TOTAL`.
+async fn answer(req: reqwest::RequestBuilder, read: &AtomicUsize) -> Result<Value, OmadaError> {
+    let mut res = req.send().await?;
+    let mut body = Vec::new();
+    while let Some(chunk) = res.chunk().await? {
+        body.extend_from_slice(&chunk);
+        let total = read.fetch_add(chunk.len(), Ordering::Relaxed) + chunk.len();
+        if body.len() > MAX_ANSWER || total > MAX_TOTAL {
+            return Err(OmadaError::Api("réponse trop volumineuse".into()));
+        }
+    }
+    unwrap(serde_json::from_slice(&body).unwrap_or(Value::Null))
 }
 
 /// `{errorCode, msg, result}` → `result`.
@@ -650,9 +762,26 @@ fn unwrap(v: Value) -> Result<Value, OmadaError> {
     }
 }
 
-/// Reads every site the account can see. Devices get their uplink from the topology.
-pub async fn collect(cfg: &OmadaConfig) -> Result<Vec<L2Info>, OmadaError> {
-    let sess = Session::open(cfg).await?;
+/// Reads every site the account can see. Also returns the fingerprint of the pinned certificate.
+pub async fn collect(cfg: &OmadaConfig) -> Result<(Vec<L2Info>, Option<String>), OmadaError> {
+    let pin = match &cfg.tls {
+        Tls::Verify => None,
+        Tls::Pinned(p) => Some(Arc::new(Pin::new(p.clone()))),
+    };
+    let res = timeout(TOTAL_TIMEOUT, read_sites(cfg, pin.as_ref())).await;
+    if let Some(got) = pin.as_ref().and_then(|p| p.refused.get()) {
+        return Err(OmadaError::Certificate(got.clone()));
+    }
+    let l2 =
+        res.unwrap_or_else(|_| Err(OmadaError::Api("trop lent, lecture abandonnée".into())))?;
+    // Over plain HTTP, no certificate was seen.
+    let seen = pin.filter(|_| cfg.url.starts_with("https://"));
+    Ok((l2, seen.and_then(|p| p.accepted.get().cloned())))
+}
+
+/// Devices get their uplink from the topology.
+async fn read_sites(cfg: &OmadaConfig, pin: Option<&Arc<Pin>>) -> Result<Vec<L2Info>, OmadaError> {
+    let sess = Session::open(cfg, pin).await?;
     let me = sess.get("users/current").await?;
     let sites: Vec<(String, String)> = me
         .pointer("/privilege/sites")
@@ -677,16 +806,15 @@ pub async fn collect(cfg: &OmadaConfig) -> Result<Vec<L2Info>, OmadaError> {
             }
         }
         // The list that places the clients comes first; the details only complete it.
-        let clients = sess.clients(&key).await?;
+        let clients = sess.clients(&key, &name).await?;
         let read_at = Some(crate::store::now());
         let started = Instant::now();
         sess.details(&key, &mut devices, started + budget).await;
         budget = budget.saturating_sub(started.elapsed());
         out.extend(devices);
-        out.extend(clients.iter().filter_map(|c| {
-            let mut c = parse_client(c, &name)?;
+        out.extend(clients.into_iter().map(|mut c| {
             c.detail.read_at = read_at;
-            Some(c)
+            c
         }));
     }
     Ok(out)
@@ -833,6 +961,7 @@ mod tests {
             id: "id".into(),
             token: "t".into(),
             version: "6.0".into(),
+            read: AtomicUsize::new(0),
         };
         let list = json!([
             {"type": "switch", "mac": "AA-00-00-00-00-03", "statusCategory": 1},
@@ -862,5 +991,143 @@ mod tests {
         assert!(at_least("6.2.0", 6, 2));
         assert!(!at_least("6.1.9", 6, 2));
         assert!(!at_least("4.4.6", 5, 1));
+    }
+
+    // Made for these tests, used nowhere else.
+    const CERT: &str = "MIIBYTCCAQagAwIBAgIUcYmRB2/oX44FRCN0AO4fj+OahQ0wCgYIKoZIzj0EAwIwFTETMBEGA1UEAwwKb21hZGEudGVzdDAgFw0yNjEyMjQyMDQwMjNaGA8yMTI2MTEzMDIwNDAyM1owFTETMBEGA1UEAwwKb21hZGEudGVzdDBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABHkg44uiLKKDni/tjdJJw3i9P6OtRTUPdAZVi10bGQDuvtUwNggd/unSUpPlpTj94WRC7lr176qYh2vZxk2jowOjMjAwMB0GA1UdDgQWBBSKxL26LeCZjj+THrcY6P4GkqrkpDAPBgNVHRMBAf8EBTADAQH/MAoGCCqGSM49BAMCA0kAMEYCIQDyha+d6oIeJ9xw7Od3RXFXa3HSmMPqaQS69icjaDqjSwIhAJ0MHgE0f8PNR8wuJwoHufmNquOwUMerzr/0gS/6X5Dz";
+    const KEY: &str = "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg5SdIJq5F8BLH5O4yXpTBuT0/dSuFF8hChE1f0knwdpyhRANCAAR5IOOLoiyig54v7Y3SScN4vT+jrUU1D3QGVYtdGxkA7r7VMDYIHf7p0lKT5aU4/eFkQu5a9e+qmIdr2cZNo6MD";
+    const OTHER_KEY: &str = "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg12ghCs0meNI4A0fekqYYTz3fFAm66xTPP0Huzm90RF2hRANCAAQrNRtawXlHG5ua2T9HFrWgXJwHC5NWShwfQP7UXI4757I1ZhK8l9ASiRg+ncmyjuCC3BFH1c5Et2kl/8Pb8G74";
+
+    /// An HTTPS server with `CERT` and any key. Returns its address, and whether each connection
+    /// got as far as sending a request.
+    fn https(key: &str) -> (String, std::sync::mpsc::Receiver<bool>) {
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        use rustls::{
+            pki_types::PrivateKeyDer,
+            server::{ClientHello, ResolvesServerCert},
+            sign::CertifiedKey,
+        };
+        use std::io::{Read, Write};
+
+        #[derive(Debug)]
+        struct Fixed(Arc<CertifiedKey>);
+        impl ResolvesServerCert for Fixed {
+            fn resolve(&self, _: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
+                Some(self.0.clone())
+            }
+        }
+        let der = PrivateKeyDer::try_from(STANDARD.decode(key).unwrap()).unwrap();
+        let provider = Pin::new(None).provider;
+        let key = provider.key_provider.load_private_key(der).unwrap();
+        let cert = CertificateDer::from(STANDARD.decode(CERT).unwrap());
+        let cfg = rustls::ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_cert_resolver(Arc::new(Fixed(Arc::new(CertifiedKey::new(
+                vec![cert],
+                key,
+            )))));
+        let cfg = Arc::new(cfg);
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("https://{}", listener.local_addr().unwrap());
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for mut sock in listener.incoming().map_while(Result::ok) {
+                let mut conn = rustls::ServerConnection::new(cfg.clone()).unwrap();
+                let mut tls = rustls::Stream::new(&mut conn, &mut sock);
+                let asked = tls.read(&mut [0; 4096]).is_ok_and(|n| n > 0);
+                if asked {
+                    let body = r#"{"errorCode":-7,"msg":"no"}"#;
+                    let _ = write!(
+                        tls,
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = tls.flush();
+                }
+                if tx.send(asked).is_err() {
+                    break;
+                }
+            }
+        });
+        (url, rx)
+    }
+
+    #[tokio::test]
+    async fn only_the_known_certificate_gets_a_request() {
+        let cfg = |url: &str, pin: Option<&str>| OmadaConfig {
+            url: url.into(),
+            username: "u".into(),
+            password: "p".into(),
+            tls: Tls::Pinned(pin.map(Into::into)),
+        };
+        let wait = Duration::from_secs(5);
+        let (url, asked) = https(KEY);
+        // First contact: accepted (this controller then answers with an error).
+        let e = collect(&cfg(&url, None)).await.unwrap_err();
+        assert!(matches!(&e, OmadaError::Api(m) if m.contains("-7")), "{e}");
+        assert!(asked.recv_timeout(wait).unwrap());
+        // Another certificate than the known one: refused before anything is sent.
+        let e = collect(&cfg(&url, Some("00"))).await.unwrap_err();
+        let OmadaError::Certificate(real) = e else {
+            panic!("{e}")
+        };
+        assert!(!asked.recv_timeout(wait).unwrap());
+        // The fingerprint given in the message is the one to configure.
+        let e = collect(&cfg(&url, Some(&real))).await.unwrap_err();
+        assert!(matches!(e, OmadaError::Api(_)), "{e}");
+        assert!(asked.recv_timeout(wait).unwrap());
+        // A copy of the right certificate without its key.
+        let (url, asked) = https(OTHER_KEY);
+        let e = collect(&cfg(&url, Some(&real))).await.unwrap_err();
+        assert!(matches!(e, OmadaError::Http(_)), "{e}");
+        assert!(!asked.recv_timeout(wait).unwrap());
+    }
+
+    #[test]
+    fn tls_settings() {
+        let tls = |extra: &[(&str, &str)]| {
+            let base = [
+                ("OMADA_URL", "c.lan"),
+                ("OMADA_USERNAME", "u"),
+                ("OMADA_PASSWORD", "p"),
+            ];
+            let all: HashMap<&str, &str> = base.iter().chain(extra).copied().collect();
+            OmadaConfig::from_lookup(|k| all.get(k).map(|v| v.to_string()))
+                .unwrap()
+                .tls
+        };
+        assert_eq!(tls(&[]), Tls::Pinned(None));
+        assert_eq!(tls(&[("OMADA_INSECURE_TLS", "true")]), Tls::Pinned(None));
+        assert_eq!(tls(&[("OMADA_INSECURE_TLS", "false")]), Tls::Verify);
+        assert_eq!(
+            tls(&[
+                ("OMADA_INSECURE_TLS", "false"),
+                ("OMADA_CERT_SHA256", "AB:cd:01")
+            ]),
+            Tls::Pinned(Some("abcd01".into()))
+        );
+    }
+
+    #[tokio::test]
+    async fn answers_are_limited() {
+        use axum::{Router, routing::get};
+        let app = Router::new()
+            .route("/big", get(|| async { "x".repeat(MAX_ANSWER + 1) }))
+            .route("/ok", get(|| async { r#"{"errorCode":0,"result":1}"# }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        #[allow(deprecated)]
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let http = reqwest::Client::builder().no_proxy().build().unwrap();
+        let get = |path: &str| http.get(format!("{base}/{path}"));
+        let read = AtomicUsize::new(0);
+        assert_eq!(answer(get("ok"), &read).await.unwrap(), json!(1));
+        let e = answer(get("big"), &read).await.unwrap_err().to_string();
+        assert!(e.contains("volumineuse"), "{e}");
+        let read = AtomicUsize::new(MAX_TOTAL);
+        assert!(answer(get("ok"), &read).await.is_err());
     }
 }

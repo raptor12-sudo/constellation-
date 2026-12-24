@@ -70,6 +70,9 @@ fn merge_neighbors(
     added
 }
 
+/// Controller address and fingerprint of its certificate, kept from the first contact.
+const OMADA_CERT_KEY: &str = "omada.cert";
+
 /// Completes discovery with the Omada controller's view: clients that sleep through pings are
 /// still known to their access point. Returns how many hosts were added.
 fn merge_l2(
@@ -292,7 +295,6 @@ impl Runner {
         Ok(id)
     }
 
-    /// Aborts running scans (nmap children are killed on drop).
     /// Reads the Omada controller if configured (`OMADA_*`). Failures are logged once per change
     /// and never fail the scan. Returns the records and whether the controller answered.
     async fn omada(
@@ -301,11 +303,38 @@ impl Runner {
         subnets: &[Ipv4Net],
         local_ips: &[Ipv4Addr],
     ) -> (Vec<omada::L2Info>, bool) {
-        let Some(cfg) = omada::OmadaConfig::from_env() else {
+        let Some(mut cfg) = omada::OmadaConfig::from_env() else {
             return (Vec::new(), false);
         };
+        let known = self
+            .store
+            .call(|c| query::get_kv::<(String, String)>(c, OMADA_CERT_KEY))
+            .await;
+        let known = match known {
+            Ok(k) => k.filter(|(url, _)| *url == cfg.url).map(|(_, cert)| cert),
+            Err(e) => {
+                // Never a "first contact" because of a database error.
+                tracing::warn!("Omada: known certificate unreadable: {e}");
+                return (Vec::new(), false);
+            }
+        };
+        if cfg.tls == omada::Tls::Pinned(None) {
+            cfg.tls = omada::Tls::Pinned(known.clone());
+        }
         let (l2, ok, level, line) = match omada::collect(&cfg).await {
-            Ok(l2) => {
+            Ok((l2, cert)) => {
+                if let Some(cert) = cert.filter(|c| known.as_ref() != Some(c)) {
+                    let line = format!("Omada : certificat du contrôleur retenu, empreinte {cert}");
+                    let kv = (cfg.url.clone(), cert);
+                    let saved = self
+                        .store
+                        .call(move |c| query::set_kv(c, OMADA_CERT_KEY, &kv))
+                        .await;
+                    match saved {
+                        Ok(()) => self.store.log(&self.bus, "info", "fast", line).await,
+                        Err(e) => tracing::warn!("Omada: certificate not saved: {e}"),
+                    }
+                }
                 let added = merge_l2(hosts, &l2, subnets, local_ips);
                 let infra = l2.iter().filter(|e| e.role != "client").count();
                 let line = format!(
@@ -332,6 +361,7 @@ impl Runner {
         (l2, ok)
     }
 
+    /// Aborts running scans (nmap children are killed on drop).
     pub fn shutdown(&self) {
         if let Ok(mut tasks) = self.tasks.lock() {
             tasks.abort_all();
