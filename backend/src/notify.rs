@@ -121,18 +121,27 @@ impl Config {
         c
     }
 
-    /// Takes the stored tokens where the input has none ("" clears one), then validates.
+    /// Takes the stored tokens where the input has none ("" clears one), then validates. A stored
+    /// token only goes to the server it was given for: a new address needs it again.
     pub fn merged(mut self, stored: &Config) -> Result<Config, String> {
         for k in Kind::ALL {
-            let old = stored.channel(k).token.clone();
+            let old = stored.channel(k);
             let ch = self.channel_mut(k);
+            ch.url = ch.url.trim().trim_end_matches('/').to_string();
             ch.token = match ch.token.take() {
-                None => old,
+                // No address left: nowhere to send the token.
+                None if ch.url.is_empty() => None,
+                None if old.token.is_some() && !same_server(&old.url, &ch.url) => {
+                    return Err(format!(
+                        "{} : le serveur a changé, saisissez de nouveau le jeton (ou effacez-le)",
+                        k.label()
+                    ));
+                }
+                None => old.token.clone(),
                 Some(t) if t.trim().is_empty() => None,
                 Some(t) => Some(t.trim().to_string()),
             };
             ch.token_set = false;
-            ch.url = ch.url.trim().trim_end_matches('/').to_string();
             ch.topic = ch.topic.trim().to_string();
         }
         self.link = self.link.trim().trim_end_matches('/').to_string();
@@ -183,6 +192,28 @@ fn check_url(s: &str) -> Result<(), String> {
         return Err("adresse http:// ou https:// attendue".into());
     }
     Ok(())
+}
+
+/// Same scheme, host and port.
+fn same_server(a: &str, b: &str) -> bool {
+    match (reqwest::Url::parse(a), reqwest::Url::parse(b)) {
+        (Ok(a), Ok(b)) => a.origin() == b.origin(),
+        _ => false,
+    }
+}
+
+/// Redirects stay on the same machine: reqwest would send `X-Gotify-Key` to any other one.
+fn redirects() -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(|a| {
+        let from = a.previous().last();
+        let same_host = from.is_some_and(|f| f.host_str() == a.url().host_str());
+        let downgrade = a.url().scheme() != "https" && from.is_some_and(|f| f.scheme() == "https");
+        if same_host && !downgrade && a.previous().len() <= 3 {
+            a.follow()
+        } else {
+            a.stop()
+        }
+    })
 }
 
 fn valid_topic(t: &str) -> bool {
@@ -403,6 +434,8 @@ async fn send(
     let status = res.status();
     if status.is_success() {
         Ok(())
+    } else if status.is_redirection() {
+        Err("le serveur redirige vers une autre adresse : indiquez l’adresse finale".into())
     } else {
         Err(format!("réponse HTTP {}", status.as_u16()))
     }
@@ -426,7 +459,7 @@ impl Notifier {
             .unwrap_or_default();
         let client = reqwest::Client::builder()
             .timeout(TIMEOUT)
-            .redirect(reqwest::redirect::Policy::limited(3))
+            .redirect(redirects())
             .user_agent(concat!("Constellation/", env!("CARGO_PKG_VERSION")))
             .build()?;
         Ok(Self {
@@ -627,6 +660,26 @@ mod tests {
         // No token in the input: the stored one stays.
         let kept = public.clone().merged(&stored).unwrap();
         assert_eq!(kept.gotify.token.as_deref(), Some("Abc.123"));
+        // Another path of the same server too; another server, port or scheme needs it again.
+        let mut moved = public.clone();
+        moved.gotify.url = "http://gotify.lan:80/push/".into();
+        let same = moved.clone().merged(&stored).unwrap();
+        assert_eq!(same.gotify.token.as_deref(), Some("Abc.123"));
+        for url in [
+            "http://evil.lan",
+            "http://gotify.lan:81",
+            "https://gotify.lan",
+            "http://gotify.lan@evil.lan",
+        ] {
+            moved.gotify.url = url.into();
+            let e = moved.clone().merged(&stored).unwrap_err();
+            assert!(e.contains("jeton"), "{url}: {e}");
+        }
+        moved.gotify.token = Some("New".into());
+        assert!(moved.clone().merged(&stored).is_ok());
+        // A cleared address forgets the token, so it cannot follow in two steps.
+        moved.gotify = Channel::default();
+        assert_eq!(moved.merged(&stored).unwrap().gotify.token, None);
         // "" removes it, and Gotify without a token is refused.
         let mut cleared = public.clone();
         cleared.gotify.token = Some(String::new());
