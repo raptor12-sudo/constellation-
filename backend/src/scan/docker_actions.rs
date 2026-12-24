@@ -120,7 +120,7 @@ async fn update(docker: &Docker, container: &str) -> anyhow::Result<()> {
             .await
             .map_err(|e| err("arrêt de l'ancien conteneur", e))?;
     }
-    docker
+    if let Err(e) = docker
         .rename_container(
             &id,
             RenameContainerOptions {
@@ -128,7 +128,14 @@ async fn update(docker: &Docker, container: &str) -> anyhow::Result<()> {
             },
         )
         .await
-        .map_err(|e| err("renommage de l'ancien conteneur", e))?;
+    {
+        if running {
+            let _ = docker
+                .start_container(&id, None::<StartContainerOptions>)
+                .await;
+        }
+        return Err(err("renommage de l'ancien conteneur", e));
+    }
 
     let created = async {
         let new = docker
