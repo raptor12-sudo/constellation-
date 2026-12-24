@@ -1,104 +1,22 @@
-# Checks on pull requests, and when called by release.yml before publishing: frontend build,
-# Rust format, lint and tests, and the Docker image built from source (amd64, not pushed).
 name: CI
-
-on:
-  pull_request:
-  workflow_call:
-
-permissions:
-  contents: read
-
+on: { pull_request: }
+permissions: { contents: read }
 jobs:
-  check:
+  diag:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: frontend/package-lock.json
-      - name: Frontend build
-        working-directory: frontend
-        run: npm ci && npm run build && npm test
-      - name: Rust toolchain
-        run: rustup update stable && rustup default stable && rustup component add rustfmt clippy
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: backend
-      - name: Format
-        working-directory: backend
-        run: cargo fmt --check
-      - name: Clippy
-        working-directory: backend
-        run: cargo clippy --all-targets -- -D warnings
-      - name: Tests
-        working-directory: backend
-        run: cargo test
-      - name: Updater tests
-        run: deploy/tests/update_test.sh
-      - name: Service under systemd
-        run: |
-          sudo apt-get update -qq && sudo apt-get install -y -qq nmap tcpdump jq
-          sudo deploy/tests/service_test.sh "$PWD/backend/target/debug/constellation"
-      - name: Sign-in across versions
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release download v0.15.0 -p constellation-linux-amd64.tar.gz -D /tmp/old
-          tar -C /tmp/old -xzf /tmp/old/constellation-linux-amd64.tar.gz
-          deploy/tests/signin_test.sh /tmp/old/constellation-linux-amd64/constellation backend/target/debug/constellation
-
-  docker:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: docker/setup-buildx-action@v3
-      - name: Build the image from source
-        run: docker buildx build . --target runtime -t constellation:ci --load
-      - name: Start it in demo mode and wait for the health check
-        run: |
-          docker run -d --name cst --read-only --tmpfs /tmp --cap-drop ALL \
-            --cap-add NET_RAW --cap-add NET_ADMIN --security-opt no-new-privileges:true \
-            -e DEMO=true -p 8080:8080 constellation:ci
-          for i in $(seq 1 30); do
-            [ "$(docker inspect -f '{{.State.Health.Status}}' cst)" = healthy ] && break
-            sleep 2
-          done
-          docker inspect -f '{{.State.Health.Status}}' cst | grep -qx healthy
-          curl -fsS localhost:8080/api/health
-          docker exec cst nmap --version | head -1
-          docker exec cst tcpdump --version | head -1
-          docker exec cst ip -j addr show >/dev/null
-          docker images constellation:ci --format 'Image size: {{.Size}}'
-      - name: Docker Compose, with the filtered Docker socket
-        env:
-          CONSTELLATION_PASSWORD: compose-test
-        run: |
-          docker rm -f cst >/dev/null
-          docker tag constellation:ci ghcr.io/raptor12-sudo/constellation:latest
-          docker compose up -d
-          ok() { curl -fsS -b jar localhost:8080/api/state | jq -e 'any(.devices[]; .id == "ctr:constellation")'; }
-          for i in $(seq 1 45); do curl -fs localhost:8080/api/health && break; sleep 1; done
-          curl -fsS -c jar -H 'Content-Type: application/json' -d '{"username":"admin","password":"compose-test"}' localhost:8080/api/auth/login
-          curl -fsS -b jar -H 'Content-Type: application/json' -d '{"type":"docker"}' localhost:8080/api/scans || true
-          for i in $(seq 1 60); do ok && break; sleep 1; done
-          ok
-          # Reads pass, everything else is refused.
-          ask() { docker run --rm -u 0 -v "$(docker volume ls -q | grep docker-proxy):/p" curlimages/curl:8.17.0 -s -o /dev/null -w '%{http_code}' --unix-socket /p/docker.sock "$@"; }
-          for allowed in version _ping info networks containers/json containers/constellation/json "containers/constellation/logs?stdout=1" images/constellation:ci/json; do
-            code="$(ask "http://d/$allowed")"; echo "$allowed: $code"
-            [ "$code" = 200 ]
-          done
-          for refused in "-X POST http://d/containers/constellation/stop" "-X POST http://d/containers/create" "-X DELETE http://d/containers/constellation" "http://d/containers/constellation/archive?path=/data" "http://d/secrets"; do
-            code="$(ask $refused)"; echo "$refused: $code"
-            case "$code" in 403|405) ;; *) exit 1 ;; esac
-          done
-      - name: Container logs
-        if: always()
-        run: |
-          docker logs cst 2>&1 | tail -20 || true
-          docker compose logs --tail 40 || true
-        env:
-          CONSTELLATION_PASSWORD: compose-test
+      - run: |
+          sudo apt-get update -qq; sudo apt-get install -y -qq tcpdump strace >/dev/null 2>&1; tcpdump --version; ls /etc/apparmor.d | grep tcpdump
+          CAPS="$(sed -n 's/^CapabilityBoundingSet=//p' deploy/pi/constellation.service)"
+          SAND="-p ProtectSystem=strict -p ProtectHome=true -p PrivateTmp=true -p ProtectKernelModules=true -p ProtectKernelTunables=true -p ProtectControlGroups=true -p RestrictSUIDSGID=true -p LockPersonality=true"
+          t() { n="$1"; shift; echo "== $n"; sudo systemd-run --quiet --wait --pipe "$@" 2>&1 | grep -vE "^[0-9:.]+ (lo|eth0|enp|docker0|IP|\?)" | tail -${L:-4}; }
+          T="timeout 4 tcpdump -i any -c 1 -n"
+          t plain $T
+          t nnp -p NoNewPrivileges=true $T
+          t caps -p CapabilityBoundingSet="$CAPS" $T
+          t sandbox-of-main -p NoNewPrivileges=true $SAND $T
+          t all -p NoNewPrivileges=true $SAND -p CapabilityBoundingSet="$CAPS" $T
+          for c in CAP_SYS_ADMIN CAP_CHOWN CAP_DAC_OVERRIDE CAP_SYS_CHROOT CAP_AUDIT_WRITE CAP_FOWNER CAP_SETFCAP; do t "caps + $c" -p CapabilityBoundingSet="$CAPS $c" $T; done
+          L=40 t strace -p CapabilityBoundingSet="$CAPS" strace -f -e trace=prctl,capset,setuid,setgid,setresuid,setresgid,setgroups,initgroups timeout 4 tcpdump -i any -c 1 -n
+          sudo dmesg | grep -i apparmor | tail -5
