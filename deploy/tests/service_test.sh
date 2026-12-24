@@ -14,7 +14,7 @@ api() { # method path [body]
 until_ok() { local what="$1"; shift; for _ in $(seq 40); do if "$@"; then echo "ok: $what"; return; fi; sleep 1; done; fail "$what"; }
 
 docker run -d --name cst-target alpine:3.22 sleep 600 >/dev/null
-IP="$(docker inspect -f '{{.NetworkSettings.IPAddress}}{{range .NetworkSettings.Networks}} {{.IPAddress}}{{end}}' cst-target | awk '{ print $NF }')"
+IP="$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' cst-target)"
 runuser -u nobody -- python3 -m http.server 18398 --bind 127.0.0.1 --directory /usr/share >/dev/null 2>&1 &
 
 install -m 0755 "$1" /usr/local/bin/constellation
