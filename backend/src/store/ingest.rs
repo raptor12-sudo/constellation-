@@ -1147,10 +1147,10 @@ pub fn ingest_deep(
                 e.ports.push(p.clone());
             }
         }
-        if let Some(os) = &h.os {
-            if e.os.as_ref().is_none_or(|o| o.accuracy < os.accuracy) {
-                e.os = Some(os.clone());
-            }
+        if let Some(os) = &h.os
+            && e.os.as_ref().is_none_or(|o| o.accuracy < os.accuracy)
+        {
+            e.os = Some(os.clone());
         }
         e.hostname = e.hostname.take().or(h.obs.hostname.clone());
         e.vendor = e.vendor.take().or(h.obs.vendor.clone());

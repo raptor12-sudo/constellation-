@@ -132,10 +132,8 @@ pub fn parse(xml: &str) -> anyhow::Result<NmapRun> {
                 host = Some(NmapHost::default());
                 saw_osmatch = false;
                 in_first_osmatch = false;
-                if !is_start {
-                    if let Some(h) = host.take() {
-                        run.hosts.push(h);
-                    }
+                if !is_start && let Some(h) = host.take() {
+                    run.hosts.push(h);
                 }
             }
             "finished" => {
@@ -190,16 +188,17 @@ pub fn parse(xml: &str) -> anyhow::Result<NmapRun> {
                         }
                     }
                     "osmatch" => {
-                        if !saw_osmatch && h.os.is_none() {
-                            if let Some(n) = attr(e, "name") {
-                                h.os = Some(OsGuess {
-                                    name: n,
-                                    family: None,
-                                    accuracy: attr(e, "accuracy").and_then(|a| a.parse().ok()),
-                                });
-                                in_first_osmatch = is_start;
-                                saw_osmatch = !is_start;
-                            }
+                        if !saw_osmatch
+                            && h.os.is_none()
+                            && let Some(n) = attr(e, "name")
+                        {
+                            h.os = Some(OsGuess {
+                                name: n,
+                                family: None,
+                                accuracy: attr(e, "accuracy").and_then(|a| a.parse().ok()),
+                            });
+                            in_first_osmatch = is_start;
+                            saw_osmatch = !is_start;
                         }
                     }
                     "osclass" if in_first_osmatch => {

@@ -285,10 +285,10 @@ pub fn parse_mdns(buf: &[u8]) -> Option<MdnsAnswer> {
                     && eq_label(&r.name[0], "_services")
                     && eq_label(&r.name[1], "_dns-sd");
                 if enumeration {
-                    if let Some(t) = service_type(target) {
-                        if !out.types.contains(&t) {
-                            out.types.push(t);
-                        }
+                    if let Some(t) = service_type(target)
+                        && !out.types.contains(&t)
+                    {
+                        out.types.push(t);
                     }
                 } else if service_type(&r.name).is_some()
                     && let Some(key) = instance_of(target)

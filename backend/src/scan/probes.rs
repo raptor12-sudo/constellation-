@@ -62,14 +62,13 @@ pub fn mmh3_32(data: &[u8]) -> i32 {
     const C1: u32 = 0xcc9e_2d51;
     const C2: u32 = 0x1b87_3593;
     let mut h: u32 = 0;
-    let mut chunks = data.chunks_exact(4);
-    for c in &mut chunks {
-        let mut k = u32::from_le_bytes([c[0], c[1], c[2], c[3]]);
+    let (chunks, tail) = data.as_chunks::<4>();
+    for c in chunks {
+        let mut k = u32::from_le_bytes(*c);
         k = k.wrapping_mul(C1).rotate_left(15).wrapping_mul(C2);
         h ^= k;
         h = h.rotate_left(13).wrapping_mul(5).wrapping_add(0xe654_6b64);
     }
-    let tail = chunks.remainder();
     let mut k: u32 = 0;
     for (i, b) in tail.iter().enumerate() {
         k |= (*b as u32) << (8 * i);
@@ -139,10 +138,10 @@ pub fn extract_icon_href(html: &str) -> Option<String> {
         let rel = attr(tag, tag_l, "rel")
             .unwrap_or_default()
             .to_ascii_lowercase();
-        if rel.split_whitespace().any(|r| r == "icon") {
-            if let Some(h) = attr(tag, tag_l, "href").filter(|h| !h.is_empty()) {
-                return Some(decode_entities(&h));
-            }
+        if rel.split_whitespace().any(|r| r == "icon")
+            && let Some(h) = attr(tag, tag_l, "href").filter(|h| !h.is_empty())
+        {
+            return Some(decode_entities(&h));
         }
     }
     None
@@ -248,14 +247,13 @@ pub async fn probe(http: &reqwest::Client, t: WebTarget) -> Vec<Observation> {
         // Never fetch an icon from another host.
         .filter(|u| u.host_str() == final_url.host_str());
     let mut favicon = None;
-    if let Some(u) = icon_url {
-        if let Ok(r) = http.get(u).send().await {
-            if r.status().is_success() {
-                let bytes = read_limited(r, MAX_ICON).await;
-                if !bytes.is_empty() && bytes.len() < MAX_ICON {
-                    favicon = Some(favicon_hash(&bytes));
-                }
-            }
+    if let Some(u) = icon_url
+        && let Ok(r) = http.get(u).send().await
+        && r.status().is_success()
+    {
+        let bytes = read_limited(r, MAX_ICON).await;
+        if !bytes.is_empty() && bytes.len() < MAX_ICON {
+            favicon = Some(favicon_hash(&bytes));
         }
     }
     out.push(Observation::WebPage(WebObs {

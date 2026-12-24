@@ -224,10 +224,10 @@ impl Config {
         if !crate::update::valid_repo(&update_repo) {
             bail!("invalid UPDATE_REPO: {update_repo:?} (owner/name)");
         }
-        if let Some(i) = &traffic_iface {
-            if !crate::scan::traffic::valid_iface(i) {
-                bail!("invalid TRAFFIC_IFACE: {i:?}");
-            }
+        if let Some(i) = &traffic_iface
+            && !crate::scan::traffic::valid_iface(i)
+        {
+            bail!("invalid TRAFFIC_IFACE: {i:?}");
         }
         let env_settings = Settings {
             features: Some(FeatureFlags {

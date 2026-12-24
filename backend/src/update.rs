@@ -429,10 +429,10 @@ impl Updater {
         if let Some(r) = self.blocker() {
             return Err(r);
         }
-        if let Some(j) = self.job_status(store).await {
-            if j.state == "running" {
-                return Err("une mise à jour est déjà en cours".into());
-            }
+        if let Some(j) = self.job_status(store).await
+            && j.state == "running"
+        {
+            return Err("une mise à jour est déjà en cours".into());
         }
         let to = match kind {
             JobKind::Update => {

@@ -549,11 +549,11 @@ impl Traffic {
     }
 
     pub fn stop(&self) {
-        if let Ok(mut t) = self.task.lock() {
-            if let Some(h) = t.take() {
-                // Dropping the future kills tcpdump (`kill_on_drop`).
-                h.abort();
-            }
+        if let Ok(mut t) = self.task.lock()
+            && let Some(h) = t.take()
+        {
+            // Dropping the future kills tcpdump (`kill_on_drop`).
+            h.abort();
         }
         if let Ok(mut s) = self.status.lock() {
             s.running = false;
