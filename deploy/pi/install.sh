@@ -47,7 +47,8 @@ AUTO_UPDATE=true
 OMADA_URL=
 OMADA_USERNAME=
 OMADA_PASSWORD=
-# Accepte le certificat auto-signé du contrôleur (réseau local uniquement).
+# true : le certificat auto-signé du contrôleur est retenu à la première connexion, puis seul
+# celui-là est accepté. false : certificat d'une autorité reconnue exigé.
 OMADA_INSECURE_TLS=true
 LOG_LEVEL=info
 CONF

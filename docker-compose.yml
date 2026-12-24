@@ -12,6 +12,7 @@ services:
     # directly (a bridge network would only show Docker's own subnet).
     network_mode: host
     restart: unless-stopped
+    depends_on: [docker-proxy]
     # Root inside the container (nmap needs raw sockets), but with only two capabilities,
     # a read-only filesystem and no privilege escalation.
     read_only: true
@@ -20,11 +21,11 @@ services:
     security_opt: [no-new-privileges:true]
     tmpfs: [/tmp]
     volumes:
-      # Docker inventory. Very privileged access, even with :ro: see README for a socket proxy.
-      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - docker-proxy:/run/docker-proxy:ro
       - constellation-data:/data
     environment:
       PORT: "8080"
+      DOCKER_HOST: unix:///run/docker-proxy/docker.sock
       AUTH_USERNAME: admin
       AUTH_PASSWORD: ${CONSTELLATION_PASSWORD:?définir un mot de passe (CONSTELLATION_PASSWORD)}
       SCAN_SUBNETS: ""            # vide = auto-détection ; ex. "10.10.20.0/24,10.10.40.0/24"
@@ -36,5 +37,29 @@ services:
       # TRAFFIC_CAPTURE: "true"   # tcpdump, see README
       # UPDATE_CHECK: "true"      # daily check for a new Constellation version
 
+  # The Docker socket gives full control of the machine: only this small filter holds it, and lets
+  # through what the inventory reads. No network: the two containers share a socket file.
+  docker-proxy:
+    image: wollomatic/socket-proxy:1.14.0
+    container_name: constellation-docker-proxy
+    restart: unless-stopped
+    user: "0:0"                   # owner of the Docker socket, without any capability
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - docker-proxy:/run/docker-proxy
+    environment:
+      SP_PROXYSOCKETENDPOINT: /run/docker-proxy/docker.sock
+      SP_ALLOW_HEAD: /_ping
+      SP_ALLOW_GET: '(/v1\.[0-9]+)?/(_ping|version|info|networks|containers/json|containers/[^/]+/(json|logs)|images/.+/json)'
+      # For DOCKER_ACTIONS (start, stop, restart, update). Creating containers gives full control
+      # of the machine again: only add these two lines if you use the actions.
+      # SP_ALLOW_POST: '(/v1\.[0-9]+)?/(containers/create|containers/[^/]+/(start|stop|restart|rename)|images/create|networks/[^/]+/connect)'
+      # SP_ALLOW_DELETE: '(/v1\.[0-9]+)?/containers/[^/]+'
+
 volumes:
+  docker-proxy:
   constellation-data:

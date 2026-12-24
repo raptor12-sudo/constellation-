@@ -179,21 +179,14 @@ La page Réglages → Mise à jour indique quand une version sort (bouton ou opt
 - Le conteneur tourne en root, car nmap a besoin des *raw sockets* (ARP, `-sS`, `-O`), mais avec
   deux capacités seulement (`NET_RAW`, `NET_ADMIN`), un système de fichiers en lecture seule
   (`read_only`, `/tmp` en mémoire) et `no-new-privileges`.
-- **Le socket Docker** donne un accès très privilégié à la machine, même monté en `:ro` : ce
-  `:ro` empêche de modifier le fichier, pas d'appeler l'API. Pour limiter Constellation à la
-  lecture, passez par un *socket proxy*
-  ([docker-socket-proxy](https://github.com/Tecnativa/docker-socket-proxy)) :
-
-```yaml
-  socket-proxy:
-    image: tecnativa/docker-socket-proxy
-    environment: { CONTAINERS: 1, NETWORKS: 1, IMAGES: 1, INFO: 1, EVENTS: 1 }
-    volumes: [/var/run/docker.sock:/var/run/docker.sock:ro]
-    ports: ["127.0.0.1:2375:2375"]
-```
-
-  puis, dans Constellation, retirez le volume du socket et ajoutez
-  `DOCKER_HOST: tcp://127.0.0.1:2375`.
+- **Le socket Docker** donne le contrôle complet de la machine, même monté en `:ro` : ce `:ro`
+  empêche de modifier le fichier, pas d'appeler l'API. Constellation ne le reçoit donc pas : le
+  service `docker-proxy` ([socket-proxy](https://github.com/wollomatic/socket-proxy), sans accès au
+  réseau) ne laisse passer que les lectures utiles à l'inventaire. Pour les actions
+  (`DOCKER_ACTIONS`), décommentez ses lignes `SP_ALLOW_POST` et `SP_ALLOW_DELETE`, et n'arrêtez pas
+  ce conteneur depuis l'interface : Constellation perdrait l'accès à Docker.
+- **Vous avez déjà un `docker-compose.yml` d'une version précédente ?** Il continue de marcher,
+  avec le socket monté directement. Reprenez celui de ce dépôt pour profiter du filtre.
 
 **Sans root** (variante non testée) : une image dérivée donne les capacités au binaire
 (`setcap cap_net_raw,cap_net_admin+eip /usr/bin/nmap`, idem pour `/usr/bin/tcpdump`), et le
@@ -243,6 +236,9 @@ changent aussi **depuis l'interface** (roue dentée), sans redémarrer.
 - `AUTH_PASSWORD` : mot de passe importé au démarrage *(vide = à choisir dans le navigateur)*
 - `AUTH_PASSWORD_HASH` : alternative, l'empreinte **argon2** du mot de passe
 - `AUTH_TTL_SECONDS` : durée de validité d'une session *(défaut : `86400`, soit 24 h)*
+- `TRUSTED_PROXIES` : adresses ou réseaux de vos reverse proxies, séparés par des virgules, par exemple
+  `127.0.0.1,172.18.0.0/16` *(défaut : aucun)*. Leur en-tête `X-Forwarded-For` donne alors l'adresse du
+  visiteur. N'y mettez que vos proxies : les autres pourraient se faire passer pour n'importe qui.
 
 **Réseaux scannés**
 
@@ -297,7 +293,7 @@ Réglages → Fonctionnalités, ce qui prime sur ces variables)*
   en cas d'échec) *(défaut : `false`)*. Chaque action demande une confirmation et s'inscrit au
   journal. Les variables d'environnement du conteneur passent de l'ancien au nouveau en mémoire,
   sans être enregistrées ni affichées. Constellation refuse d'agir sur son propre conteneur. Le
-  socket doit être accessible en écriture ; avec un socket proxy : `POST=1`, `IMAGES=1`.
+  socket doit être accessible en écriture ; avec le `docker-compose.yml` fourni, voir la section Docker.
 - `TRAFFIC_CAPTURE` : capture passive du trafic avec tcpdump, affichée dans la section Trafic
   *(défaut : `false`)*. Seuls les en-têtes (IPv4, TCP/UDP) sont lus, avec une longueur de capture
   de 96 octets ; les statistiques restent en mémoire et disparaissent au redémarrage. tcpdump
@@ -320,7 +316,13 @@ Créez dans le contrôleur un compte en **lecture seule** (rôle *Viewer*) rése
 
 - `OMADA_URL` : adresse du contrôleur, par exemple `https://192.168.1.10:8043`
 - `OMADA_USERNAME`, `OMADA_PASSWORD` : le compte en lecture seule
-- `OMADA_INSECURE_TLS` : accepter le certificat auto-signé du contrôleur *(défaut : `true`)*
+- `OMADA_INSECURE_TLS` : `true`, le certificat du contrôleur (en général auto-signé) est retenu à la
+  première connexion, puis seul celui-là est accepté ; `false`, il doit venir d'une autorité reconnue
+  *(défaut : `true`)*
+- `OMADA_CERT_SHA256` : empreinte SHA-256 du certificat attendu *(facultatif)*. À renseigner pour ne
+  pas dépendre de la première connexion, ou quand le contrôleur a changé de certificat : le journal
+  donne alors la nouvelle empreinte. Pour la lire sur le contrôleur lui-même :
+  `openssl s_client -connect localhost:8043 </dev/null | openssl x509 -noout -fingerprint -sha256`
 
 Constellation ne fait que lire : appareils, clients, puis ports ou radios de chaque équipement, à
 chaque scan rapide. Le débit affiché est une moyenne entre deux scans (rien
@@ -401,7 +403,9 @@ Constellation demande toujours un mot de passe, sauf en mode démo.
   la valeur de `AUTH_PASSWORD` la réimporte au démarrage suivant et ferme toutes les sessions.
 - **Sessions** : 24 h, ou 30 jours avec « Rester connecté ». Les réglages listent les sessions ouvertes
   et permettent de les fermer. Le code de session est dans un cookie qu'aucun script ne peut lire.
-- **Anti-force brute** : après 5 échecs en une minute, l'adresse IP est bloquée 60 s.
+- **Anti-force brute** : après 5 échecs en une minute, l'adresse IP est bloquée 60 s. Derrière un
+  reverse proxy, tout le monde a l'adresse du proxy : indiquez-la dans `TRUSTED_PROXIES` pour que
+  chacun soit compté à part.
 - **Requêtes d'un autre site refusées.** Derrière un proxy, transmettez l'en-tête `Host`
   d'origine, port compris (nginx : `proxy_set_header Host $http_host;`).
 - Chaque connexion, réussie ou non, est écrite dans le journal.
