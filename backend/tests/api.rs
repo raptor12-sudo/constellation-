@@ -840,6 +840,27 @@ async fn brute_force_is_rate_limited() {
     assert_eq!(st, StatusCode::TOO_MANY_REQUESTS);
 }
 
+#[tokio::test]
+async fn oversized_credentials_are_refused() {
+    let app = secured(&Store::open_in_memory().unwrap());
+    let token = sign_in(&app, PASSWORD).await;
+    let long = "x".repeat(9 * 1024);
+    for (uri, body) in [
+        ("/api/auth/login", credentials(&long)),
+        (
+            "/api/auth/setup",
+            json!({ "code": long, "password": PASSWORD }),
+        ),
+        (
+            "/api/auth/password",
+            json!({ "current": long, "new": PASSWORD }),
+        ),
+    ] {
+        let (st, _) = call(&app, "POST", uri, Some(body), Some(&token)).await;
+        assert_eq!(st, StatusCode::PAYLOAD_TOO_LARGE, "{uri}");
+    }
+}
+
 /// A client that hangs up early must neither escape the count nor free the gate.
 #[tokio::test]
 async fn cut_connections_still_count_as_failures() {

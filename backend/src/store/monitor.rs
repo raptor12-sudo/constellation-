@@ -206,7 +206,7 @@ pub fn report(c: &Connection, now: i64, hours: i64) -> rusqlite::Result<Report> 
             HostHealth {
                 name,
                 ip,
-                uptime: (total > 0).then(|| up as f64 / total as f64),
+                uptime: (total > 0).then_some(up as f64 / total as f64),
                 observed: total,
                 changes: ev.iter().filter(|(_, k)| k != "new").count(),
                 last_change: ev.last().map(|(ts, _)| *ts),

@@ -18,6 +18,7 @@ use std::{sync::Arc, time::Duration};
 
 use axum::{
     Router,
+    extract::DefaultBodyLimit,
     http::{StatusCode, Uri, header},
     middleware,
     response::{IntoResponse, Response},
@@ -97,6 +98,9 @@ impl AppState {
     }
 }
 
+/// Password checks wait their turn with their body in memory: keep it small.
+const CREDENTIALS_LIMIT: usize = 8 * 1024;
+
 /// How often an open stream checks its session.
 const SESSION_CHECK: Duration = Duration::from_secs(10);
 
@@ -111,7 +115,10 @@ pub fn router(state: AppState) -> Router {
     let protected = Router::new()
         .route("/api/auth/me", get(auth::me))
         .route("/api/auth/logout", post(auth::logout))
-        .route("/api/auth/password", post(auth::change_password))
+        .route(
+            "/api/auth/password",
+            post(auth::change_password).layer(DefaultBodyLimit::max(CREDENTIALS_LIMIT)),
+        )
         .route("/api/auth/sessions", get(auth::sessions))
         .route(
             "/api/auth/sessions/{id}",
@@ -178,7 +185,8 @@ pub fn router(state: AppState) -> Router {
         .route("/api/health", get(state::health))
         .route("/api/auth/config", get(auth::config))
         .route("/api/auth/login", post(auth::login))
-        .route("/api/auth/setup", post(auth::setup));
+        .route("/api/auth/setup", post(auth::setup))
+        .layer(DefaultBodyLimit::max(CREDENTIALS_LIMIT));
 
     Router::new()
         .merge(public)
