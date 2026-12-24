@@ -14,10 +14,13 @@ jobs:
           sudo install -d /var/lib/constellation
           run() { echo "== $1"; sudo cp /tmp/u /etc/systemd/system/constellation.service; sudo systemctl daemon-reload; S=$(date +%s); sudo systemctl restart constellation; sleep 4; pgrep -x tcpdump >/dev/null && echo capturing; sudo journalctl -u constellation --since "@$S" --no-pager -o cat | grep -i tcpdump | cut -c1-200; }
           N=deploy/pi/constellation.service
-          grep -v CapabilityBoundingSet $N >/tmp/u; run "unit of main"
-          cp $N /tmp/u; run "new unit"
-          for k in NoNewPrivileges ProtectSystem ProtectHome PrivateTmp ProtectKernelModules ProtectKernelTunables ProtectControlGroups RestrictSUIDSGID LockPersonality MemoryMax; do grep -v "^$k=" $N >/tmp/u; run "new unit without $k"; done
-          grep -v CapabilityBoundingSet $N | grep -v NoNewPriv >/tmp/u; run "main without NNP"
-          printf '#!/bin/sh\nexec strace -f -o /tmp/st /usr/bin/tcpdump "$@"\n' | sudo tee /usr/local/bin/tcpdump >/dev/null; sudo chmod +x /usr/local/bin/tcpdump
-          sudo sed 's/PrivateTmp=true/PrivateTmp=false/; /ProtectSystem/d' $N | sudo tee /tmp/u >/dev/null; run "strace"; sudo grep -E "EPERM|EACCES|setuid|setgid|setres|setgroups|capset|PR_" /tmp/st | tail -40
-          sudo dmesg | grep -i "apparmor=" | grep -v ibverbs | tail -5 | cut -c1-330
+          sed 's/CAP_DAC_READ_SEARCH/CAP_DAC_OVERRIDE/; s/CAP_SETPCAP //' $N >/tmp/new
+          wrap() { printf '#!/bin/sh\nexec %s "$@"\n' "$1" | sudo tee /usr/local/bin/tcpdump >/dev/null; sudo chmod +x /usr/local/bin/tcpdump; }
+          cp /tmp/new /tmp/u; run "override, as is"
+          wrap "/usr/bin/tcpdump -Z root"; run "-Z root"
+          wrap "/usr/bin/tcpdump -Z nobody"; run "-Z nobody"
+          wrap "setpriv --reuid tcpdump --regid tcpdump --clear-groups --inh-caps +net_raw,+net_admin --ambient-caps +net_raw,+net_admin /usr/bin/tcpdump"; run "started as tcpdump"
+          sudo rm /usr/local/bin/tcpdump
+          sudo dmesg | grep "apparmor=" | grep -oE 'operation="[^"]*"|capname="[^"]*"|info="[^"]*"' | sort | uniq -c
+          sudo aa-disable /etc/apparmor.d/usr.bin.tcpdump >/dev/null 2>&1 || sudo apparmor_parser -R /etc/apparmor.d/usr.bin.tcpdump; run "without the AppArmor profile"
+          uname -r; grep -n "capability\|include" /etc/apparmor.d/usr.bin.tcpdump
