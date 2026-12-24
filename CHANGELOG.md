@@ -3,6 +3,29 @@
 Chaque version publiée a sa section. `sudo constellation-update` affiche les sections des
 versions installées par la mise à jour.
 
+## 0.16.0
+
+- **Nouvelle carte du réseau** : un arbre qui part de la passerelle et descend par switch, port et
+  point d'accès. Noms et adresses se lisent sans zoomer, sur téléphone aussi. En haut, les chiffres
+  clés ; à droite, l'appareil choisi et ce qu'il y a à traiter ; dessous, la liste des appareils.
+- **États plus clairs**, par forme et par couleur : en ligne, en panne, **coupé** (l'équipement auquel
+  il est branché est en panne), absent, nouveau. Les branchements inconnus sont rangés à part, par
+  sous-réseau : la carte reste utile sans contrôleur Omada.
+- **Omada** : le dernier branchement connu d'un appareil disparu est conservé et signalé comme tel.
+- **Vue d'ensemble** : elle commence par ce qu'il y a à traiter, le plus urgent d'abord.
+- **Alertes** : « Ignorer » remplace « Vue » (les alertes déjà vues deviennent ignorées), et une alerte
+  ignorée peut être rétablie. **Maintenance** d'un appareil pendant 1, 4 ou 24 h : ses alertes sont
+  enregistrées mais pas envoyées, sauf celles de sécurité. Celles encore ouvertes à la fin sont
+  envoyées ; une alerte terminée entre-temps n'envoie pas de message « résolu ».
+- **Recherche globale** : `Ctrl K` depuis toutes les pages.
+- **Interface** : des onglets remplacent la barre latérale, nouvelles couleurs, police IBM Plex.
+  L'ancienne carte en graphe, son zoom et les raccourcis `f` et `r` disparaissent.
+- **Mises à jour plus sûres** : la base est copiée avant chaque mise à jour et remise avec l'ancien
+  programme en cas d'échec et, si nécessaire, lors d'un retour en arrière. Une version n'est publiée
+  que si tous les tests passent. L'arrêt du service ne coupe plus une écriture en cours.
+- Note : le passage à la 0.16.0 est encore fait par l'ancien script, **sans copie de la base**. Pour en
+  garder une, suivez « Mise à jour » dans le README avant de le lancer.
+
 ## 0.15.0
 
 - **Notifications** (Réglages → Notifications) : les alertes partent vers **ntfy** (application

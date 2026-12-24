@@ -185,7 +185,7 @@ l'installeur ; en mode démo ou dans Docker, la page indique la commande à util
 ## 🐳 Docker
 
 Une image pour **amd64** et **arm64** (Raspberry Pi 4 et 5) est publiée à chaque version :
-`ghcr.io/raptor12-sudo/constellation`, avec les étiquettes `latest`, `0.15` et `0.15.0`. Elle
+`ghcr.io/raptor12-sudo/constellation`, avec les étiquettes `latest`, `0.16` et `0.16.0`. Elle
 repose sur Alpine et contient nmap, tcpdump et le programme ; ni Python ni Node.
 
 **1. Récupérer `docker-compose.yml`** (dans ce dépôt) dans un dossier, puis lancer :

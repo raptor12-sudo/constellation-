@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 #
-# Constellation image (amd64 and arm64), see SPEC §11 and README "Docker".
+# Constellation image (amd64 and arm64), see README "Docker".
 #
 #   docker build -t constellation .                  # builds everything from source
 #   docker build --target prebuilt -t constellation . # CI: copies dist/docker/<arch>/constellation
