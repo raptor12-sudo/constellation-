@@ -7,13 +7,6 @@ le dessine sur une **carte interactive mise à jour en direct**.
 Un seul petit programme (≈ 5 Mo), une base SQLite, aucune dépendance au cloud : il tourne
 tranquillement sur un **Raspberry Pi**.
 
-> 📖 Envie de comprendre ce qui se passe sur le réseau, étape par étape ?
-> Lisez [**Constellation, expliqué simplement**](docs/FONCTIONNALITES.md).
-
-> 🚧 **Projet en cours de développement** (version `0.1.0`). La découverte réseau, la carte, le
-> tableau, le journal, les réglages et les mises à jour fonctionnent. Le scanner Docker réel et
-> l'image Docker arrivent dans les prochaines versions.
-
 ---
 
 ## 🚀 Ce que fait Constellation
@@ -41,36 +34,6 @@ tranquillement sur un **Raspberry Pi**.
 - 🏠 **Reste chez vous** : le programme ne fait aucun appel vers Internet, aucune télémétrie,
   aucune police chargée depuis un CDN. Seule la mise à jour automatique (un script séparé,
   désactivable) contacte GitHub.
-
----
-
-## 🖼️ Captures
-
-### 🖥️ Ordinateur
-
-| Carte (thème clair) | Carte (thème sombre) |
-|---|---|
-| ![Carte, thème clair](design/exports/desktop-carte.png) | ![Carte, thème sombre](design/exports/desktop-carte-sombre.png) |
-
-| Fiche d'un appareil | Inventaire |
-|---|---|
-| ![Fiche d'un appareil](design/exports/desktop-details.png) | ![Tableau des appareils](design/exports/desktop-tableau.png) |
-
-| Lancer un scan | Journal |
-|---|---|
-| ![Menu Scanner](design/exports/desktop-scan.png) | ![Journal en direct](design/exports/desktop-journal.png) |
-
-| Réglages |
-|---|
-| ![Réglages](design/exports/desktop-reglages.png) |
-
-### 📱 Mobile
-
-| Carte | Tableau | Fiche | Journal |
-|---|---|---|---|
-| ![Carte mobile](design/exports/mobile-carte.png) | ![Tableau mobile](design/exports/mobile-tableau.png) | ![Fiche mobile](design/exports/mobile-details.png) | ![Journal mobile](design/exports/mobile-journal.png) |
-
-> Les captures sont faites en **mode démo** (`DEMO=true`) : un réseau simulé, conteneurs compris.
 
 ---
 

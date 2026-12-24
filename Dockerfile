@@ -13,7 +13,6 @@ FROM --platform=$BUILDPLATFORM node:22-alpine AS web
 WORKDIR /src/frontend
 COPY frontend/package.json frontend/package-lock.json ./
 RUN npm ci --no-audit --no-fund
-COPY design/tokens.json /src/design/tokens.json
 COPY frontend/ ./
 RUN npm run build
 

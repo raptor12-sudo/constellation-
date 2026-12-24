@@ -12,9 +12,10 @@
 TECHNICAL_DEBT.md
 # Local agent logs
 .agent/
-# Development documents are kept outside the public repository
+# Documents, mockups and screenshots are kept outside the public repository: code only here
 /CLAUDE.md
 /AGENTS.md
 /SPEC.md
 /DECISIONS.md
-/docs/platform/
+/docs/
+/design/

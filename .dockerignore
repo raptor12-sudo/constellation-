@@ -1,8 +1,6 @@
 **/target
 **/node_modules
 frontend/dist
-design/*
-!design/tokens.json
 .git
 .github
 *.md
