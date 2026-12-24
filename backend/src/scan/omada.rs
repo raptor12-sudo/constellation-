@@ -792,14 +792,15 @@ pub async fn collect(cfg: &OmadaConfig) -> (Result<Vec<L2Info>, OmadaError>, Opt
     let Some(pin) = pin else {
         return (res, None);
     };
+    let signed_in = pin.signed_in.load(Ordering::Relaxed);
+    let cert = pin.accepted.get().filter(|_| signed_in).cloned();
     if let Some(got) = pin.refused.get() {
-        return (Err(OmadaError::Certificate(got.clone())), None);
+        return (Err(OmadaError::Certificate(got.clone())), cert);
     }
     if pin.bad_signature.load(Ordering::Relaxed) {
-        return (Err(OmadaError::Signature), None);
+        return (Err(OmadaError::Signature), cert);
     }
-    let signed_in = pin.signed_in.load(Ordering::Relaxed);
-    (res, pin.accepted.get().filter(|_| signed_in).cloned())
+    (res, cert)
 }
 
 /// Devices get their uplink from the topology.
