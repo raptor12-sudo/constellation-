@@ -201,12 +201,12 @@ export function buildMap(snap: StateSnapshot, withDocker: boolean): NetMap {
   const rateOf = (r: Partial<Rate> | undefined): Rate | undefined => (r?.down === undefined && r?.up === undefined ? undefined : { down: r.down ?? 0, up: r.up ?? 0 });
   for (const n of nodes.values()) {
     const l = l2Of(n.device);
-    if (l.read_at && !fresh(l)) n.readAt = l.read_at;
+    if (l.read_at && !(fresh(l) && isOnline(n.device))) n.readAt = l.read_at;
     if (!isOnline(n.device)) continue;
     const up = n.link?.port ? l2Of(nodes.get(n.link.parent)!.device) : undefined;
     const port = up && fresh(up) ? up.ports?.find((p) => String(p.port) === n.link?.port) : undefined;
-    // Two devices on one port (a switch nobody manages): its figures are not those of either.
-    const alone = nodes.get(n.link?.parent ?? '')?.kids.filter((k) => k.link?.port === n.link?.port).length === 1;
+    // Two devices on one port (a switch nobody manages): its figures are not those of either. One that left does not count.
+    const alone = nodes.get(n.link?.parent ?? '')?.kids.filter((k) => !k.link?.old && k.link?.port === n.link?.port).length === 1;
     const wan = fresh(l) ? (l.ports ?? []).filter((p) => p.wan && rateOf(p)) : [];
     n.rate = (fresh(l) ? rateOf(l) : undefined) ?? (wan.length ? wan.reduce((t, p) => ({ down: t.down + (p.down ?? 0), up: t.up + (p.up ?? 0) }), { down: 0, up: 0 }) : alone ? rateOf(port) : undefined);
     if (alone) n.poe = port?.poe;

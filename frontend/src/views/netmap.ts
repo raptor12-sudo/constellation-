@@ -88,6 +88,8 @@ export interface NetMapView {
   /** Unfolds the branch of a device and centres it. */
   reveal(id: string): void;
   foldAll(fold: boolean): void;
+  /** Some branches are long enough to be folded. */
+  foldable(): boolean;
   /** Lights a device pointed at from elsewhere (its port in the panel). */
   peek(id: string | null): void;
 }
@@ -334,9 +336,10 @@ export function createNetMap(onSelect: (id: string | null) => void, onHover: (id
     return [e.clientX - r.left, e.clientY - r.top];
   };
   view.addEventListener('pointerdown', (e) => {
+    // A touch drag has no click after it: the next press starts afresh, on the buttons too.
+    if (!pointers.size) moved = false;
     if (e.button || zoom.contains(e.target as Node)) return;
     cancelAnimationFrame(frame);
-    if (!pointers.size) moved = false;
     pointers.set(e.pointerId, { p: at(e), from: at(e) });
     gap = 0;
   });
@@ -374,8 +377,10 @@ export function createNetMap(onSelect: (id: string | null) => void, onHover: (id
   view.addEventListener(
     'click',
     (e) => {
-      if (!moved) return;
+      const dragged = moved;
       moved = false;
+      // No detail: pressed with the keyboard or a screen reader.
+      if (!dragged || e.detail === 0) return;
       e.stopPropagation();
       e.preventDefault();
     },
@@ -521,9 +526,10 @@ export function createNetMap(onSelect: (id: string | null) => void, onHover: (id
 
   let width = 0;
   new ResizeObserver(() => {
-    if (Math.abs(view.clientWidth - width) < 2) return;
+    // Hidden behind another page: the view is found again as it was left.
+    if (!view.clientWidth || Math.abs(view.clientWidth - width) < 2) return;
     width = view.clientWidth;
-    if (!width || !root) return;
+    if (!root) return;
     // The columns depend on the width of the screen.
     redraw();
     fit(false);
@@ -560,6 +566,7 @@ export function createNetMap(onSelect: (id: string | null) => void, onHover: (id
       redraw();
       fit();
     },
+    foldable: () => [...boxes.values()].some((b) => b.leaves.length > FOLD_ABOVE),
     peek(id) {
       hovered = id;
       paint();

@@ -323,7 +323,8 @@ Créez dans le contrôleur un compte en **lecture seule** (rôle *Viewer*) rése
 - `OMADA_INSECURE_TLS` : accepter le certificat auto-signé du contrôleur *(défaut : `true`)*
 
 Constellation ne fait que lire : appareils, clients, puis ports ou radios de chaque équipement, à
-chaque scan rapide. Le débit affiché est une moyenne entre deux scans. Une information que le
+chaque scan rapide. Le débit affiché est une moyenne entre deux scans (rien
+si plus d'une heure les sépare). Une information que le
 contrôleur ne donne pas n'est pas affichée ; si un équipement ne répond pas, ses derniers relevés
 restent affichés avec leur date.
 

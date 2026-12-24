@@ -122,6 +122,16 @@ try {
   m = full([...tree(1000), host('cam2', 50, on(20))]);
   assert.equal(m.nodes.get('cam').rate, undefined);
 
+  // A NAS was on port 4, a camera took its place: the port and its power are the camera's.
+  const { pluggedInto } = await vite.ssrLoadModule('/src/views/equipment.ts');
+  const gone = l2(host('nas', 60, { category: 'nas', ...on(20, { stale: true }), ...off }), { read_at: 900 });
+  m = full([...tree(1000), gone]);
+  assert.deepEqual([m.nodes.get('cam').poe, m.nodes.get('cam').rate?.down, m.nodes.get('nas').readAt], [7, 500, 900]);
+  const plugged = (link, kids) => pluggedInto({ port: 3, link }, kids).map((n) => n.device.id);
+  assert.deepEqual(plugged(true, m.nodes.get('sw').kids), ['cam']);
+  const left = full([gw, sw(), gone]).nodes.get('sw').kids;
+  assert.deepEqual([plugged(false, left), plugged(true, left)], [[], ['nas']]);
+
   // Layout: every device is placed once and nothing overlaps, on both screens and sizes.
   const { boxTree, layout } = await vite.ssrLoadModule('/src/graph/layout.ts');
   const { byState, filtersOf, isWeak } = await vite.ssrLoadModule('/src/views/netmap.ts');

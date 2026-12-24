@@ -41,6 +41,7 @@ export function createMapView(): HTMLElement {
     const label = on ? 'Tout replier' : 'Tout déplier';
     return h('button.btn.btn-icon', { 'aria-label': label, title: label, onclick: () => view.foldAll(on) }, icon(on ? ChevronsDownUp : ChevronsUpDown));
   };
+  const folds = [fold(true), fold(false)];
   const key = (s: NodeState, label: string): HTMLElement => h('li', {}, stateMark(s), label);
   const legend = h(
     'ul.map-legend',
@@ -64,7 +65,7 @@ export function createMapView(): HTMLElement {
   const page = h(
     'section.view.view-map',
     { 'aria-label': 'Carte du réseau' },
-    h('div.map-row', {}, h('div.map-card', {}, h('div.map-head', {}, legend, h('span.spacer'), layer, fold(true), fold(false)), view.el), h('div.map-side', {}, picked, tiles, todo)),
+    h('div.map-row', {}, h('div.map-card', {}, h('div.map-head', {}, legend, h('span.spacer'), layer, folds), view.el), h('div.map-side', {}, picked, tiles, todo)),
     table,
   );
 
@@ -244,6 +245,7 @@ export function createMapView(): HTMLElement {
     layer.setAttribute('aria-checked', String(state.filters.docker));
     layer.hidden = !state.snapshot.stats.containers;
     map = view.render(state.snapshot);
+    for (const b of folds) b.hidden = !view.foldable();
     if (pendingReveal) {
       view.reveal(pendingReveal);
       pendingReveal = null;

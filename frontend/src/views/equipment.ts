@@ -23,6 +23,14 @@ export function signalBars(signal: number): HTMLElement {
   return h(`span.signal.q${Math.min(4, Math.max(1, Math.ceil(signal / 25)))}`, { title: `${signal} %` }, h('i'), h('i'), h('i'), h('i'), h('b', {}, `${signal} %`));
 }
 
+/** What is plugged into a port. A device that left does not hide the one that took its place, and
+ * is not shown on a port the controller says is free. */
+export function pluggedInto(p: PortInfo, kids: MapNode[]): MapNode[] {
+  const here = kids.filter((k) => k.link?.medium === 'cable' && k.link.port === String(p.port));
+  const now = here.filter((k) => !k.link!.old);
+  return now.length || p.link === false ? now : here;
+}
+
 /** `go` selects a device; `data-peek` lets the map light the one a port leads to. */
 export function equipment(n: MapNode, map: NetMap, go: (id: string) => void): (HTMLElement | null)[] {
   const d = n.device;
@@ -96,7 +104,7 @@ export function equipment(n: MapNode, map: NetMap, go: (id: string) => void): (H
   // Without the controller's list, only the ports in use are known.
   const known = !!l.ports?.length;
   const list: PortInfo[] = known ? l.ports! : [...new Set(wired.map((k) => k.link!.port!))].map(Number).filter(Number.isInteger).sort((a, b) => a - b).map((port) => ({ port }));
-  const at = (p: PortInfo): MapNode[] => wired.filter((k) => k.link!.port === String(p.port));
+  const at = (p: PortInfo): MapNode[] => pluggedInto(p, kids);
   const shown = new Set(list.map((p) => String(p.port)));
   const two = list.length > 8;
   const face = (p: PortInfo): HTMLElement => {
