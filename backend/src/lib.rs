@@ -15,7 +15,7 @@ pub mod wol;
 
 use std::{sync::Arc, time::Duration};
 
-use tokio::sync::{Notify, RwLock};
+use tokio::sync::{Notify, RwLock, watch};
 
 use crate::{
     api::AppState,
@@ -78,5 +78,6 @@ pub fn build_state(
         notifier,
         settings,
         settings_changed: Arc::new(Notify::new()),
+        shutdown: watch::Sender::new(false),
     })
 }

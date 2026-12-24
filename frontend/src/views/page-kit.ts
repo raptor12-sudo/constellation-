@@ -1,9 +1,17 @@
-import type { Device, StateSnapshot } from '../types';
-import { h } from '../util/dom';
+import { CircleAlert, Info, TriangleAlert } from 'lucide';
+import type { Device, Severity, StateSnapshot } from '../types';
+import { h, icon } from '../util/dom';
 
 /** Page header shared by the dashboard sections (the top bar already shows the title). */
 export function pageHead(title: string, desc: string, ...actions: (HTMLElement | null)[]): HTMLElement {
   return h('div.page-head', {}, h('div', {}, h('h2.sr-only', {}, title), h('p.page-desc', {}, desc)), h('div.page-actions', {}, actions));
+}
+
+const SEV = { critical: [CircleAlert, 'Critique'], warning: [TriangleAlert, 'Attention'], info: [Info, 'Info'] } as const;
+
+/** Severity as a coloured icon and a readable label. */
+export function sevMark(s: Severity): HTMLElement {
+  return h(`span.sev-mark.${s}`, {}, icon(SEV[s][0]), SEV[s][1]);
 }
 
 export type Tone = 'ok' | 'warn' | 'err' | 'info' | '';

@@ -7,8 +7,6 @@ export default defineConfig({
     emptyOutDir: true,
     target: 'es2022',
     assetsInlineLimit: 0,
-    // Cytoscape + fcose live in their own lazily-loaded chunk (~175 kB gzip).
-    chunkSizeWarningLimit: 650,
   },
   server: {
     port: 5173,

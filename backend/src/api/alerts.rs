@@ -11,8 +11,8 @@ use super::AppState;
 use crate::{
     error::{AppError, AppResult},
     store::{
-        alerts::{self, AlertDto, NetworkPolicy},
-        now,
+        alerts::{self, AlertDto, NetworkPolicy, Severity},
+        now, query,
     },
 };
 
@@ -36,12 +36,105 @@ pub async fn list(
     Ok(Json(rows))
 }
 
-pub async fn ack(State(st): State<AppState>, Path(id): Path<i64>) -> AppResult<Json<Value>> {
-    let ok = st.store.call(move |c| alerts::ack(c, id, now())).await?;
+#[derive(Deserialize)]
+pub struct AckQuery {
+    /// Severity the user was looking at.
+    pub severity: Option<Severity>,
+}
+
+/// Ignores an alert, unless it got worse than what the user saw: it would stay silent for good.
+pub async fn ack(
+    State(st): State<AppState>,
+    Path(id): Path<i64>,
+    Query(q): Query<AckQuery>,
+) -> AppResult<Json<Value>> {
+    let (ok, worse) = st
+        .store
+        .call(move |c| {
+            let now_is = alerts::open_severity(c, id)?;
+            if q.severity.is_some_and(|seen| now_is > Some(seen)) {
+                return Ok((false, true));
+            }
+            Ok((alerts::ack(c, id, now())?, false))
+        })
+        .await?;
+    if worse {
+        return Err(AppError::Conflict(
+            "cette alerte s’est aggravée, vérifiez-la avant de l’ignorer".into(),
+        ));
+    }
     if !ok {
         return Err(AppError::NotFound);
     }
     st.bus.state_changed();
+    Ok(Json(json!({ "ok": true })))
+}
+
+/// Undoes `ack`: an ignored alert asks for attention again.
+pub async fn restore(State(st): State<AppState>, Path(id): Path<i64>) -> AppResult<Json<Value>> {
+    let ok = st.store.call(move |c| alerts::restore(c, id)).await?;
+    if !ok {
+        return Err(AppError::NotFound);
+    }
+    st.bus.state_changed();
+    Ok(Json(json!({ "ok": true })))
+}
+
+#[derive(Deserialize)]
+pub struct MaintenanceRequest {
+    pub hours: i64,
+}
+
+/// Stops sending the alerts of one device (security ones excepted) for 1, 4 or 24 hours.
+pub async fn start_maintenance(
+    State(st): State<AppState>,
+    Path(id): Path<String>,
+    Json(r): Json<MaintenanceRequest>,
+) -> AppResult<Json<Value>> {
+    let hours = r.hours;
+    if !alerts::MAINTENANCE_HOURS.contains(&hours) {
+        return Err(AppError::BadRequest(
+            "durée de maintenance : 1, 4 ou 24 heures".into(),
+        ));
+    }
+    let (name, until) = st
+        .store
+        .call(move |c| {
+            let Some(d) = query::get_device(c, &id)? else {
+                return Ok(None);
+            };
+            let until = alerts::start_maintenance(c, &id, hours, now())?;
+            Ok(Some((d.name.or(d.hostname).unwrap_or(id), until)))
+        })
+        .await?
+        .ok_or(AppError::NotFound)?;
+    st.store
+        .log(
+            &st.bus,
+            "info",
+            "alert",
+            format!(
+                "Maintenance de {name} commencée pour {hours} h : envois coupés, sauf sécurité"
+            ),
+        )
+        .await;
+    st.bus.state_changed();
+    Ok(Json(json!({ "until": until })))
+}
+
+pub async fn stop_maintenance(
+    State(st): State<AppState>,
+    Path(id): Path<String>,
+) -> AppResult<Json<Value>> {
+    let ok = st
+        .store
+        .call(move |c| alerts::stop_maintenance(c, &id, now()))
+        .await?;
+    if !ok {
+        return Err(AppError::NotFound);
+    }
+    // Logs the end and sends what is still active.
+    st.runner.evaluate_alerts().await;
     Ok(Json(json!({ "ok": true })))
 }
 

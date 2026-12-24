@@ -20,16 +20,16 @@ export type Route =
 /** Routes rendered by the table view, each with its own content. */
 export const TABLE_ROUTES: Route[] = ['devices', 'containers', 'ports', 'web'];
 /** Routes that use the search and filter toolbar. */
-export const TOOLBAR_ROUTES: Route[] = ['devices', 'containers', 'ports', 'web', 'map'];
-/** organic: force layout; topology: Omada-style tree, Internet → gateway → switches → APs → clients. */
-export type MapMode = 'organic' | 'topology';
-const MODE_KEY = 'constellation.mapmode.v1';
+export const TOOLBAR_ROUTES: Route[] = ['devices', 'containers', 'ports', 'web'];
+const OFFLINE_KEY = 'constellation.showOffline';
+const DOCKER_KEY = 'constellation.map.docker';
 
 export interface Filters {
   query: string;
   kind: 'all' | 'host' | 'container';
   offline: boolean; // show offline / stopped devices
   network: string; // '' = all networks
+  docker: boolean; // map: containers and Docker networks
 }
 
 export interface AppState {
@@ -45,7 +45,8 @@ export interface AppState {
   fresh: Set<string>;
   /** Compose groups ("group:<project>") shown container by container. */
   expanded: Set<string>;
-  mapMode: MapMode;
+  /** Map on a wide screen: the full card of the selected device is open. */
+  details: boolean;
 }
 
 type Key = keyof AppState;
@@ -57,13 +58,13 @@ export const state: AppState = {
   snapshot: null,
   route: 'overview',
   selected: null,
-  filters: { query: '', kind: 'all', offline: readShowOffline(), network: '' },
+  filters: { query: '', kind: 'all', offline: readFlag(OFFLINE_KEY), network: '', docker: readFlag(DOCKER_KEY) },
   scans: new Map(),
   logs: [],
   connected: false,
   fresh: new Set(),
   expanded: loadExpanded(),
-  mapMode: readMode(),
+  details: false,
 };
 
 let pending = new Set<Key>();
@@ -121,41 +122,26 @@ export function toggleGroup(id: string, open?: boolean): void {
   update({ expanded: next });
 }
 
-/** The structured topology view is the default: it reads like a homelab map. */
-function readMode(): MapMode {
+/** Both off by default: only current networks and active devices, without the Docker layer. */
+function readFlag(key: string): boolean {
   try {
-    return window.localStorage.getItem(MODE_KEY) === 'organic' ? 'organic' : 'topology';
-  } catch {
-    return 'topology';
-  }
-}
-
-const OFFLINE_KEY = 'constellation.showOffline';
-
-/** Off by default: only current networks and active devices are shown. */
-function readShowOffline(): boolean {
-  try {
-    return window.localStorage.getItem(OFFLINE_KEY) === '1';
+    return window.localStorage.getItem(key) === '1';
   } catch {
     return false;
   }
 }
 
-/** Shows or hides old networks and offline devices, remembered in this browser. */
-export function setShowOffline(on: boolean): void {
+/** Changes a display filter remembered in this browser. */
+function setFlag(key: string, filter: 'offline' | 'docker', on: boolean): void {
   try {
-    window.localStorage.setItem(OFFLINE_KEY, on ? '1' : '0');
+    window.localStorage.setItem(key, on ? '1' : '0');
   } catch {
     /* storage disabled */
   }
-  update({ filters: { ...state.filters, offline: on } });
+  update({ filters: { ...state.filters, [filter]: on } });
 }
 
-export function setMapMode(mode: MapMode): void {
-  try {
-    window.localStorage.setItem(MODE_KEY, mode);
-  } catch {
-    /* storage disabled */
-  }
-  update({ mapMode: mode });
-}
+/** Shows or hides offline devices in the lists. */
+export const setShowOffline = (on: boolean): void => setFlag(OFFLINE_KEY, 'offline', on);
+/** Shows or hides containers and Docker networks on the map. */
+export const setDockerLayer = (on: boolean): void => setFlag(DOCKER_KEY, 'docker', on);

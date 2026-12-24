@@ -55,6 +55,8 @@ export interface AlertCounts {
   warning: number;
   info: number;
   unread: number;
+  /** Neither ignored nor waiting for the end of a maintenance. */
+  active: number;
 }
 
 export interface NetworkPolicy {
@@ -230,6 +232,8 @@ export interface StateSnapshot {
   scans: { running: ScanRow[]; last: Partial<Record<ScanType, ScanRow>> };
   settings: Settings;
   alerts: AlertCounts;
+  /** Devices in maintenance: id → end (Unix seconds). */
+  maintenance: Record<string, number>;
   features?: Features;
 }
 

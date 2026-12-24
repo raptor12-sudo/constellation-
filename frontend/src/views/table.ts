@@ -376,7 +376,7 @@ function sortValue(r: Row, key: Col): string | number {
   }
 }
 
-/** One row per interface (devices without interfaces get one row), filtered like the map. */
+/** One row per interface (devices without interfaces get one row), with the toolbar filters. */
 export function tableRows(): Row[] {
   const snap = state.snapshot;
   if (!snap) return [];

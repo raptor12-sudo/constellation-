@@ -24,7 +24,7 @@ use axum::{
     routing::{get, post},
 };
 use rust_embed::RustEmbed;
-use tokio::sync::{Notify, RwLock};
+use tokio::sync::{Notify, RwLock, watch};
 use tower_http::{compression::CompressionLayer, timeout::TimeoutLayer, trace::TraceLayer};
 
 use crate::{
@@ -48,6 +48,19 @@ pub struct AppState {
     pub settings_changed: Arc<Notify>,
     pub updater: Arc<crate::update::Updater>,
     pub notifier: Arc<crate::notify::Notifier>,
+    /// Set to `true` once, when the process stops: ends the endless responses (SSE).
+    pub shutdown: watch::Sender<bool>,
+}
+
+impl AppState {
+    /// Resolves when the process stops. Streams end on it, otherwise the graceful shutdown would
+    /// wait for the clients to leave.
+    pub fn stopping(&self) -> impl Future<Output = ()> + Send + 'static + use<> {
+        let mut rx = self.shutdown.subscribe();
+        async move {
+            let _ = rx.wait_for(|stop| *stop).await;
+        }
+    }
 }
 
 /// Frontend build output, embedded at compile time.
@@ -75,6 +88,11 @@ pub fn router(state: AppState) -> Router {
         .route("/api/devices/{id}/action", post(containers::action))
         .route("/api/alerts", get(alerts::list))
         .route("/api/alerts/{id}/ack", post(alerts::ack))
+        .route("/api/alerts/{id}/restore", post(alerts::restore))
+        .route(
+            "/api/devices/{id}/maintenance",
+            axum::routing::put(alerts::start_maintenance).delete(alerts::stop_maintenance),
+        )
         .route(
             "/api/networks/{id}/policy",
             axum::routing::put(alerts::put_policy),

@@ -18,7 +18,7 @@ import {
   CircleQuestionMark,
   type IconNode,
 } from 'lucide';
-import type { Device, Net } from '../types';
+import type { Device } from '../types';
 
 export const ICONS: Record<string, IconNode> = {
   router: Router,
@@ -49,32 +49,4 @@ export function deviceVisual(d: Device): { icon: string; color: string } {
   if (d.role === 'gateway') return { icon: 'gateway', color: '--color-node-gateway' };
   const cat = d.category ?? 'unknown';
   return { icon: ICONS[cat] ? cat : 'unknown', color: `--color-category-${ICONS[cat] ? cat : 'unknown'}` };
-}
-
-export function netVisual(n: Net): { icon: string; color: string } {
-  return n.kind === 'subnet'
-    ? { icon: 'subnet', color: '--color-node-subnet' }
-    : { icon: 'docker', color: '--color-node-docker' };
-}
-
-const cache = new Map<string, string>();
-
-/** Converts a Lucide IconNode into an SVG data URI usable as a Cytoscape background image. */
-export function iconDataUri(name: string, color = '#ffffff'): string {
-  const key = `${name}|${color}`;
-  const hit = cache.get(key);
-  if (hit) return hit;
-  const node = ICONS[name] ?? Network;
-  const body = node
-    .map(([tag, attrs]) => {
-      const a = Object.entries(attrs)
-        .map(([k, v]) => `${k}="${String(v)}"`)
-        .join(' ');
-      return `<${tag} ${a}/>`;
-    })
-    .join('');
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="${color}" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">${body}</svg>`;
-  const uri = `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
-  cache.set(key, uri);
-  return uri;
 }

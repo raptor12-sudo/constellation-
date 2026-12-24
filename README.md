@@ -32,9 +32,10 @@ tranquillement sur un **Raspberry Pi**.
   une analyse de sécurité ; les conteneurs d'un même projet compose sont regroupés en un nœud.
 - 📶 **Omada** *(facultatif)* : avec un contrôleur TP-Link Omada, chaque appareil sait sur quel
   switch et quel port il est branché, ou sur quel point d'accès, SSID et avec quel signal.
-- 🗺️ **Les dessine** sur une carte, en vue **organique** ou en vue **topologie** (Internet →
-  passerelle → switchs → points d'accès → clients), et dans un **tableau** triable, filtrable
-  et exportable en CSV ou JSON.
+- 🗺️ **Les dessine** sur une carte en arbre (passerelle → switchs et ports → points d'accès →
+  clients), où une panne et ce qu'elle coupe se voient d'un coup d'œil, et dans un **tableau**
+  triable, filtrable et exportable en CSV ou JSON. Ce dont le branchement est inconnu est rangé
+  à part, jamais deviné.
 - ⚡ **Vit en direct** : nouvelle machine, appareil qui disparaît, scan qui progresse… tout
   arrive dans le navigateur sans recharger la page.
 - 🏠 **Reste chez vous** : le programme ne fait aucun appel vers Internet, aucune télémétrie,
@@ -146,7 +147,31 @@ journalctl -u constellation-update
 
 Un Pi installé avant la 0.2.0 reçoit le minuteur à sa première mise à jour manuelle.
 
+Avant de remplacer le programme, la mise à jour arrête le service et copie la base dans
+`/var/lib/constellation/backups/previous.db`. Si la nouvelle version ne répond pas, l'ancien
+programme et cette copie sont remis ensemble.
+
 `sudo constellation-update --rollback` remet la version précédente.
+
+> ⚠️ **Perte de données possible.** Si le format de la base a changé avec la mise à jour, l'ancienne
+> version ne sait plus la lire : `--rollback` restaure alors la copie faite avant la mise à jour, et
+> tout ce qui a été enregistré depuis n'y figure pas. La base récente est gardée dans `backups/`
+> (`before-rollback-<date>-<n>.db`, les 2 dernières), sans être fusionnée. Une confirmation est demandée
+> dans un terminal ; sans terminal, la commande continue sans attendre. Si le format n'a pas changé,
+> la base actuelle est conservée et rien n'est perdu. S'il ne peut pas être lu (service tué en
+> pleine écriture), l'ancienne version est d'abord essayée avec la base actuelle.
+
+Après un retour en arrière, la mise à jour de nuit réinstalle la dernière version : mettez
+`AUTO_UPDATE=false` pour rester sur l'ancienne.
+
+La première mise à jour depuis la 0.15.0 ou une version antérieure est faite par l'ancien script,
+sans copie de la base. Faites-la avant, à la main :
+
+```bash
+sudo systemctl stop constellation
+sudo cp -a /var/lib/constellation /var/lib/constellation.avant-maj
+sudo systemctl start constellation
+```
 
 **Depuis l'interface** (0.14.0 et suivantes) : Réglages → Mise à jour. On y recherche une
 nouvelle version (github.com n'est contacté qu'à ce moment-là), on lit ses nouveautés, on
@@ -160,7 +185,7 @@ l'installeur ; en mode démo ou dans Docker, la page indique la commande à util
 ## 🐳 Docker
 
 Une image pour **amd64** et **arm64** (Raspberry Pi 4 et 5) est publiée à chaque version :
-`ghcr.io/raptor12-sudo/constellation`, avec les étiquettes `latest`, `0.15` et `0.15.0`. Elle
+`ghcr.io/raptor12-sudo/constellation`, avec les étiquettes `latest`, `0.16` et `0.16.0`. Elle
 repose sur Alpine et contient nmap, tcpdump et le programme ; ni Python ni Node.
 
 **1. Récupérer `docker-compose.yml`** (dans ce dépôt) dans un dossier, puis lancer :
@@ -242,7 +267,7 @@ changent aussi **depuis l'interface** (roue dentée), sans redémarrer.
 **Serveur**
 
 - `PORT` : port de l'interface web *(défaut : `8080`)*
-- `BIND_ADDR` : adresse d'écoute *(défaut : `0.0.0.0`)*
+- `BIND_ADDR` : adresse d'écoute, IPv4 ou IPv6 sans crochets ; le contrôle de santé la suit *(défaut : `0.0.0.0`)*
 - `DATA_DIR` : dossier de la base SQLite *(défaut : `/data` ; `/var/lib/constellation` sur le Pi)*
 - `LOG_LEVEL` : verbosité des logs, par exemple `info` ou `debug`
 - `DEMO` : `true` pour afficher un réseau simulé sans rien scanner *(défaut : `false`)*
@@ -333,8 +358,8 @@ Créez dans le contrôleur un compte en **lecture seule** (rôle *Viewer*) rése
 - `OMADA_USERNAME`, `OMADA_PASSWORD` : le compte en lecture seule
 - `OMADA_INSECURE_TLS` : accepter le certificat auto-signé du contrôleur *(défaut : `true`)*
 
-Sans contrôleur, la vue topologie se construit avec ce que voit le scan : Internet, la
-passerelle, les sous-réseaux et leurs appareils.
+Sans contrôleur, la carte reste utile : les appareils sont rangés par sous-réseau et par type, sans
+deviner leur branchement.
 
 **Mise à jour**
 
@@ -389,6 +414,11 @@ enregistrés dans la base et ne sont jamais renvoyés par l'API.
 
 ---
 
+**Maintenance** (page Alertes) : pendant 1, 4 ou 24 heures, les alertes d'un appareil ne sont plus
+envoyées, ni dans le navigateur. Les alertes de sécurité (appareil inconnu, port sensible, conflit
+d'IP, passerelle) partent toujours. À la fin, une alerte encore active est envoyée. Le début et la
+fin sont dans le journal.
+
 ## 🔐 Authentification
 
 Dès que `AUTH_PASSWORD` (ou `AUTH_PASSWORD_HASH`) est défini, toute l'API est protégée. Sans mot
@@ -436,93 +466,21 @@ de passe, l'interface affiche un bandeau d'avertissement permanent.
 - ⏱️ **Planificateur** : un minuteur par type de scan, modifiable à chaud depuis les réglages.
 - 🔴 **Temps réel** : un flux **SSE** (`/api/events`) pousse les changements d'état, les lignes
   du journal et la progression des scans.
-- 🎨 **Frontend** : TypeScript sans framework, Vite, **Cytoscape.js** pour la carte, icônes
+- 🎨 **Frontend** : TypeScript sans framework, Vite, carte en HTML et SVG, icônes
   Lucide, polices auto-hébergées. Thème clair par défaut, thème sombre en un clic.
 
 ---
 
-## 📂 Structure du projet
+## 🧪 Essayer sans Raspberry Pi
 
-```
-constellation/
-├── backend/                 # Rust (edition 2024), un seul binaire
-│   ├── src/
-│   │   ├── api/             # routes axum : auth, state, scans, logs, settings, events
-│   │   ├── scan/            # nmap, parseur XML, planificateur, mode démo, Docker
-│   │   ├── store/           # schéma SQLite, ingestion, requêtes
-│   │   ├── auth.rs          # jetons HMAC, argon2, anti-force brute
-│   │   ├── classify.rs      # devine le type d'appareil
-│   │   └── config.rs        # variables d'environnement
-│   └── tests/               # tests d'intégration + fixtures XML nmap
-├── frontend/                # Vite + TypeScript + Cytoscape
-│   └── src/
-│       ├── graph/           # carte : style, disposition, effets
-│       ├── views/           # barre du haut, tableau, fiche, journal, réglages…
-│       ├── styles/          # tokens.css (généré), composants, mise en page
-│       └── util/            # DOM, formats, thème
-├── deploy/pi/               # install.sh, update.sh, uninstall.sh, service systemd
-├── design/                  # tokens.json (source des couleurs) et captures
-├── docs/                    # guide utilisateur détaillé
-└── .github/workflows/       # CI et publication automatique
-```
-
----
-
-## 🧪 Développement
-
-**Mode démo** (aucun scan réel, ni nmap ni Docker nécessaires) :
+**Mode démo** : un réseau simulé, sans scan réel. Il faut Node.js 22 et Rust.
 
 ```bash
 cd frontend && npm ci && npm run build
+cd ../backend && DEMO=true DATA_DIR=./demo-data cargo run
 ```
 
-```bash
-cd backend && DEMO=true DATA_DIR=./demo-data cargo run
-```
-
-Puis ouvrez http://localhost:8080.
-
-**Interface avec rechargement à chaud** (le serveur Vite redirige `/api` vers le port 8080) :
-
-```bash
-cd frontend && npm run dev
-```
-
-→ http://localhost:5173
-
-**Vérifications avant un commit** :
-
-```bash
-cd backend && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
-```
-
-```bash
-cd frontend && npm run typecheck
-```
-
-**Compiler pour le Raspberry Pi** depuis un PC (binaire statique arm64) :
-
-```bash
-cargo zigbuild --release --target aarch64-unknown-linux-musl
-```
-
----
-
-## 🚀 CI/CD et publication
-
-Deux workflows GitHub Actions :
-
-- **`ci.yml`**, à chaque push sur `main` et chaque pull request : build du frontend,
-  `cargo fmt`, `clippy` et les tests.
-- **`release.yml`**, à chaque push sur `main` : lit la `version` de `backend/Cargo.toml`. Si la
-  release `v<version>` n'existe pas encore, il compile l'interface, puis les binaires **arm64**
-  et **x86_64** (statiques, musl), crée le tag et publie la release avec :
-  - `constellation-pi-arm64.tar.gz`
-  - `constellation-linux-amd64.tar.gz`
-  - `SHA256SUMS`
-
-👉 **Publier une version** : changer `version` dans `backend/Cargo.toml`, committer, pousser.
-Les Pi la récupèrent ensuite avec `sudo constellation-update`.
+Ouvrez ensuite <http://localhost:8080>.
 
 ---
 
@@ -545,7 +503,11 @@ demandent l'en-tête `Authorization: Bearer <jeton>`.
 - `POST   /api/images/check` : vérifier maintenant les mises à jour d'images (`IMAGE_UPDATE_CHECK=true`)
 - `POST   /api/scans` : lancer un scan, `{ "type": "fast" | "deep" | "docker" | "all", "targets"?: [...] }`
 - `GET    /api/alerts?all=` : alertes en cours (`all=true` : avec l'historique)
-- `POST   /api/alerts/{id}/ack` : marquer une alerte comme vue
+- `POST   /api/alerts/{id}/ack` : ignorer une alerte (elle reste listée, et revient si elle s'aggrave) ;
+  `?severity=` : gravité affichée, refus `409` si l'alerte est devenue plus grave
+- `POST   /api/alerts/{id}/restore` : rétablir une alerte ignorée
+- `PUT    /api/devices/{id}/maintenance` : `{ "hours": 1 | 4 | 24 }`, coupe l'envoi des alertes de cet
+  appareil, sauf celles de sécurité ; `DELETE` : reprendre la surveillance
 - `PUT    /api/networks/{id}/policy` : réseau critique, serveurs DHCP autorisés
 - `GET    /api/scans` : historique des scans
 - `GET    /api/monitoring?hours=` : disponibilité et latence par hôte (1 à 168 h)
@@ -632,7 +594,7 @@ curl -N "http://localhost:8080/api/events?token=$TOKEN"
 - [x] Scan approfondi : ports, services, versions, système d'exploitation
 - [x] Classification automatique (passerelle, NAS, imprimante, caméra, TV…)
 - [x] Appareils à plusieurs interfaces
-- [x] Carte interactive (zoom, recherche, filtres, disposition mémorisée)
+- [x] Carte en arbre, lisible sans zoom : en panne, coupé, absent, nouveau ; branches repliables
 - [x] Tableau triable, filtrable, exportable en CSV / JSON
 - [x] Fiche détaillée de chaque appareil
 - [x] Temps réel par SSE, notification des nouveaux appareils
@@ -644,7 +606,7 @@ curl -N "http://localhost:8080/api/events?token=$TOKEN"
 - [x] Releases automatiques arm64 et x86_64 avec empreintes SHA-256
 - [x] Scanner Docker réel (conteneurs, réseaux, IP par réseau) et analyse de sécurité
 - [x] Conteneurs regroupés par projet compose, détaillables à la demande
-- [x] Vue topologie façon Omada (Internet → passerelle → switchs → points d'accès → clients)
+- [x] Branchements par switch et port (passerelle → switchs → points d'accès → clients)
 - [x] Connecteur Omada : port du switch, point d'accès, SSID, signal, VLAN
 - [x] Mise à jour automatique chaque nuit avec retour arrière
 - [x] Notes, responsable, étiquettes, machines critiques
@@ -679,18 +641,6 @@ curl -N "http://localhost:8080/api/events?token=$TOKEN"
 
 ---
 
-## 📌 Astuces de dev
-
-- `DEMO=true` suffit pour travailler sur l'interface : pas besoin de nmap ni d'un vrai réseau.
-- Les couleurs viennent de `design/tokens.json` ; `tokens.css` est **généré** au build, ne le
-  modifiez pas à la main.
-- La disposition de la carte est mémorisée dans le navigateur ; le bouton ↻ la recalcule.
-- Raccourcis clavier : `/` pour chercher, `Échap` pour fermer.
-- Sans les droits root, nmap ne voit ni les MAC ni le système : le service tourne en root
-  (c'est ce que fait le paquet Pi).
-
----
-
 ## 👨‍💻 Auteur
 
 Développé par [**raptor12-sudo**](https://github.com/raptor12-sudo).
@@ -700,24 +650,3 @@ Développé par [**raptor12-sudo**](https://github.com/raptor12-sudo).
 ## 📝 Licence
 
 Licence à préciser.
-
----
-
-## 📚 Documentation
-
-- 📖 [`docs/FONCTIONNALITES.md`](docs/FONCTIONNALITES.md) : le guide complet, expliqué simplement
-- 🏗️ [`docs/platform/`](docs/platform/README.md) : la spécification de la future plateforme de gestion réseau (audit, exigences, modèle de domaine, API, sécurité, feuille de route)
-- 📐 [`SPEC.md`](SPEC.md) : le cahier des charges
-- 🧭 [`DECISIONS.md`](DECISIONS.md) : les choix techniques et leurs raisons
-- 🤖 [`CLAUDE.md`](CLAUDE.md) : conventions et commandes du projet
-
----
-
-## 🤝 Contribuer
-
-Les idées, les retours et les pull requests sont les bienvenus !
-
-1. Forkez le dépôt et créez une branche.
-2. Gardez `cargo fmt`, `cargo clippy -D warnings`, `cargo test` et `npm run typecheck` au vert.
-3. Textes de l'interface en **français**, code et commentaires en **anglais**.
-4. Ouvrez une pull request en expliquant le *pourquoi* du changement.

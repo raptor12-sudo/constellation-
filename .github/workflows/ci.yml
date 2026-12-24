@@ -1,11 +1,10 @@
-# Checks on every push and pull request: frontend build, Rust format, lint and tests, and the
-# Docker image built from source (amd64, not pushed).
+# Checks on pull requests, and when called by release.yml before publishing: frontend build,
+# Rust format, lint and tests, and the Docker image built from source (amd64, not pushed).
 name: CI
 
 on:
-  push:
-    branches: [main]
   pull_request:
+  workflow_call:
 
 permissions:
   contents: read
@@ -22,7 +21,7 @@ jobs:
           cache-dependency-path: frontend/package-lock.json
       - name: Frontend build
         working-directory: frontend
-        run: npm ci && npm run build
+        run: npm ci && npm run build && npm test
       - name: Rust toolchain
         run: rustup update stable && rustup default stable && rustup component add rustfmt clippy
       - uses: Swatinem/rust-cache@v2
@@ -37,6 +36,8 @@ jobs:
       - name: Tests
         working-directory: backend
         run: cargo test
+      - name: Updater tests
+        run: deploy/tests/update_test.sh
 
   docker:
     runs-on: ubuntu-latest

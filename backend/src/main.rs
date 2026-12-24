@@ -12,6 +12,9 @@ use constellation::{
     store::Store,
 };
 
+/// How long open requests may take to finish once the process is asked to stop.
+const DRAIN: Duration = Duration::from_secs(5);
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt()
@@ -101,17 +104,29 @@ async fn main() -> anyhow::Result<()> {
     );
     let ticker = tokio::spawn(scheduler::alert_tick(state.runner.clone()));
     let runner = state.runner.clone();
+    let stop = state.shutdown.clone();
+    let stopping = state.stopping();
     let app = api::router(state);
     let listener = tokio::net::TcpListener::bind(addr)
         .await
         .with_context(|| format!("cannot bind {addr}"))?;
     tracing::info!("listening on http://{}", listener.local_addr()?);
-    axum::serve(
+    let server = axum::serve(
         listener,
         app.into_make_service_with_connect_info::<SocketAddr>(),
     )
-    .with_graceful_shutdown(shutdown_signal())
-    .await?;
+    .with_graceful_shutdown(async move {
+        shutdown_signal().await;
+        stop.send_replace(true);
+    })
+    .into_future();
+    tokio::select! {
+        r = server => r?,
+        // A stalled client must not prevent the cleanup below (WAL checkpoint).
+        _ = async { stopping.await; tokio::time::sleep(DRAIN).await } => {
+            tracing::warn!("connections still open after {DRAIN:?}, closing them");
+        }
+    }
 
     tracing::info!("shutting down");
     sched.abort();

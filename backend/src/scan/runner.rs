@@ -432,16 +432,17 @@ impl Runner {
         (3 * fast).max(900)
     }
 
-    /// Runs the alert rules; logs and broadcasts alerts that were opened or escalated.
+    /// Runs the alert rules; logs the alerts that were opened or escalated, and broadcasts those
+    /// that a maintenance does not hold back.
     pub async fn evaluate_alerts(&self) {
         let window = self.observation_window().await;
         match self
             .store
-            .call(move |c| alerts::evaluate(c, now(), window))
+            .call(move |c| alerts::tick(c, now(), window))
             .await
         {
-            Ok(ev) => {
-                for a in &ev.opened {
+            Ok(round) => {
+                for a in &round.changes.opened {
                     let level = if a.severity == Severity::Critical {
                         "error"
                     } else {
@@ -450,12 +451,30 @@ impl Runner {
                     self.store
                         .log(&self.bus, level, "alert", format!("Alerte : {}", a.title))
                         .await;
-                    self.bus.publish(BusEvent::Alert(a.clone()));
                 }
-                for a in &ev.resolved {
-                    self.bus.publish(BusEvent::AlertResolved(a.clone()));
+                for e in &round.ended {
+                    let how = if e.stopped {
+                        "arrêtée à la main"
+                    } else {
+                        "terminée"
+                    };
+                    self.store
+                        .log(
+                            &self.bus,
+                            "info",
+                            "alert",
+                            format!("Maintenance de {} {how}", e.name),
+                        )
+                        .await;
                 }
-                if ev.changed() {
+                let changed = round.changes.changed() || !round.ended.is_empty();
+                for a in round.send.opened {
+                    self.bus.publish(BusEvent::Alert(a));
+                }
+                for a in round.send.resolved {
+                    self.bus.publish(BusEvent::AlertResolved(a));
+                }
+                if changed {
                     self.bus.state_changed();
                 }
             }

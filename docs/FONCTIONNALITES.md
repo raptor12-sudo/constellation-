@@ -177,7 +177,7 @@ le préfixe d'un numéro de téléphone indique le pays. `B8:27:EB`, c'est la fo
 - **Un appareil qui change d'adresse reste le même appareil.** Votre téléphone obtient parfois une
   nouvelle IP de la box (on parle de « bail DHCP »). Comme Constellation le reconnaît à son adresse
   MAC, il met simplement l'IP à jour au lieu de créer un doublon.
-- **Un appareil qui ne répond plus** passe en **hors ligne** (grisé, en pointillés sur la carte).
+- **Un appareil qui ne répond plus** passe en **hors ligne** (« absent », « en panne » ou « coupé » sur la carte, voir plus bas).
   S'il revient, il redevient en ligne et garde tout son historique.
 - **Au bout de 7 jours d'absence**, il est oublié automatiquement, pour ne pas encombrer la carte
   avec de vieux appareils.
@@ -358,8 +358,7 @@ Constellation **demandera directement à Docker** la liste de ses conteneurs, de
 des adresses de chacun. **Aucun message ne passera sur votre réseau** : tout se fait à
 l'intérieur du Pi.
 
-Sur la carte, le Raspberry Pi (l'hexagone vert « Cet hôte ») servira de **pont** entre votre
-réseau domestique et les réseaux Docker, reliés par des lignes en pointillés.
+Sur la carte, les conteneurs sont rattachés à la machine qui les fait tourner.
 
 <details>
 <summary>Sous le capot (prévu)</summary>
@@ -381,44 +380,44 @@ réseau domestique et les réseaux Docker, reliés par des lignes en pointillés
 
 ### Ce que vous voyez
 
-La carte dessine votre réseau comme une **constellation** : chaque point est un appareil, chaque
-trait est une connexion.
+En haut, les chiffres clés : appareils en ligne, latence de la passerelle, appareils hors ligne et
+nouveaux à approuver. Un chiffre sans mesure réelle n'est pas affiché.
 
-| Forme | Ce que c'est |
-|---|---|
-| Grand cercle teinté | un **réseau** (par exemple `192.168.1.0/24`) |
-| Grand carré teinté | un **réseau Docker** |
-| Hexagone vert | **le Raspberry Pi** qui fait tourner Constellation |
-| Losange orange | la **passerelle** (votre box) |
-| Cercle coloré | un **appareil** ; la couleur dépend de son type |
-| Petit carré violet | un **conteneur Docker** |
-| Forme grise en pointillés | un appareil **hors ligne** ou arrêté |
-| Anneau rouge | un conteneur **en erreur** |
+Dessous, la carte part de la **passerelle** et descend : switchs, ports, points d'accès, appareils.
+Chaque appareil est une petite carte avec son nom et son adresse, lisible sans zoomer.
+
+| Forme | État | Ce que cela veut dire |
+|---|---|---|
+| Rond vert | en ligne | il répond |
+| Carré rouge | en panne | un équipement fixe (switch, point d'accès, serveur, NAS…) ou critique ne répond plus, ou un conteneur est en erreur |
+| Carré rouge en pointillés | coupé | il répondait jusqu'à la panne de l'équipement auquel il est branché |
+| Tiret gris | absent | il ne répond pas, sans signe de panne : un téléphone parti, un PC éteint, une maintenance |
+| Triangle orange | nouveau | à approuver |
+
+Un trait **plein** est un lien connu, un trait **en pointillés** un lien supposé. « Coupé » n'est
+jamais déduit d'un lien supposé.
+
+- **Avec un contrôleur Omada**, chaque appareil est rangé sous son switch (avec le port) ou son
+  point d'accès (avec le réseau Wi-Fi et le signal).
+- **Sans contrôleur**, les branchements sont inconnus : les appareils sont rangés dans la zone de
+  leur sous-réseau, par type. La carte montre toujours qui est là, en panne ou nouveau.
+- **Docker** s'affiche avec l'interrupteur au-dessus de la carte ; les conteneurs sont rattachés à la
+  machine qui les fait tourner.
+
+Omada ne liste que les appareils connectés. Quand un appareil disparaît, Constellation garde donc son
+**dernier branchement connu** et le signale comme tel. Il est « coupé » si son point d'accès ou son
+switch s'est arrêté en même temps que lui, « absent » s'il est simplement parti.
 
 ### Ce que vous pouvez faire
 
-- **Survoler** un appareil : ses voisins restent nets, le reste s'efface, et **l'adresse IP
-  s'affiche sur le trait** qui le relie à son réseau. Une petite animation montre la connexion.
-- **Cliquer** sur un appareil : sa **fiche** s'ouvre à droite (sur téléphone, elle monte du bas).
-- **Déplacer** un appareil à la souris : sa position est **mémorisée** dans votre navigateur.
-- **Zoomer** avec la molette ou en pinçant sur téléphone.
-- Un **nouvel appareil** fait **clignoter son halo** trois fois et une notification apparaît.
+- **Cliquer** sur un appareil : son résumé s'affiche à droite, avec un bouton vers la **fiche
+  complète**. Sur un écran étroit, la fiche s'ouvre directement.
+- **Replier** une branche. Au-delà de 40 appareils, celles qui n'ont aucun problème le sont déjà,
+  y compris la zone des branchements inconnus.
+- **Traiter** les points listés à droite, ou parcourir le tableau sous la carte.
 
-**Raccourcis clavier** : `/` pour chercher, `f` pour tout voir, `r` pour réorganiser la carte,
-`Échap` pour tout désélectionner.
-
-<details>
-<summary>Sous le capot</summary>
-
-- Rendu avec **Cytoscape.js**, chargé à la demande (environ 180 ko compressés) pour que la page
-  s'affiche vite.
-- Disposition automatique par simulation de forces (**fcose**) : les liens réseau ↔ appareil sont
-  courts, les liens entre réseaux plus longs, et la répulsion s'adapte au nombre d'appareils.
-- Lors d'une mise à jour, seuls les éléments qui ont changé sont ajoutés ou retirés, et la
-  disposition n'est relancée que si de nouveaux appareils sont apparus.
-- Les animations sont coupées si votre système demande de **réduire les animations**.
-
-</details>
+**Raccourcis clavier** : `/` ou `Ctrl K` pour chercher, les flèches pour aller d'un appareil à
+l'autre (gauche et droite replient et déplient), `Entrée` pour choisir, `Échap` pour fermer.
 
 ---
 

@@ -8,3 +8,13 @@
 *.db-shm
 .secret
 *.tar.gz
+# Local working notes
+TECHNICAL_DEBT.md
+# Local agent logs
+.agent/
+# Development documents are kept outside the public repository
+/CLAUDE.md
+/AGENTS.md
+/SPEC.md
+/DECISIONS.md
+/docs/platform/
