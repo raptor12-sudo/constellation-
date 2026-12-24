@@ -102,6 +102,52 @@ try {
   assert.deepEqual(['web', 'far', 'lost'].map((x) => m.nodes.get(x).link?.parent), ['pi', 'nas', undefined]);
   assert.deepEqual(m.zones.find((z) => z.id === 'docker').members.map((n) => n.device.id), ['lost']);
 
+  // Throughput: a client's own, else its port's; the gateway's is what crosses its WAN ports.
+  const full = (devices) => buildMap({ ...snap(devices), settings: { intervals: { fast: 60 } }, scans: { last: { fast: { started: 1000 } } } }, true);
+  const l2 = (d, more) => ({ ...d, meta: { l2: { ...d.meta.l2, ...more } } });
+  const ports = [{ port: 3, down: 500, up: 50, poe: 7 }, { port: 4, down: 9, up: 9 }];
+  const tree = (read_at) => [
+    l2(gw, { read_at, ports: [{ port: 1, wan: true, down: 800, up: 80 }, { port: 2, down: 1, up: 1 }] }),
+    l2(sw(), { read_at, ports }),
+    host('cam', 30, on(20)),
+    l2(host('pc', 40, on(20, { uplink_port: '4' })), { read_at, down: 70, up: 7 }),
+  ];
+  m = full(tree(1000));
+  assert.deepEqual(['gw', 'cam', 'pc'].map((x) => m.nodes.get(x).rate?.down), [800, 500, 70]);
+  assert.equal(m.nodes.get('cam').poe, 7);
+  // Old figures are dated, not shown as current; two devices on a port have none of their own.
+  m = full(tree(800));
+  assert.deepEqual([...m.nodes.values()].map((n) => n.rate), [undefined, undefined, undefined, undefined]);
+  assert.equal(m.nodes.get('pc').readAt, 800);
+  m = full([...tree(1000), host('cam2', 50, on(20))]);
+  assert.equal(m.nodes.get('cam').rate, undefined);
+
+  // Layout: every device is placed once and nothing overlaps, on both screens and sizes.
+  const { boxTree, layout } = await vite.ssrLoadModule('/src/graph/layout.ts');
+  const { byState, filtersOf, isWeak } = await vite.ssrLoadModule('/src/views/netmap.ts');
+  const many = Array.from({ length: 60 }, (_, i) => host(`d${i}`, 100 + i, i % 3 ? on(20) : {}));
+  for (const devices of [tree(1000), [gw, sw(), ...many], [{ ...gw, role: null }, ...many], [host('solo', 30)], []]) {
+    for (const [narrow, large, open] of [[false, false, true], [false, true, false], [true, false, true], [true, true, false]]) {
+      const net = full(devices);
+      const root = boxTree(net, byState, () => open);
+      layout(root, narrow, large);
+      const all = [];
+      const visit = (b) => (b.kind === 'root' || all.push(b), [...(b.open ? b.leaves : []), ...b.kids].forEach(visit));
+      visit(root);
+      if (open) assert.deepEqual(all.filter((b) => b.node).map((b) => b.id).sort(), devices.map((d) => d.id).sort());
+      for (const [i, a] of all.entries()) {
+        assert.ok([a.x, a.y].every(Number.isFinite) && a.x >= 0 && a.y >= 0 && a.x + a.w <= root.tw + 20 && a.y + a.h <= root.th + 0.5, `${a.id} out of the map`);
+        for (const b of all.slice(i + 1)) assert.ok(a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y, `${a.id} covers ${b.id}`);
+      }
+    }
+  }
+
+  // Filters: only what this network has.
+  assert.deepEqual(filtersOf(net([gw, host('pc', 30)])).map((f) => f.id), []);
+  m = net([gw, host('ap', 20, { category: 'ap', ...on(10) }), host('tel', 30, on(20, { wireless: true, ssid: 'Maison', signal: 30, vlan: 20 })), host('pc', 40, on(10, { vlan: 1 }))]);
+  assert.deepEqual(filtersOf(m).map((f) => f.id), ['ssid:Maison', 'cable', 'vlan:1', 'vlan:20', 'weak']);
+  assert.equal(isWeak(m.nodes.get('pc')), false);
+
   const { browserName } = await vite.ssrLoadModule('/src/views/account.ts');
   assert.equal(browserName('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0 Safari/537.36 Edg/140.0'), 'Edge sur Windows');
   assert.equal(browserName('Mozilla/5.0 (iPhone; CPU iPhone OS 19_0 like Mac OS X) AppleWebKit/605.1 (KHTML, like Gecko) Version/19.0 Mobile Safari/604.1'), 'Safari sur iPhone');

@@ -1,12 +1,13 @@
-// The map itself: a tree by equipment and port, dashed zones for unknown connections. Plain HTML,
-// so names stay readable without zoom; only the wires are drawn.
-import { Boxes, ChevronDown, ChevronRight } from 'lucide';
+// The map itself: a tree by equipment and port that can be moved and zoomed. Nodes are HTML
+// buttons over an SVG that only draws the links.
+import { ChevronDown, Globe, Maximize, Minus, Network, Plus } from 'lucide';
 import { deviceVisual, ICONS } from '../graph/icons';
-import { buildMap, type Link, type MapNode, type NetMap, type NodeState, type Zone } from '../graph/links';
+import { boxTree, curve, FOLD_ABOVE, layout, type Box, type Wire } from '../graph/layout';
+import { buildMap, l2Of, type Link, type MapNode, type NetMap, type NodeState, type Rate } from '../graph/links';
 import { state } from '../state';
-import type { Device, StateSnapshot } from '../types';
-import { h, icon, keepFocus, setChildren } from '../util/dom';
-import { CATEGORY_LABEL, deviceName, ipKey, netLabel, plural, primaryIp } from '../util/format';
+import type { StateSnapshot } from '../types';
+import { h, icon, isMobile, keepFocus, setChildren } from '../util/dom';
+import { deviceName, ipKey, netLabel, plural, primaryIp, typeLabel } from '../util/format';
 import { projectOf } from '../util/groups';
 
 const SVG = 'http://www.w3.org/2000/svg';
@@ -36,272 +37,532 @@ export function linkText(l: Link): string {
   return l.port ? `port ${l.port}` : l.medium === 'cable' ? 'câble' : '';
 }
 
-/** Above this many devices, branches without a problem start folded. */
-const FOLD_ABOVE = 40;
-/** Above this many devices, a zone is sorted by kind. */
-const SPLIT_ABOVE = 8;
-/** Above this many devices, an open branch takes the whole row. */
-const WIDE_ABOVE = 8;
-const INFRA = new Set(['router', 'switch', 'ap']);
+export function bitrate(bits: number): string {
+  const [v, unit] = bits >= 1e9 ? [bits / 1e9, 'Gbit/s'] : bits >= 1e6 ? [bits / 1e6, 'Mbit/s'] : [bits / 1e3, 'kbit/s'];
+  return `${v.toLocaleString('fr-FR', { maximumFractionDigits: v >= 100 ? 0 : 1 })} ${unit}`;
+}
+export const flow = (r: Rate): string => `↓ ${bitrate(r.down)} · ↑ ${bitrate(r.up)}`;
+
+/** Above this many devices, branches start folded and equipment hangs under its parent. */
+const LARGE = 40;
+const off = (n: MapNode): boolean => n.state === 'down' || n.state === 'cut' || n.state === 'absent';
+const broken = (n: MapNode): boolean => n.state === 'down' || n.state === 'cut';
+const portKey = (n: MapNode): string => (n.link?.port ?? '~').padStart(6, '0');
+/** By port on a switch, by project for containers, else what needs attention first. */
+const order = (a: MapNode, b: MapNode): number =>
+  portKey(a).localeCompare(portKey(b)) || (projectOf(a.device) ?? '~').localeCompare(projectOf(b.device) ?? '~') || byState(a, b) || deviceName(a.device).localeCompare(deviceName(b.device));
+
+interface Filter {
+  id: string;
+  /** Two filters of one group add up; two groups narrow. */
+  group: string;
+  label: string;
+  test: (n: MapNode) => boolean;
+}
+
+export const isWeak = (n: MapNode): boolean => {
+  const l = l2Of(n.device);
+  return !off(n) && l.wireless === true && (l.rssi !== undefined ? l.rssi < -70 : l.signal !== undefined && l.signal < 40);
+};
+
+/** Only what the network has: a filter that nothing can match is not offered. */
+export function filtersOf(map: NetMap): Filter[] {
+  const nodes = [...map.nodes.values()];
+  const values = <T>(f: (n: MapNode) => T | undefined): T[] => [...new Set(nodes.map(f).filter((v) => v !== undefined))].sort((a, b) => String(a).localeCompare(String(b), 'fr', { numeric: true })) as T[];
+  const ssids = values((n) => n.link?.ssid);
+  const vlans = values((n) => l2Of(n.device).vlan);
+  const all: Filter[] = [
+    ...ssids.map((s) => ({ id: `ssid:${s}`, group: 'link', label: `Wi-Fi ${s}`, test: (n: MapNode) => n.link?.ssid === s })),
+    ...(ssids.length ? [{ id: 'cable', group: 'link', label: 'Filaire', test: (n: MapNode) => n.link?.medium === 'cable' }] : []),
+    ...(vlans.length > 1 ? vlans.map((v) => ({ id: `vlan:${v}`, group: 'vlan', label: `VLAN ${v}`, test: (n: MapNode) => l2Of(n.device).vlan === v })) : []),
+    { id: 'weak', group: 'weak', label: 'Signal faible', test: isWeak },
+    { id: 'poe', group: 'poe', label: 'PoE', test: (n) => n.poe !== undefined },
+    { id: 'off', group: 'off', label: 'Hors ligne', test: off },
+  ];
+  return all.filter((f) => nodes.some(f.test));
+}
 
 export interface NetMapView {
   el: HTMLElement;
   render(snap: StateSnapshot): NetMap;
-  /** Unfolds the branches above a device and brings it into view. */
+  /** Unfolds the branch of a device and centres it. */
   reveal(id: string): void;
   foldAll(fold: boolean): void;
+  /** Lights a device pointed at from elsewhere (its port in the panel). */
+  peek(id: string | null): void;
 }
 
-export function createNetMap(onSelect: (id: string) => void): NetMapView {
-  const body = h('div.net');
-  const wires = document.createElementNS(SVG, 'svg');
-  wires.setAttribute('class', 'wires');
-  wires.setAttribute('aria-hidden', 'true');
-  const el = h('div.net-scroll', {}, h('div.net-in', {}, wires, body));
-  /** Branches the user folded or unfolded. */
-  const folded = new Map<string, boolean>();
+interface Camera {
+  x: number;
+  y: number;
+  k: number;
+}
+
+export function createNetMap(onSelect: (id: string | null) => void, onHover: (id: string | null) => void): NetMapView {
+  const links = document.createElementNS(SVG, 'svg');
+  links.setAttribute('class', 'net-links');
+  links.setAttribute('aria-hidden', 'true');
+  const nodes = h('div');
+  const world = h('div.net-world', {}, links, nodes);
+  const zoomBtn = (label: string, i: typeof Plus, onclick: () => void): HTMLElement => h('button.btn.btn-icon', { 'aria-label': label, title: label, onclick }, icon(i));
+  const zoom = h('div.net-zoom', {}, zoomBtn('Zoomer', Plus, () => zoomAt(1.3, ...middle(), true)), zoomBtn('Dézoomer', Minus, () => zoomAt(1 / 1.3, ...middle(), true)), zoomBtn('Tout voir', Maximize, () => fit()));
+  const view = h('div.net-view', { tabindex: 0, role: 'group', 'aria-label': 'Carte du réseau. Flèches pour se déplacer, plus et moins pour zoomer, zéro pour tout voir.' }, world, zoom);
+  const chips = h('div.net-chips', { role: 'group', 'aria-label': 'Filtrer la carte' });
+  const count = h('span', { role: 'status' });
+  const clear = h('button.btn', { hidden: true, onclick: () => setFilters([]) }, 'Effacer');
+  const bar = h('div.net-filters', {}, chips, count, clear);
+  const tip = h('div.net-tip', { role: 'tooltip', hidden: true });
+  const el = h('div.net', {}, bar, view, tip);
+
   let map: NetMap = { nodes: new Map(), roots: [], zones: [] };
+  let filters: Filter[] = [];
+  const active = new Set<string>();
+  /** Branches the user folded or unfolded. */
+  const folds = new Map<string, boolean>();
+  let root: Box | null = null;
+  const boxes = new Map<string, Box>();
   let current: string | null = null;
+  let hovered: string | null = null;
+  let drawn: { snap: StateSnapshot; docker: boolean } | null = null;
 
-  const inside = (kids: MapNode[]): MapNode[] => kids.flatMap((k) => [k, ...inside(k.kids)]);
-  const isFolded = (id: string, all: MapNode[]): boolean =>
-    folded.get(id) ?? (state.snapshot!.stats.hosts > FOLD_ABOVE && all.length > 0 && all.every((n) => n.state === 'ok' || n.state === 'absent'));
+  // ── Drawing ────────────────────────────────────────────────────────────
+  const place = (b: Box): string => `left:${b.x}px;top:${b.y}px;width:${b.w}px;height:${b.h}px`;
 
-  function card(n: MapNode): HTMLElement {
+  function deviceBox(b: Box, n: MapNode): HTMLElement {
     const d = n.device;
-    const ip = primaryIp(d);
+    const ip = d.kind === 'host' ? primaryIp(d) : null;
+    const equipment = b.kind === 'equipment';
     const via = n.link ? linkText(n.link) : '';
-    const word = n.state === 'ok' ? '' : n.label;
-    // The equipment that failed is drawn just above.
-    const short = n.state === 'cut' ? STATE_LABEL.cut : word;
-    const kind = d.role === 'gateway' ? 'Passerelle' : d.role === 'self' ? 'Constellation' : '';
+    const sub = equipment ? [l2Of(d).model ?? typeLabel(d), b.leaves.length ? plural(b.leaves.length, 'client', 'clients') : ''].filter(Boolean).join(' · ') : (ip ?? projectOf(d) ?? d.image ?? '');
     return h(
-      `button.node.${n.state}`,
+      `button.node.${b.kind}.${n.state}`,
       {
+        style: place(b),
         'data-id': d.id,
         'data-k': `node-${d.id}`,
         tabindex: d.id === current ? 0 : -1,
-        'aria-pressed': String(state.selected === d.id),
-        'aria-label': [deviceName(d), kind, d.kind === 'host' ? ip : '', via, word || 'en ligne'].filter(Boolean).join(', '),
-        onclick: () => {
-          setCurrent(d.id);
-          onSelect(d.id);
-        },
+        'aria-pressed': 'false',
+        'aria-label': [deviceName(d), equipment || !ip ? sub : ip, via, n.state === 'ok' ? 'en ligne' : n.label].filter(Boolean).join(', '),
       },
-      stateMark(n.state),
-      h('span.nm', {}, deviceName(d)),
       h('span.kind', { style: `color:var(${deviceVisual(d).color})` }, icon(ICONS[deviceVisual(d).icon])),
-      h('span.sub', {}, d.kind === 'host' && ip ? h('span.mono', {}, ip) : null, via ? h('span.via', {}, via) : null, kind && !via ? h('span.via', {}, kind) : null, short ? h('span.word', {}, short) : null),
+      h('span.t', {}, h('b', {}, deviceName(d)), h(equipment || !ip ? 'small' : 'small.mono', {}, sub)),
+      !equipment && n.link?.port ? h('span.at', {}, `P${n.link.port}`) : null,
+      stateMark(n.state),
     );
   }
 
-  function foldBtn(id: string, name: string, all: MapNode[], fold: boolean): HTMLElement {
-    const bad = all.filter((n) => n.state === 'down' || n.state === 'cut').length;
-    const fresh = all.filter((n) => n.state === 'new').length;
+  function groupBox(b: Box): HTMLElement {
+    if (b.kind === 'net') return h('div.node.net-cloud', { style: place(b), 'data-id': b.id }, icon(Globe), h('b', {}, 'Internet'));
+    if (b.kind === 'docker') return h('div.node.group.docker', { style: place(b), 'data-id': b.id }, icon(ICONS.docker), h('span.t', {}, h('b', {}, 'Docker'), h('small', {}, plural(b.leaves.length, 'conteneur', 'conteneurs'))));
+    const id = b.zone?.id ?? '';
+    const net = state.snapshot?.networks.find((x) => x.id === id);
+    const name = id === 'docker' ? 'Conteneurs' : net ? netLabel(net, id) : 'Sans adresse';
+    return h('div.node.group', { style: place(b), 'data-id': b.id }, icon(Network), h('span.t', {}, h('b', {}, name), h('small', {}, id === 'docker' ? 'machine inconnue' : 'branchement inconnu')));
+  }
+
+  function pill(b: Box): HTMLElement {
+    const bad = b.leaves.filter((x) => broken(x.node!)).length;
+    const fresh = b.leaves.filter((x) => x.node!.state === 'new').length;
+    const what = b.kind === 'docker' ? plural(b.leaves.length, 'conteneur', 'conteneurs') : plural(b.leaves.length, 'appareil', 'appareils');
     return h(
-      'button.fold',
-      {
-        'data-k': `fold-${id}`,
-        'aria-expanded': String(!fold),
-        'aria-label': `${fold ? 'Déplier' : 'Replier'} ${name}, ${plural(all.length, 'élément', 'éléments')}`,
-        onclick: () => {
-          folded.set(id, !fold);
-          redraw();
-        },
-      },
-      bad ? h('span.tally', {}, stateMark('down'), String(bad)) : null,
-      fresh ? h('span.tally', {}, stateMark('new'), String(fresh)) : null,
-      h('span.tally', {}, String(all.length)),
-      icon(fold ? ChevronRight : ChevronDown),
+      'button.pill',
+      { style: `left:${b.x + (b.hang ? 34 : 25)}px;top:${b.y + b.h + 6}px`, 'data-pill': b.id, 'data-k': `pill-${b.id}`, 'aria-expanded': String(b.open), 'aria-label': [`${b.open ? 'Replier' : 'Déplier'} ${what}`, bad ? `${bad} en panne ou coupés` : '', fresh ? plural(fresh, 'nouveau', 'nouveaux') : ''].filter(Boolean).join(', ') },
+      bad ? h('span', {}, stateMark('down'), String(bad)) : null,
+      fresh ? h('span', {}, stateMark('new'), String(fresh)) : null,
+      what,
+      icon(ChevronDown),
     );
   }
 
-  /** Ports in use, in order; free ones are unknown and not drawn. */
-  function ports(kids: MapNode[]): HTMLElement | null {
-    const used = kids.filter((k) => k.link?.medium === 'cable' && k.link.port && !(k.link.old && k.state === 'absent'));
-    if (!used.length) return null;
-    used.sort((a, b) => a.link!.port!.localeCompare(b.link!.port!, 'fr', { numeric: true }));
-    return h(
-      'div.ports-strip',
-      { role: 'img', 'aria-label': `Ports utilisés : ${used.map((k) => `${k.link!.port} ${deviceName(k.device)}${k.state === 'ok' ? '' : ` (${k.label})`}`).join(', ')}` },
-      h('span.cap', {}, 'Ports utilisés'),
-      used.map((k) => h(`span.port-no.${k.state}`, { title: deviceName(k.device) }, k.link!.port!)),
-    );
-  }
-
-  const portKey = (n: MapNode): string => (n.link?.port ?? '~').padStart(6, '0');
-  const cards = (list: MapNode[]): HTMLElement | null => (list.length ? h('div.cards', {}, list.map(card)) : null);
-
-  function children(n: MapNode): (HTMLElement | null)[] {
-    const boxes = n.kids.filter((k) => k.link?.medium === 'docker');
-    const rest = n.kids.filter((k) => k.link?.medium !== 'docker').sort((a, b) => portKey(a).localeCompare(portKey(b)) || byState(a, b));
-    const branches = rest.filter((k) => k.kids.length);
-    return [
-      ports(rest),
-      cards(rest.filter((k) => !k.kids.length)),
-      boxes.length ? dockerBox(n.device, boxes) : null,
-      branches.length ? h('div.branches', {}, branches.map(branch)) : null,
-    ];
-  }
-
-  function branch(n: MapNode): HTMLElement {
-    const all = inside(n.kids);
-    const fold = isFolded(n.device.id, all);
-    return h(
-      `section.branch.${n.state}${!fold && n.kids.length > WIDE_ABOVE ? '.wide' : ''}`,
-      { 'data-from': n.link?.parent ?? null, 'data-wire': n.link?.certain === false ? 'guess' : n.state, 'data-node': n.device.id, 'aria-label': deviceName(n.device) },
-      h('div.branch-head', {}, card(n), foldBtn(n.device.id, deviceName(n.device), all, fold)),
-      fold ? ports(n.kids) : children(n),
-    );
-  }
-
-  /** Containers of one machine, by Compose project. */
-  function dockerBox(host: Device, boxes: MapNode[]): HTMLElement {
-    const id = `docker:${host.id}`;
-    const fold = isFolded(id, boxes);
-    const by = new Map<string, MapNode[]>();
-    for (const b of boxes) by.set(projectOf(b.device) ?? '', [...(by.get(projectOf(b.device) ?? '') ?? []), b]);
-    const groups = [...by].sort(([a], [b]) => (a === '' ? 1 : b === '' ? -1 : a.localeCompare(b)));
-    return h(
-      'section.docker-box',
-      { 'aria-label': `Docker sur ${deviceName(host)}`, 'data-from': host.id, 'data-wire': 'docker' },
-      h('div.branch-head', {}, h('h3', {}, icon(Boxes), 'Docker'), foldBtn(id, `Docker sur ${deviceName(host)}`, boxes, fold)),
-      fold ? null : groups.map(([name, list]) => [groups.length > 1 ? h('h4', {}, name || 'Hors projet Compose') : null, cards(list.sort((a, b) => deviceName(a.device).localeCompare(deviceName(b.device))))]).flat(),
-    );
-  }
-
-  function zone(z: Zone): HTMLElement {
-    const net = state.snapshot?.networks.find((x) => x.id === z.id);
-    const name = z.id === 'docker' ? 'Conteneurs sur une machine inconnue' : net ? netLabel(net, z.id) : 'Sans adresse';
-    const id = `zone:${z.id}`;
-    const all = [...z.members, ...inside(z.members.flatMap((m) => m.kids))];
-    const fold = isFolded(id, all);
-    const plain = z.members.filter((m) => !m.kids.length).sort(byState);
-    const branches = z.members.filter((m) => m.kids.length);
-    let groups: [string, MapNode[]][] = [['', plain]];
-    if (plain.length > SPLIT_ABOVE) {
-      const by = new Map<string, MapNode[]>();
-      for (const m of plain) {
-        const c = m.device.category ?? 'unknown';
-        const label = INFRA.has(c) ? 'Équipements réseau' : (CATEGORY_LABEL[c] ?? 'Inconnu');
-        by.set(label, [...(by.get(label) ?? []), m]);
-      }
-      const last = (s: string): number => (s === 'Équipements réseau' ? 0 : s === 'Inconnu' ? 2 : 1);
-      groups = [...by].sort(([a], [b]) => last(a) - last(b) || a.localeCompare(b));
-    }
-    return h(
-      'section.zone',
-      { 'data-from': z.parent, 'data-wire': 'guess', 'aria-label': `${name}, branchement inconnu` },
-      h('div.branch-head', {}, h('h3', {}, h('span.mono', {}, name), h('small', {}, 'branchement inconnu')), foldBtn(id, name, all, fold)),
-      fold ? null : [groups.map(([label, list]) => [label ? h('h4', {}, `${label} (${list.length})`) : null, cards(list)]).flat(), branches.length ? h('div.branches', {}, branches.map(branch)) : null].flat(),
-    );
-  }
-
-  /** From the parent's left edge down to each branch: solid if known, dashed if supposed. */
-  function wire(): void {
-    const o = body.getBoundingClientRect();
-    wires.setAttribute('width', String(o.width));
-    wires.setAttribute('height', String(o.height));
-    wires.replaceChildren();
-    if (!o.width) return;
-    for (const c of body.querySelectorAll<HTMLElement>('[data-from]')) {
-      const from = body.querySelector(`[data-id="${CSS.escape(c.dataset.from ?? '')}"]`);
-      if (!from) continue;
-      const a = from.getBoundingClientRect();
-      const b = c.getBoundingClientRect();
-      const x = a.left - o.left + 10;
-      const top = a.bottom - o.top;
-      const left = b.left - o.left;
-      const y = b.top - o.top;
-      const near = left - x < 28;
+  function linkPaths(w: Wire): SVGElement[] {
+    const n = w.to.node;
+    const flowing = (n?.rate?.down ?? 0) + (n?.rate?.up ?? 0);
+    const kind = w.to.kind === 'zone' || (w.to.parent?.kind === 'zone' && !n?.link) || n?.link?.certain === false ? 'guess' : w.to.kind === 'docker' || n?.link?.medium === 'docker' ? 'docker' : n?.link?.medium === 'wifi' ? 'wifi' : '';
+    const d = curve(w.points);
+    return ['hit', ['line', kind, n && broken(n) ? 'down' : '', flowing > 200e6 ? 'w3' : flowing > 40e6 ? 'w2' : ''].filter(Boolean).join(' ')].map((cls) => {
       const p = document.createElementNS(SVG, 'path');
-      // Next column: along the row's upper edge, then down into the branch.
-      p.setAttribute('d', near ? `M${x} ${top}V${y + 22}H${left}` : `M${x} ${top}V${y - 8}H${left + 18}V${y}`);
-      p.setAttribute('class', c.dataset.wire ?? '');
-      wires.append(p);
-    }
+      p.setAttribute('d', d);
+      p.setAttribute('class', cls);
+      p.dataset.link = w.to.id;
+      return p;
+    });
   }
 
-  const shown = (): HTMLElement[] => [...body.querySelectorAll<HTMLElement>('.node')];
+  let drawing = false;
+  function redraw(): void {
+    const large = (state.snapshot?.stats.hosts ?? 0) > LARGE;
+    root = boxTree(map, order, (id, leaves) => !(folds.get(id) ?? (large && leaves.length > FOLD_ABOVE)));
+    const wires = layout(root, isMobile(), large);
+    boxes.clear();
+    const list: HTMLElement[] = [];
+    const visit = (b: Box): void => {
+      boxes.set(b.id, b);
+      if (b.kind !== 'root') list.push(b.node ? deviceBox(b, b.node) : groupBox(b));
+      if (b.leaves.length > FOLD_ABOVE) list.push(pill(b));
+      for (const leaf of b.leaves) b.open ? visit(leaf) : boxes.set(leaf.id, leaf);
+      b.kids.forEach(visit);
+    };
+    visit(root);
+    for (const w of wires) if (w.label && w.to.node?.link?.port) list.push(h('span.port-tag', { style: `left:${w.label[0]}px;top:${w.label[1]}px`, 'data-tag': w.to.id }, `P${w.to.node.link.port}`));
+    drawing = true;
+    keepFocus(nodes, () => {
+      // Broken links last: links to the same parent share a part of their way.
+      const bad = (w: Wire): boolean => !!w.to.node && broken(w.to.node);
+      links.replaceChildren(...wires.filter((w) => !bad(w)).flatMap(linkPaths), ...wires.filter(bad).flatMap(linkPaths));
+      setChildren(nodes, list);
+      if (!shown().some((n) => n.dataset.id === current)) setCurrent(shown()[0]?.dataset.id ?? null);
+    });
+    drawing = false;
+    if (hovered && !boxes.has(hovered)) hover(null);
+    paint();
+  }
+
+  /** Lights the way from the hovered or selected device to the Internet, else what the filters match. */
+  function paint(): void {
+    const focus = boxes.get(hovered ?? state.selected ?? '');
+    const on = new Set<string>();
+    for (let b: Box | null | undefined = focus; b; b = b.parent) on.add(b.id);
+    const chosen = filters.filter((f) => active.has(f.id));
+    const groups = [...new Set(chosen.map((f) => f.group))];
+    const match = chosen.length ? [...map.nodes.values()].filter((n) => groups.every((g) => chosen.some((f) => f.group === g && f.test(n)))) : [];
+    const lit = new Set([...on, ...match.map((n) => n.device.id)]);
+    world.classList.toggle('dim', !!focus || chosen.length > 0);
+    for (const e of nodes.children as HTMLCollectionOf<HTMLElement>) {
+      const id = e.dataset.id ?? e.dataset.tag;
+      e.classList.toggle('lit', id ? lit.has(id) : !!boxes.get(e.dataset.pill ?? '')?.leaves.some((x) => lit.has(x.id)));
+      if (e.matches('button.node')) e.setAttribute('aria-pressed', String(id === state.selected));
+    }
+    const top: Element[] = [];
+    for (const p of links.querySelectorAll<SVGPathElement>('.line')) {
+      const id = p.dataset.link ?? '';
+      p.classList.toggle('lit', lit.has(id));
+      p.classList.toggle('on', on.has(id));
+      if (on.has(id)) top.push(p);
+    }
+    // Drawn last, so another link does not hide a part of the way.
+    links.append(...top);
+    count.textContent = chosen.length ? (match.length ? plural(match.length, 'appareil correspond', 'appareils correspondent') : 'Aucun appareil ne correspond') : '';
+    clear.hidden = !chosen.length;
+  }
+
+  function setFilters(ids: string[]): void {
+    active.clear();
+    for (const id of ids) active.add(id);
+    renderChips();
+    paint();
+  }
+  function renderChips(): void {
+    keepFocus(chips, () =>
+      setChildren(
+        chips,
+        filters.map((f) => h('button.chip', { 'data-k': f.id, 'aria-pressed': String(active.has(f.id)), onclick: () => setFilters(active.has(f.id) ? [...active].filter((x) => x !== f.id) : [...active, f.id]) }, f.label)),
+      ),
+    );
+    bar.hidden = !filters.length;
+  }
+
+  // ── Moving and zooming ─────────────────────────────────────────────────
+  const calm = window.matchMedia('(prefers-reduced-motion: reduce)');
+  let cam: Camera = { x: 0, y: 0, k: 1 };
+  let frame = 0;
+  const middle = (): [number, number] => [view.clientWidth / 2, view.clientHeight / 2];
+  const bounded = (k: number): number => Math.min(2.5, Math.max(0.2, k));
+  function show(): void {
+    world.style.transform = `translate(${cam.x}px,${cam.y}px) scale(${cam.k})`;
+    view.style.backgroundSize = `${20 * cam.k}px ${20 * cam.k}px`;
+    view.style.backgroundPosition = `${cam.x}px ${cam.y}px`;
+  }
+  function go(to: Camera, smooth = true): void {
+    cancelAnimationFrame(frame);
+    if (!smooth || calm.matches) {
+      cam = to;
+      return show();
+    }
+    const from = { ...cam };
+    const start = performance.now();
+    const step = (t: number): void => {
+      const p = Math.min(1, Math.max(0, (t - start) / 250));
+      const e = 1 - (1 - p) ** 3;
+      cam = { x: from.x + (to.x - from.x) * e, y: from.y + (to.y - from.y) * e, k: from.k + (to.k - from.k) * e };
+      show();
+      if (p < 1) frame = requestAnimationFrame(step);
+    };
+    frame = requestAnimationFrame(step);
+  }
+  function fitTo(b: { x: number; y: number; w: number; h: number }, max: number, smooth: boolean): void {
+    if (!view.clientWidth || !b.w || !b.h) return;
+    const narrow = isMobile();
+    const pad = narrow ? 12 : 28;
+    const kw = (view.clientWidth - 2 * pad) / b.w;
+    // On a phone the names stay readable: the width fits, the rest is below.
+    const k = bounded(Math.min(max, narrow ? kw : Math.min(kw, (view.clientHeight - 2 * pad) / b.h)));
+    go({ k, x: (view.clientWidth - b.w * k) / 2 - b.x * k, y: (narrow ? pad : Math.max(pad, (view.clientHeight - b.h * k) / 2)) - b.y * k }, smooth);
+  }
+  const fit = (smooth = true): void => {
+    if (root) fitTo({ x: 0, y: 0, w: root.tw, h: root.th }, 1.15, smooth);
+  };
+  function zoomAt(f: number, px: number, py: number, smooth: boolean): void {
+    const k = bounded(cam.k * f);
+    const r = k / cam.k;
+    go({ k, x: px - (px - cam.x) * r, y: py - (py - cam.y) * r }, smooth);
+  }
+  function centre(b: Box): void {
+    if (!view.clientWidth) return;
+    const k = Math.max(cam.k, 0.9);
+    let height = view.clientHeight;
+    if (isMobile()) {
+      // The details cover the lower half of the screen.
+      view.scrollIntoView({ block: 'start' });
+      height = Math.max(120, Math.min(height, window.innerHeight * 0.52 - view.getBoundingClientRect().top));
+    }
+    go({ k, x: view.clientWidth / 2 - (b.x + b.w / 2) * k, y: height / 2 - (b.y + b.h / 2) * k });
+  }
+  /** Moves just enough to show a node reached with the keyboard. */
+  function nudge(b: Box): void {
+    const m = 24;
+    const [l, t, r, d] = [b.x * cam.k + cam.x, b.y * cam.k + cam.y, (b.x + b.w) * cam.k + cam.x, (b.y + b.h) * cam.k + cam.y];
+    const dx = l < m ? m - l : r > view.clientWidth - m ? view.clientWidth - m - r : 0;
+    const dy = t < m ? m - t : d > view.clientHeight - m ? view.clientHeight - m - d : 0;
+    if (dx || dy) go({ ...cam, x: cam.x + dx, y: cam.y + dy });
+  }
+
+  const pointers = new Map<number, { p: [number, number]; from: [number, number] }>();
+  let moved = false;
+  let gap = 0;
+  const at = (e: MouseEvent): [number, number] => {
+    const r = view.getBoundingClientRect();
+    return [e.clientX - r.left, e.clientY - r.top];
+  };
+  view.addEventListener('pointerdown', (e) => {
+    if (e.button || zoom.contains(e.target as Node)) return;
+    cancelAnimationFrame(frame);
+    if (!pointers.size) moved = false;
+    pointers.set(e.pointerId, { p: at(e), from: at(e) });
+    gap = 0;
+  });
+  view.addEventListener('pointermove', (e) => {
+    const q = pointers.get(e.pointerId);
+    if (!q) return;
+    const p = at(e);
+    if (!moved && pointers.size < 2 && Math.hypot(p[0] - q.from[0], p[1] - q.from[1]) < 5) return;
+    if (!moved) {
+      moved = true;
+      hover(null);
+      view.classList.add('drag');
+    }
+    try {
+      view.setPointerCapture(e.pointerId);
+    } catch {
+      // The pointer is already gone.
+    }
+    const old = q.p;
+    q.p = p;
+    if (pointers.size === 1) return go({ ...cam, x: cam.x + p[0] - old[0], y: cam.y + p[1] - old[1] }, false);
+    const [a, b] = [...pointers.values()].map((v) => v.p);
+    const d = Math.hypot(a[0] - b[0], a[1] - b[1]);
+    if (gap) zoomAt(d / gap, (a[0] + b[0]) / 2, (a[1] + b[1]) / 2, false);
+    gap = d;
+  });
+  for (const ev of ['pointerup', 'pointercancel'] as const) {
+    window.addEventListener(ev, (e) => {
+      pointers.delete(e.pointerId);
+      gap = 0;
+      if (!pointers.size) view.classList.remove('drag');
+    });
+  }
+  // A drag ends with a click event: that one only is not a click.
+  view.addEventListener(
+    'click',
+    (e) => {
+      if (!moved) return;
+      moved = false;
+      e.stopPropagation();
+      e.preventDefault();
+    },
+    true,
+  );
+  view.addEventListener(
+    'wheel',
+    (e) => {
+      e.preventDefault();
+      hover(null);
+      const lines = e.deltaMode === 1 ? 33 : 1;
+      zoomAt(Math.exp(-e.deltaY * lines * (e.ctrlKey ? 0.01 : 0.0015)), ...at(e), false);
+    },
+    { passive: false },
+  );
+  // The browser scrolls to a focused node by itself: the camera does it.
+  view.addEventListener('scroll', () => {
+    view.scrollLeft = view.scrollTop = 0;
+  });
+
+  // ── Hover and selection ────────────────────────────────────────────────
+  function hover(id: string | null, x = 0, y = 0, onLink = false): void {
+    const b = id ? boxes.get(id) : undefined;
+    const n = b?.node;
+    const changed = hovered !== (b ? id : null);
+    hovered = b ? id : null;
+    tip.hidden = !n;
+    if (n) {
+      const d = n.device;
+      const up = b?.parent?.node;
+      const row = (k: string, v: string | null | undefined): Node[] => (v ? [h('dt', {}, k), h('dd', {}, v)] : []);
+      setChildren(
+        tip,
+        h('b', {}, onLink ? 'Liaison' : deviceName(d)),
+        h(
+          'dl',
+          {},
+          onLink ? [...row('De', up ? deviceName(up.device) : b?.parent?.kind === 'net' ? 'Internet' : null), ...row('Vers', deviceName(d))] : [...row('État', n.label || STATE_LABEL[n.state]), ...row('Adresse', d.kind === 'host' ? primaryIp(d) : null), ...row('Modèle', l2Of(d).model)],
+          row('Branché', !n.link ? null : !n.link.certain ? 'lien supposé' : [onLink || !up ? '' : deviceName(up.device), linkText(n.link)].filter(Boolean).join(', ') + (n.link.old ? ' (dernier connu)' : '')),
+          row('Débit moyen', n.rate ? flow(n.rate) : null),
+        ),
+      );
+      const [w, hgt] = [tip.offsetWidth, tip.offsetHeight];
+      tip.style.left = `${Math.max(8, x + 16 + w > window.innerWidth ? x - w - 16 : x + 16)}px`;
+      tip.style.top = `${Math.max(8, Math.min(y + 16, window.innerHeight - hgt - 8))}px`;
+    }
+    if (!changed) return;
+    onHover(hovered);
+    paint();
+  }
+  // The map moving under a still mouse also says "pointer over": only a real move counts.
+  let still = '';
+  document.addEventListener('pointermove', (e) => (still = `${e.clientX},${e.clientY}`), true);
+  view.addEventListener('pointerover', (e) => {
+    if (e.pointerType === 'touch' || pointers.size || still === `${e.clientX},${e.clientY}`) return;
+    const t = e.target as HTMLElement;
+    hover(t.dataset.link ?? t.closest<HTMLElement>('[data-id]')?.dataset.id ?? null, e.clientX, e.clientY, !!t.dataset.link);
+  });
+  view.addEventListener('pointerleave', () => hover(null));
+  view.addEventListener('focusin', (e) => {
+    const t = e.target as HTMLElement;
+    const b = boxes.get(t.dataset.id ?? '');
+    if (drawing || !b || !t.matches(':focus-visible')) return;
+    nudge(b);
+    const r = t.getBoundingClientRect();
+    hover(b.id, r.right, r.top);
+  });
+  view.addEventListener('focusout', () => {
+    if (!drawing) hover(null);
+  });
+  view.addEventListener('click', (e) => {
+    const t = e.target as HTMLElement;
+    if (zoom.contains(t)) return;
+    const id = t.closest<HTMLElement>('[data-pill]')?.dataset.pill;
+    const before = id ? boxes.get(id) : undefined;
+    if (id && before) {
+      folds.set(id, before.open);
+      redraw();
+      // The branch stays where it was clicked, the rest moves around it.
+      const after = boxes.get(id);
+      if (after) go({ ...cam, x: cam.x + (before.x - after.x) * cam.k, y: cam.y + (before.y - after.y) * cam.k }, false);
+      return;
+    }
+    const node = t.closest<HTMLElement>('button.node')?.dataset.id ?? null;
+    hover(null);
+    if (node) setCurrent(node);
+    onSelect(node);
+    const b = node ? boxes.get(node) : undefined;
+    if (b && isMobile()) centre(b);
+  });
+  view.addEventListener('dblclick', (e) => {
+    const b = boxes.get((e.target as HTMLElement).closest<HTMLElement>('[data-id]')?.dataset.id ?? '');
+    if (b && (b.kids.length || b.leaves.length)) fitTo({ x: b.hang ? b.x : b.x - (b.tw - b.w) / 2, y: b.y, w: b.tw, h: b.th }, 1.6, true);
+  });
+
+  // One Tab stop for the devices: up and down follow the order, left goes to the parent and right
+  // into the branch. On the map itself, the arrows move it.
+  const shown = (): HTMLElement[] => [...nodes.querySelectorAll<HTMLElement>('button.node')];
   function setCurrent(id: string | null): void {
     current = id;
     for (const n of shown()) n.tabIndex = n.dataset.id === id ? 0 : -1;
   }
+  view.addEventListener('keydown', (e) => {
+    if (e.ctrlKey || e.metaKey || e.altKey || zoom.contains(e.target as Node)) return;
+    if (e.key === '+' || e.key === '=') zoomAt(1.3, ...middle(), true);
+    else if (e.key === '-') zoomAt(1 / 1.3, ...middle(), true);
+    else if (e.key === '0') fit();
+    else if (e.key === 'Escape' && !tip.hidden) hover(null);
+    else {
+      const from = (e.target as HTMLElement).closest<HTMLElement>('button.node');
+      const move = { ArrowLeft: [80, 0], ArrowRight: [-80, 0], ArrowUp: [0, 80], ArrowDown: [0, -80] }[e.key];
+      if (!from) {
+        if (!move || e.target !== view) return;
+        go({ ...cam, x: cam.x + move[0], y: cam.y + move[1] });
+      } else {
+        const all = shown();
+        const i = all.indexOf(from);
+        const box = boxes.get(from.dataset.id ?? '');
+        const find = (id?: string): HTMLElement | undefined => all.find((n) => n.dataset.id === id);
+        let up = box?.parent;
+        while (up && !up.node) up = up.parent;
+        const inside = (b?: Box): Box[] => (b ? [...(b.open ? b.leaves : []), ...b.kids].flatMap((k) => (k.node ? [k] : inside(k))) : []);
+        const targets: Record<string, HTMLElement | undefined> = { ArrowDown: all[i + 1], ArrowUp: all[i - 1], Home: all[0], End: all[all.length - 1], ArrowLeft: find(up?.id), ArrowRight: find(inside(box)[0]?.id) };
+        if (!(e.key in targets)) return;
+        const to = targets[e.key];
+        if (to) {
+          setCurrent(to.dataset.id ?? null);
+          to.focus({ preventScroll: true });
+        }
+      }
+    }
+    e.preventDefault();
+    e.stopPropagation();
+  });
 
-  function redraw(): void {
-    keepFocus(body, () => {
-      // Without a known gateway, no equipment is drawn above the others.
-      const gw = map.roots.find((n) => n.device.role === 'gateway');
-      const others = map.roots.filter((n) => n !== gw);
-      const under = gw?.kids.length ? children(gw) : [];
-      const zones = map.zones.map(zone);
-      setChildren(
-        body,
-        gw ? h('div.top', {}, card(gw)) : null,
-        h('div.under', {}, under, others.map((n) => (n.kids.length ? branch(n) : card(n))), zones),
-      );
-      if (!shown().some((n) => n.dataset.id === current)) setCurrent(shown()[0]?.dataset.id ?? null);
-    });
-    wire();
+  /** Unfolds what hides a device. */
+  function unfold(id: string): boolean {
+    const b = boxes.get(id);
+    if (!b?.parent || b.kind !== 'leaf' || b.parent.open) return false;
+    folds.set(b.parent.id, false);
+    return true;
   }
 
-  // One Tab stop for the devices: arrows move between them, in reading order.
-  body.addEventListener('keydown', (e) => {
-    const at = (e.target as HTMLElement).closest<HTMLElement>('.node');
-    if (!at || e.ctrlKey || e.metaKey || e.altKey) return;
-    const all = shown();
-    const i = all.indexOf(at);
-    const box = at.closest('.branch-head');
-    const fold = box?.querySelector<HTMLElement>('.fold');
-    const open = fold?.getAttribute('aria-expanded') === 'true';
-    let to: HTMLElement | undefined;
-    if (e.key === 'ArrowDown') to = all[i + 1];
-    else if (e.key === 'ArrowUp') to = all[i - 1];
-    else if (e.key === 'Home') to = all[0];
-    else if (e.key === 'End') to = all[all.length - 1];
-    else if (e.key === 'ArrowRight') {
-      if (fold && !open) fold.click();
-      else to = all[i + 1];
-    } else if (e.key === 'ArrowLeft') {
-      if (fold && open) fold.click();
-      else to = body.querySelector<HTMLElement>(`[data-id="${CSS.escape(map.nodes.get(at.dataset.id ?? '')?.link?.parent ?? '')}"]`) ?? undefined;
-    } else return;
-    e.preventDefault();
-    if (to) {
-      setCurrent(to.dataset.id ?? null);
-      to.focus();
-    }
-  });
-  new ResizeObserver(() => wire()).observe(body);
-  void document.fonts?.ready.then(() => wire());
+  let width = 0;
+  new ResizeObserver(() => {
+    if (Math.abs(view.clientWidth - width) < 2) return;
+    width = view.clientWidth;
+    if (!width || !root) return;
+    // The columns depend on the width of the screen.
+    redraw();
+    fit(false);
+  }).observe(view);
 
   return {
     el,
     render(snap) {
-      map = buildMap(snap, state.filters.docker);
+      const docker = state.filters.docker;
+      if (drawn?.snap === snap && drawn.docker === docker) {
+        if (state.selected && unfold(state.selected)) redraw();
+        else paint();
+        return map;
+      }
+      const reframe = !drawn || drawn.docker !== docker;
+      drawn = { snap, docker };
+      map = buildMap(snap, docker);
+      filters = filtersOf(map);
+      for (const id of [...active]) if (!filters.some((f) => f.id === id)) active.delete(id);
+      renderChips();
       redraw();
+      if (reframe) fit(false);
       return map;
     },
     reveal(id) {
-      const n = map.nodes.get(id);
-      if (!n) return;
-      if (n.link?.medium === 'docker') folded.set(`docker:${n.link.parent}`, false);
-      let up: MapNode | undefined = n;
-      while (up) {
-        const z = map.zones.find((x) => x.members.includes(up as MapNode));
-        if (z) folded.set(`zone:${z.id}`, false);
-        up = up.link ? map.nodes.get(up.link.parent) : undefined;
-        if (up) folded.set(up.device.id, false);
-      }
-      current = id;
-      redraw();
-      body.querySelector(`[data-id="${CSS.escape(id)}"]`)?.scrollIntoView({ block: 'center' });
+      if (unfold(id)) redraw();
+      const b = boxes.get(id);
+      if (!b) return;
+      setCurrent(id);
+      centre(b);
     },
     foldAll(fold) {
-      for (const n of map.nodes.values()) if (n.kids.length) folded.set(n.device.id, fold);
-      for (const n of map.nodes.values()) if (n.kids.some((k) => k.link?.medium === 'docker')) folded.set(`docker:${n.device.id}`, fold);
-      for (const z of map.zones) folded.set(`zone:${z.id}`, fold);
+      for (const b of boxes.values()) if (b.leaves.length > FOLD_ABOVE) folds.set(b.id, fold);
       redraw();
+      fit();
+    },
+    peek(id) {
+      hovered = id;
+      paint();
     },
   };
 }

@@ -1,12 +1,15 @@
 import { Boxes, Container, ExternalLink, Info, Layers, Map as MapIcon, Network, ScanSearch, ScrollText, Trash, X } from 'lucide';
 import { api, ApiError } from '../api';
 import { ICONS, deviceVisual } from '../graph/icons';
+import { buildMap } from '../graph/links';
 import { runningTypes, state, toggleGroup, update } from '../state';
 import type { Device, Net } from '../types';
 import { h, icon } from '../util/dom';
 import { groupIdOf, type ComposeGroup } from '../util/groups';
 import { dateTime, deviceName, isOnline, isUnhealthy, netLabel, statusLabel, timeAgo, typeLabel } from '../util/format';
 import { confirmDialog } from './dialog';
+import { equipment } from './equipment';
+import { focusOnMap } from './map';
 import { toast } from './toast';
 import { announcementsSection, historySection, isNew, notesEditor, quickActions, servicesSection } from './device-extras';
 import { alertItem, alertsFor } from './alerts';
@@ -84,30 +87,13 @@ function dockerAnalysis(a: Record<string, unknown>): HTMLElement {
   );
 }
 
-/** "Connexion" section from the Omada controller (`meta.l2`): where the device is plugged in. */
-function l2Section(l: Record<string, unknown>): HTMLElement {
-  const str = (k: string): string | null => (typeof l[k] === 'string' && l[k] ? (l[k] as string) : null);
-  const num = (k: string): number | null => (typeof l[k] === 'number' ? (l[k] as number) : null);
-  const role = str('role');
-  const signal = num('signal');
-  const up = str('uplink_name') ?? str('uplink_mac');
-  const bars = signal === null ? null : h(`span.signal.q${Math.min(4, Math.max(1, Math.ceil(signal / 25)))}`, { title: `${signal} %` }, h('i'), h('i'), h('i'), h('i'), h('b', {}, `${signal} %`));
-  return h(
-    'section.section',
-    {},
-    h('h3', {}, h('span', {}, 'Connexion'), h('span.hint', {}, 'contrôleur Omada')),
-    kv([
-      ['Rôle', role === 'switch' ? 'Switch' : role === 'ap' ? 'Point d’accès' : role === 'gateway' ? 'Passerelle' : null],
-      ['Modèle', str('model')],
-      ['Lien', l.wireless ? `Wi-Fi${str('ssid') ? ` · ${str('ssid')}` : ''}` : up ? 'Câble' : null],
-      [l.stale === true ? 'Dernier branchement' : 'Branché sur', up ? `${up}${str('uplink_port') ? ` · port ${str('uplink_port')}` : ''}` : null],
-      ['Signal', bars],
-      ['RSSI', num('rssi') !== null ? `${num('rssi')} dBm` : null],
-      ['VLAN', num('vlan') !== null ? String(num('vlan')) : null],
-      ['Clients', num('clients') !== null ? String(num('clients')) : null],
-      ['Site', str('site')],
-    ]),
-  );
+/** "Connexion" section from the Omada controller (`meta.l2`): where the device is plugged in, and
+ * for network equipment its ports and radios. */
+function l2Section(d: Device): HTMLElement | null {
+  if (!state.snapshot) return null;
+  const map = buildMap(state.snapshot, false);
+  const n = map.nodes.get(d.id);
+  return n ? h('section.section.net-facts', {}, h('h3', {}, h('span', {}, 'Connexion'), h('span.hint', {}, 'contrôleur Omada')), equipment(n, map, state.route === 'map' ? focusOnMap : (id) => update({ selected: id }))) : null;
 }
 
 function kv(rows: [string, Node | string | null | undefined][]): HTMLElement {
@@ -237,6 +223,7 @@ export function renderDetails(d: Device | undefined, onClose: () => void): HTMLE
     ),
     d.health?.alert ? deviceAlerts(d) : null,
     quickActions(d),
+    meta.l2 && typeof meta.l2 === 'object' ? l2Section(d) : null,
     d.role !== 'self' ? notesEditor(d) : null,
     h('section.section', {}, h('h3', {}, h('span', {}, `Interfaces (${d.interfaces.length})`)), ...ifaces),
     h('section.section', {}, h('h3', {}, h('span', {}, `Ports ouverts (${d.ports.length})`)), ports),
@@ -271,7 +258,6 @@ export function renderDetails(d: Device | undefined, onClose: () => void): HTMLE
             ],
       ),
     ),
-    meta.l2 && typeof meta.l2 === 'object' ? l2Section(meta.l2 as Record<string, unknown>) : null,
     d.kind === 'container' && meta.analysis && typeof meta.analysis === 'object' ? dockerAnalysis(meta.analysis as Record<string, unknown>) : null,
     h(
       'section.section',

@@ -17,6 +17,65 @@ export interface Link {
   old?: boolean;
 }
 
+/** Average throughput between the last two scans, in bit/s. */
+export interface Rate {
+  down: number;
+  up: number;
+}
+
+export interface PortInfo extends Partial<Rate> {
+  port: number;
+  link?: boolean;
+  /** Mbit/s. */
+  speed?: number;
+  /** Watts delivered. */
+  poe?: number;
+  blocked?: boolean;
+  wan?: boolean;
+  internet?: boolean;
+  ip?: string;
+}
+
+export interface Radio {
+  band: string;
+  channel?: string;
+  width?: string;
+  power?: number;
+  busy?: number;
+  interference?: number;
+}
+
+/** What the Omada controller says of a device (`meta.l2`). A missing field was not reported. */
+export interface L2 extends Partial<Rate> {
+  role?: string;
+  model?: string;
+  uplink_mac?: string;
+  uplink_name?: string;
+  uplink_port?: string;
+  ssid?: string;
+  wireless?: boolean;
+  signal?: number;
+  rssi?: number;
+  vlan?: number;
+  clients?: number;
+  site?: string;
+  stale?: boolean;
+  firmware?: string;
+  upgrade?: boolean;
+  uptime?: number;
+  cpu?: number;
+  mem?: number;
+  band?: string;
+  down_bytes?: number;
+  up_bytes?: number;
+  ports?: PortInfo[];
+  radios?: Radio[];
+  /** When traffic, ports and radios were read. */
+  read_at?: number;
+}
+
+export const l2Of = (d: Device): L2 => (d.meta?.l2 ?? {}) as L2;
+
 export type NodeState = 'ok' | 'new' | 'down' | 'cut' | 'absent';
 
 export interface MapNode {
@@ -25,6 +84,12 @@ export interface MapNode {
   kids: MapNode[];
   state: NodeState;
   label: string;
+  /** Only while it is online and the figures are recent. */
+  rate?: Rate;
+  /** Watts received from the switch. */
+  poe?: number;
+  /** Date of the figures, when they are too old to be shown as current. */
+  readAt?: number;
 }
 
 /** Devices of a network whose connection is unknown. */
@@ -48,9 +113,9 @@ const omada: Source = (hosts) => {
   const byMac = new Map<string, string>();
   for (const d of hosts) for (const i of d.interfaces) if (i.mac) byMac.set(i.mac.toLowerCase(), d.id);
   return hosts.flatMap((d): Link[] => {
-    const l = d.meta?.l2 as { uplink_mac?: string; uplink_port?: string; wireless?: boolean; ssid?: string; signal?: number; stale?: boolean } | undefined;
-    const parent = byMac.get(l?.uplink_mac?.toLowerCase() ?? '');
-    if (!l || !parent) return [];
+    const l = l2Of(d);
+    const parent = byMac.get(l.uplink_mac?.toLowerCase() ?? '');
+    if (!parent) return [];
     const old = l.stale === true ? { old: true } : {};
     return [l.wireless ? { child: d.id, parent, medium: 'wifi', ssid: l.ssid, signal: isOnline(d) ? l.signal : undefined, certain: true, ...old } : { child: d.id, parent, medium: 'cable', port: l.uplink_port, certain: true, ...old }];
   });
@@ -129,6 +194,23 @@ export function buildMap(snap: StateSnapshot, withDocker: boolean): NetMap {
     return up ? cause(up) : n.device;
   };
   nodes.forEach(setState);
+
+  /** Two scans without a new reading: the controller or the equipment stopped answering. */
+  const recent = (snap.scans.last.fast?.started ?? 0) - 2 * snap.settings.intervals.fast;
+  const fresh = (l: L2): boolean => (l.read_at ?? 0) >= recent;
+  const rateOf = (r: Partial<Rate> | undefined): Rate | undefined => (r?.down === undefined && r?.up === undefined ? undefined : { down: r.down ?? 0, up: r.up ?? 0 });
+  for (const n of nodes.values()) {
+    const l = l2Of(n.device);
+    if (l.read_at && !fresh(l)) n.readAt = l.read_at;
+    if (!isOnline(n.device)) continue;
+    const up = n.link?.port ? l2Of(nodes.get(n.link.parent)!.device) : undefined;
+    const port = up && fresh(up) ? up.ports?.find((p) => String(p.port) === n.link?.port) : undefined;
+    // Two devices on one port (a switch nobody manages): its figures are not those of either.
+    const alone = nodes.get(n.link?.parent ?? '')?.kids.filter((k) => k.link?.port === n.link?.port).length === 1;
+    const wan = fresh(l) ? (l.ports ?? []).filter((p) => p.wan && rateOf(p)) : [];
+    n.rate = (fresh(l) ? rateOf(l) : undefined) ?? (wan.length ? wan.reduce((t, p) => ({ down: t.down + (p.down ?? 0), up: t.up + (p.up ?? 0) }), { down: 0, up: 0 }) : alone ? rateOf(port) : undefined);
+    if (alone) n.poe = port?.poe;
+  }
 
   const roots: MapNode[] = [];
   const zones = new Map<string, Zone>();

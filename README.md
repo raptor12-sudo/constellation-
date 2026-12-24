@@ -24,9 +24,11 @@ tranquillement sur un **Raspberry Pi**.
 - 🐳 **Docker** : conteneurs, réseaux Docker et adresses internes (via le socket Docker), avec
   une analyse de sécurité ; les conteneurs d'un même projet compose sont regroupés en un nœud.
 - 📶 **Omada** *(facultatif)* : avec un contrôleur TP-Link Omada, chaque appareil sait sur quel
-  switch et quel port il est branché, ou sur quel point d'accès, SSID et avec quel signal.
+  switch et quel port il est branché, ou sur quel point d'accès, SSID et avec quel signal. La façade
+  des switchs, le PoE, les radios, la liaison Internet et les débits sont lus aussi.
 - 🗺️ **Les dessine** sur une carte en arbre (passerelle → switchs et ports → points d'accès →
-  clients), où une panne et ce qu'elle coupe se voient d'un coup d'œil, et dans un **tableau**
+  clients) qu'on déplace et qu'on zoome, avec des filtres (Wi-Fi, VLAN, signal faible, PoE…), où
+  une panne et ce qu'elle coupe se voient d'un coup d'œil, et dans un **tableau**
   triable, filtrable et exportable en CSV ou JSON. Ce dont le branchement est inconnu est rangé
   à part, jamais deviné.
 - ⚡ **Vit en direct** : nouvelle machine, appareil qui disparaît, scan qui progresse… tout
@@ -320,6 +322,11 @@ Créez dans le contrôleur un compte en **lecture seule** (rôle *Viewer*) rése
 - `OMADA_USERNAME`, `OMADA_PASSWORD` : le compte en lecture seule
 - `OMADA_INSECURE_TLS` : accepter le certificat auto-signé du contrôleur *(défaut : `true`)*
 
+Constellation ne fait que lire : appareils, clients, puis ports ou radios de chaque équipement, à
+chaque scan rapide. Le débit affiché est une moyenne entre deux scans. Une information que le
+contrôleur ne donne pas n'est pas affichée ; si un équipement ne répond pas, ses derniers relevés
+restent affichés avec leur date.
+
 Sans contrôleur, la carte reste utile : les appareils sont rangés par sous-réseau et par type, sans
 deviner leur branchement.
 
@@ -573,7 +580,7 @@ curl -N -b session http://localhost:8080/api/events
 - [x] Scan approfondi : ports, services, versions, système d'exploitation
 - [x] Classification automatique (passerelle, NAS, imprimante, caméra, TV…)
 - [x] Appareils à plusieurs interfaces
-- [x] Carte en arbre, lisible sans zoom : en panne, coupé, absent, nouveau ; branches repliables
+- [x] Carte en arbre : en panne, coupé, absent, nouveau ; branches repliables
 - [x] Tableau triable, filtrable, exportable en CSV / JSON
 - [x] Fiche détaillée de chaque appareil
 - [x] Temps réel par SSE, notification des nouveaux appareils
@@ -587,6 +594,7 @@ curl -N -b session http://localhost:8080/api/events
 - [x] Conteneurs regroupés par projet compose, détaillables à la demande
 - [x] Branchements par switch et port (passerelle → switchs → points d'accès → clients)
 - [x] Connecteur Omada : port du switch, point d'accès, SSID, signal, VLAN
+- [x] Carte interactive : zoom, déplacement, chemin jusqu'à Internet, filtres, façade des switchs
 - [x] Mise à jour automatique chaque nuit avec retour arrière
 - [x] Notes, responsable, étiquettes, machines critiques
 - [x] Historique par appareil (apparitions, changements d'IP, ports ouverts ou fermés)

@@ -1,4 +1,4 @@
-import { Boxes, ChevronsDownUp, ChevronsUpDown } from 'lucide';
+import { Boxes, ChevronsDownUp, ChevronsUpDown, X } from 'lucide';
 import { api } from '../api';
 import type { NetMap, NodeState } from '../graph/links';
 import { deviceById, setDockerLayer, state, subscribe, update } from '../state';
@@ -6,7 +6,8 @@ import type { Alert, Device, MonitoringReport } from '../types';
 import { h, icon, isMobile, keepFocus, setChildren } from '../util/dom';
 import { deviceName, plural, primaryIp, timeAgo, typeLabel } from '../util/format';
 import { todos } from '../util/todo';
-import { byState, createNetMap, linkText, stateMark, STATE_LABEL } from './netmap';
+import { equipment, rows } from './equipment';
+import { bitrate, byState, createNetMap, linkText, stateMark, STATE_LABEL } from './netmap';
 import { bars, meter, rttFmt, sevMark } from './page-kit';
 import { showFinding } from './security';
 import { toast } from './toast';
@@ -26,11 +27,16 @@ export function focusOnMap(id: string): void {
 const names = (list: Device[]): string => list.slice(0, 3).map(deviceName).join(', ') + (list.length > 3 ? ` et ${list.length - 3} autre${list.length > 4 ? 's' : ''}` : '');
 const ms = (us: number): string => rttFmt(us).replace('.', ',');
 
-/** Network map: key figures, the map, what is selected and what to deal with, then the list. */
+/** Network map: the map, beside it what is selected or else the summary, then the list. */
 export function createMapView(): HTMLElement {
   const tiles = h('div.tiles');
   const layer = h('button.btn.docker-layer', { role: 'switch', onclick: () => setDockerLayer(!state.filters.docker) }, icon(Boxes), 'Docker', h('span.switch', { 'aria-hidden': 'true' }, h('span')));
-  const view = createNetMap((id) => update({ selected: id, details: false }));
+  const view = createNetMap(
+    (id) => update({ selected: id, details: false }),
+    (id) => {
+      for (const e of picked.querySelectorAll<HTMLElement>('[data-peek]')) e.classList.toggle('peek', e.dataset.peek === id);
+    },
+  );
   const fold = (on: boolean): HTMLElement => {
     const label = on ? 'Tout replier' : 'Tout déplier';
     return h('button.btn.btn-icon', { 'aria-label': label, title: label, onclick: () => view.foldAll(on) }, icon(on ? ChevronsDownUp : ChevronsUpDown));
@@ -44,17 +50,21 @@ export function createMapView(): HTMLElement {
     key('cut', 'Coupé'),
     key('absent', 'Absent'),
     key('new', 'Nouveau'),
-    h('li', {}, h('span.line'), 'Lien connu'),
+    h('li', {}, h('span.line'), 'Câble'),
+    h('li', {}, h('span.line.wifi'), 'Wi-Fi'),
     h('li', {}, h('span.line.guess'), 'Lien supposé'),
   );
   const picked = h('section.side-box.picked', { 'aria-label': 'Appareil sélectionné' });
+  const peek = (e: Event): void => view.peek((e.target as HTMLElement).closest<HTMLElement>('[data-peek]')?.dataset.peek ?? null);
+  picked.addEventListener('pointerover', peek);
+  picked.addEventListener('focusin', peek);
+  for (const ev of ['pointerleave', 'focusout']) picked.addEventListener(ev, () => view.peek(null));
   const todo = h('section.side-box', { 'aria-label': 'À traiter' });
   const table = h('section.map-table', { 'aria-label': 'Liste des appareils' });
   const page = h(
     'section.view.view-map',
     { 'aria-label': 'Carte du réseau' },
-    tiles,
-    h('div.map-row', {}, h('div.map-card', {}, h('div.map-head', {}, legend, h('span.spacer'), layer, fold(true), fold(false)), view.el), h('div.map-side', {}, picked, todo)),
+    h('div.map-row', {}, h('div.map-card', {}, h('div.map-head', {}, legend, h('span.spacer'), layer, fold(true), fold(false)), view.el), h('div.map-side', {}, picked, tiles, todo)),
     table,
   );
 
@@ -91,6 +101,9 @@ export function createMapView(): HTMLElement {
         lat?.latency
           ? tile('Latence passerelle', [h('b', {}, ms(lat.latency.last))], lat.series.length > 1 ? bars(lat.series.map((p) => p[1]), 160, 26, `Latence sur 24 h, moyenne ${ms(lat.latency.avg)}`) : h('p', {}, `Moyenne ${ms(lat.latency.avg)}`))
           : null,
+        gw?.rate
+          ? tile('Débit Internet', [h('b', {}, `↓ ${bitrate(gw.rate.down)}`)], h('p', {}, `↑ ${bitrate(gw.rate.up)}, en moyenne`))
+          : null,
         tile('Hors ligne', [stateMark(off.some((n) => n.state === 'down') ? 'down' : off.length ? 'absent' : 'ok'), h('b', {}, String(off.length))], h('p', {}, off.length ? names(off.map((n) => n.device)) : 'Tous les appareils répondent')),
         tile(
           'Nouveaux à approuver',
@@ -118,33 +131,35 @@ export function createMapView(): HTMLElement {
     return l && p ? [deviceName(p.device), linkText(l)].filter(Boolean).join(', ') + (l.old ? ' (dernier branchement connu)' : '') : null;
   }
 
+  let pickedFor: string | null = null;
   function renderPicked(): void {
     const n = state.selected ? map?.nodes.get(state.selected) : undefined;
-    if (!n) return setChildren(picked, h('h2', {}, 'Appareil sélectionné'), h('p.muted', {}, 'Choisissez un appareil sur la carte ou dans la liste.'));
+    // On a wide screen the selected device takes the place of the summary.
+    page.classList.toggle('has-picked', !!n);
+    picked.hidden = !n;
+    if (!n || !map) return setChildren(picked);
     const d = n.device;
     const lat = rtt(d.id);
-    const mac = d.interfaces.find((i) => i.mac)?.mac;
-    const row = (k: string, v: string | null | undefined, mono = false): Node[] => (v ? [h('dt', {}, k), h(mono ? 'dd.mono' : 'dd', {}, v)] : []);
+    const parts = equipment(n, map, focusOnMap);
     keepFocus(picked, () =>
       setChildren(
         picked,
-        h('h2', {}, 'Appareil sélectionné'),
-        h('div.who', {}, stateMark(n.state), h('b', {}, deviceName(d)), h('span', {}, n.label || STATE_LABEL[n.state])),
-        h(
-          'dl',
-          {},
-          row('Type', typeLabel(d)),
-          row('Adresse', primaryIp(d), true),
-          row('MAC', mac, true),
-          row('Fabricant', d.vendor),
-          row('Raccordé à', plugged(d.id)),
-          row('Latence', lat === undefined ? null : ms(lat), true),
-          row('Ports ouverts', d.ports.length ? d.ports.slice(0, 8).map((p) => p.port).join(', ') + (d.ports.length > 8 ? '…' : '') : null, true),
-          row('Vu', timeAgo(d.last_seen)),
-        ),
+        h('div.who', {}, stateMark(n.state), h('div', {}, h('h2', {}, deviceName(d)), h('span', {}, n.label || STATE_LABEL[n.state])), h('button.btn.btn-icon', { 'data-k': 'close', 'aria-label': 'Fermer', title: 'Fermer', onclick: () => update({ selected: null }) }, icon(X))),
+        rows([
+          ['Type', typeLabel(d)],
+          ['Adresse', primaryIp(d) && h('span.mono', {}, primaryIp(d))],
+          ['MAC', d.interfaces.find((i) => i.mac)?.mac && h('span.mono', {}, d.interfaces.find((i) => i.mac)?.mac)],
+          ['Fabricant', d.vendor],
+          ['Latence', lat !== undefined && h('span.mono', {}, ms(lat))],
+          ['Ports ouverts', d.ports.length > 0 && h('span.mono', {}, d.ports.slice(0, 8).map((p) => p.port).join(', ') + (d.ports.length > 8 ? '…' : ''))],
+          ['Vu', timeAgo(d.last_seen)],
+        ]),
         h('button.btn', { 'data-k': 'full', onclick: () => update({ details: true }) }, 'Fiche complète'),
+        parts,
       ),
     );
+    if (pickedFor !== d.id) picked.scrollTop = 0;
+    pickedFor = d.id;
   }
 
   function renderTodo(): void {
