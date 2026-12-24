@@ -121,8 +121,9 @@ async fn main() -> anyhow::Result<()> {
         )
         .await;
     if let Some(code) = state.auth.setup_code() {
-        // Only in the service's output: reading it proves access to this machine.
-        tracing::warn!(
+        // Only in the service's output: reading it proves access to this machine. Not through
+        // tracing, which LOG_LEVEL can silence.
+        eprintln!(
             "Premier démarrage : ouvrez http://<adresse IP de cette machine>:{} et choisissez un mot de passe avec le code {code}",
             addr.port()
         );

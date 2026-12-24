@@ -249,7 +249,8 @@ fn plain_code(code: &str) -> String {
 }
 
 /// `false` when the browser says that another site sent the request. Clients that are not
-/// browsers send neither header, and need the cookie anyway.
+/// browsers send neither header, and need the cookie anyway. `X-Forwarded-Host` is for proxies
+/// that replace `Host`: a page of another site cannot add it without a permission never given.
 pub fn same_origin(headers: &HeaderMap) -> bool {
     let get = |name| headers.get(name).map(|v| v.to_str().unwrap_or("?"));
     if let Some(site) = get(header::HeaderName::from_static("sec-fetch-site")) {
@@ -258,11 +259,14 @@ pub fn same_origin(headers: &HeaderMap) -> bool {
     let Some(origin) = get(header::ORIGIN) else {
         return true;
     };
-    let authority = origin.split_once("://").map(|(_, a)| a);
-    match (authority, get(header::HOST)) {
-        (Some(a), Some(h)) => a.eq_ignore_ascii_case(h),
-        _ => false,
-    }
+    let Some((_, authority)) = origin.split_once("://") else {
+        return false;
+    };
+    let forwarded = header::HeaderName::from_static("x-forwarded-host");
+    [header::HOST, forwarded]
+        .into_iter()
+        .filter_map(get)
+        .any(|h| h.eq_ignore_ascii_case(authority))
 }
 
 /// Host name of the request, lower case, without the port. `Some("")` when it is not valid.
@@ -382,6 +386,11 @@ mod tests {
             let h = headers(&[("host", "pi:8080"), ("origin", origin)]);
             assert!(!same_origin(&h), "{origin}");
         }
+        assert!(same_origin(&headers(&[
+            ("host", "127.0.0.1:8080"),
+            ("x-forwarded-host", "net.lan"),
+            ("origin", "http://net.lan")
+        ])));
         for (site, ok) in [
             ("same-origin", true),
             ("same-site", false),

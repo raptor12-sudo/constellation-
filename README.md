@@ -394,7 +394,8 @@ Constellation demande toujours un mot de passe, sauf en mode démo.
 - **Sessions** : 24 h, ou 30 jours avec « Rester connecté ». Les réglages listent les sessions ouvertes
   et permettent de les fermer. Le code de session est dans un cookie qu'aucun script ne peut lire.
 - **Anti-force brute** : après 5 échecs en une minute, l'adresse IP est bloquée 60 s.
-- **Requêtes d'un autre site refusées.** Derrière un proxy, transmettez l'en-tête `Host` d'origine.
+- **Requêtes d'un autre site refusées.** Derrière un proxy, transmettez l'en-tête `Host`
+  d'origine, port compris (nginx : `proxy_set_header Host $http_host;`).
 - Chaque connexion, réussie ou non, est écrite dans le journal.
 
 **Mot de passe oublié** (toutes les sessions sont fermées, sans redémarrage) :

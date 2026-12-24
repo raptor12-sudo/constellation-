@@ -100,6 +100,15 @@ pub async fn config(State(st): State<AppState>, headers: HeaderMap) -> AppResult
     ))
 }
 
+/// Runs a password check to its end even when the client leaves. Dropped halfway, it would free
+/// `gate` while argon2 still runs, and count no failure: a loop of cut connections would then
+/// pile up 19 MiB each.
+async fn to_the_end<T: Send + 'static>(
+    check: impl Future<Output = AppResult<T>> + Send + 'static,
+) -> AppResult<T> {
+    tokio::spawn(check).await?
+}
+
 /// Counts a wrong password or code, waits, and gives the answer to send.
 async fn failure(st: &AppState, ip: IpAddr, what: &str) -> AppError {
     let locked = st.auth.record_failure(ip, Instant::now());
@@ -129,6 +138,15 @@ pub async fn login(
     client: Client,
     headers: HeaderMap,
     Json(body): Json<LoginBody>,
+) -> AppResult<Response> {
+    to_the_end(try_login(st, client, headers, body)).await
+}
+
+async fn try_login(
+    st: AppState,
+    client: Client,
+    headers: HeaderMap,
+    body: LoginBody,
 ) -> AppResult<Response> {
     if !st.auth.enabled() {
         return Err(AppError::BadRequest("authentification désactivée".into()));
@@ -216,6 +234,15 @@ pub async fn setup(
     client: Client,
     headers: HeaderMap,
     Json(body): Json<SetupBody>,
+) -> AppResult<Json<Value>> {
+    to_the_end(try_setup(st, client, headers, body)).await
+}
+
+async fn try_setup(
+    st: AppState,
+    client: Client,
+    headers: HeaderMap,
+    body: SetupBody,
 ) -> AppResult<Json<Value>> {
     if !st.auth.enabled() || !known_host(&st, &headers).await? {
         return Err(AppError::Unauthorized);
@@ -307,6 +334,15 @@ pub async fn change_password(
     Json(body): Json<PasswordBody>,
 ) -> AppResult<Response> {
     signed_in(user)?;
+    to_the_end(try_change_password(st, client, headers, body)).await
+}
+
+async fn try_change_password(
+    st: AppState,
+    client: Client,
+    headers: HeaderMap,
+    body: PasswordBody,
+) -> AppResult<Response> {
     auth::check_new_password(&body.new).map_err(|m| AppError::BadRequest(m.into()))?;
     let ip = client_ip(client);
     let gate = st.auth.gate.lock().await;
@@ -379,7 +415,7 @@ pub async fn close_session(
 pub async fn refuse_other_sites(req: Request, next: Next) -> AppResult<Response> {
     if !req.method().is_safe() && !auth::same_origin(req.headers()) {
         return Err(AppError::Forbidden(
-            "Requête refusée : elle vient d'un autre site.".into(),
+            "Requête refusée : elle vient d'un autre site. Derrière un proxy, transmettez l'en-tête Host d'origine, port compris.".into(),
         ));
     }
     Ok(next.run(req).await)

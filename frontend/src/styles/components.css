@@ -303,6 +303,7 @@ table.data tbody tr.off td { color: var(--color-text-muted); }
 .sched .num { display: flex; align-items: center; gap: 6px; color: var(--color-text-muted); font-size: var(--font-size-12); }
 .sched .num .input { width: 76px; text-align: right; font-variant-numeric: tabular-nums; }
 .check-row { display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); padding: var(--space-3) var(--space-4); }
+.check-row > .btn { flex: none; }
 .check-row + .check-row { border-top: 1px solid var(--color-border-subtle); }
 
 /* Toasts */

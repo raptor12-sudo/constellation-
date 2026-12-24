@@ -840,6 +840,21 @@ async fn brute_force_is_rate_limited() {
     assert_eq!(st, StatusCode::TOO_MANY_REQUESTS);
 }
 
+/// A client that hangs up early must neither escape the count nor free the gate.
+#[tokio::test]
+async fn cut_connections_still_count_as_failures() {
+    let app = secured(&Store::open_in_memory().unwrap());
+    for _ in 0..5 {
+        let bad = Some(credentials("x"));
+        let login = call(&app, "POST", "/api/auth/login", bad, None);
+        let cut = tokio::time::timeout(Duration::from_millis(5), login).await;
+        assert!(cut.is_err(), "answered before the cut");
+    }
+    let good = Some(credentials(PASSWORD));
+    let (st, _) = call(&app, "POST", "/api/auth/login", good, None).await;
+    assert_eq!(st, StatusCode::TOO_MANY_REQUESTS);
+}
+
 #[tokio::test]
 async fn sse_sends_current_state_version_first() {
     use futures_util::StreamExt;

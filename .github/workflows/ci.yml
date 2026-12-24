@@ -38,6 +38,13 @@ jobs:
         run: cargo test
       - name: Updater tests
         run: deploy/tests/update_test.sh
+      - name: Sign-in across versions
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download v0.15.0 -p constellation-linux-amd64.tar.gz -D /tmp/old
+          tar -C /tmp/old -xzf /tmp/old/constellation-linux-amd64.tar.gz
+          deploy/tests/signin_test.sh /tmp/old/constellation-linux-amd64/constellation backend/target/debug/constellation
 
   docker:
     runs-on: ubuntu-latest
