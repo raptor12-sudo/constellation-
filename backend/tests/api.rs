@@ -69,10 +69,15 @@ async fn call(
 }
 
 async fn wait_idle(app: &Router, token: Option<&str>) {
+    wait_scans(app, token, 0).await;
+}
+
+/// A full scan is three rows, each added when the previous one is over: between two, none runs.
+async fn wait_scans(app: &Router, token: Option<&str>, rows: usize) {
     for _ in 0..200 {
         let (_, s) = call(app, "GET", "/api/scans?limit=10", None, token).await;
         if s.as_array()
-            .is_some_and(|a| a.iter().all(|r| r["status"] != "running"))
+            .is_some_and(|a| a.len() >= rows && a.iter().all(|r| r["status"] != "running"))
         {
             return;
         }
@@ -102,7 +107,7 @@ async fn demo_full_scan_populates_state() {
     .await;
     assert_eq!(st, StatusCode::ACCEPTED);
     assert!(v["scan_id"].as_i64().is_some());
-    wait_idle(&app, None).await;
+    wait_scans(&app, None, 3).await;
 
     let (st, s) = call(&app, "GET", "/api/state", None, None).await;
     assert_eq!(st, StatusCode::OK);
@@ -385,7 +390,7 @@ async fn export_delete_and_logs() {
         None,
     )
     .await;
-    wait_idle(&app, None).await;
+    wait_scans(&app, None, 3).await;
 
     let (st, rows) = call(&app, "GET", "/api/export?format=json", None, None).await;
     assert_eq!(st, StatusCode::OK);
@@ -1239,7 +1244,7 @@ async fn ignore_and_maintenance_from_the_api() {
         None,
     )
     .await;
-    wait_idle(&app, None).await;
+    wait_scans(&app, None, 3).await;
     // A scan is marked as done just before its alerts are evaluated.
     runner.evaluate_alerts().await;
     let (_, alerts) = call(&app, "GET", "/api/alerts", None, None).await;
