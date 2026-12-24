@@ -490,7 +490,12 @@ pub async fn finalize(store: &Store, bus: &EventBus) {
         return;
     };
     if VERSION == job.from {
-        return; // Still running, or failed: the status shows it.
+        // Still running, or failed: the status shows it. An old one came back with the database
+        // that a rollback restored: it is about an update that had worked.
+        if now() - job.started > 3600 {
+            let _ = store.call(|c| query::del_kv(c, JOB_KEY)).await;
+        }
+        return;
     }
     let last = LastUpdate {
         kind: job.kind,
@@ -568,6 +573,26 @@ mod tests {
         assert_eq!(v, vec!["0.3.0", "0.2.0"]);
         // The embedded changelog has a section for this version.
         assert!(sections(CHANGELOG).iter().any(|s| s.version == VERSION));
+    }
+
+    #[tokio::test]
+    async fn an_old_job_restored_by_a_rollback_is_forgotten() {
+        let store = Store::open_in_memory().unwrap();
+        for (age, kept) in [(60, true), (7200, false)] {
+            let job = Job {
+                kind: JobKind::Update,
+                from: VERSION.into(),
+                to: Some("99.0.0".into()),
+                started: now() - age,
+            };
+            store
+                .call(move |c| query::set_kv(c, JOB_KEY, &job))
+                .await
+                .unwrap();
+            finalize(&store, &EventBus::new()).await;
+            let left = store.call(|c| query::get_kv::<Job>(c, JOB_KEY)).await;
+            assert_eq!(left.unwrap().is_some(), kept, "{age} s");
+        }
     }
 
     #[test]

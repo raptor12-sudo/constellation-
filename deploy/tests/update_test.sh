@@ -125,6 +125,26 @@ run --rollback
 check "forward again: binary" 2.0.0 "$(version '')"
 common
 
+# ---- The nightly update after a rollback
+setup skipped-version 2; run; run --rollback
+check "marked" 2.0.0 "$(cat "$T/data/backups/skipped-version")"
+run --auto
+check "nightly: exit code" 0 "$RC"
+check "nightly: not reinstalled" 1.0.0 "$(version '')"
+run
+check "by hand: installed" 2.0.0 "$(version '')"
+check "by hand: mark removed" no "$([ -e "$T/data/backups/skipped-version" ] && echo yes || echo no)"
+common
+echo 1.5.0 >"$T/data/backups/skipped-version"; echo "1.0.0 2" >"$T/usr/local/bin/constellation"; echo 1.0.0 >"$T/answers"; run --auto
+check "nightly: a newer version is installed" 2.0.0 "$(version '')"
+
+setup skipped-version-that-was-mute 1; run; rm "$T/answers"
+mkdir -p "$T/usr/local/share/doc/constellation"; printf '# Notes\n\n## 2.0.0\n\n## 1.0.0\n' >"$T/usr/local/share/doc/constellation/CHANGELOG.md"
+run --rollback
+check "marked" 2.0.0 "$(cat "$T/data/backups/skipped-version")"
+run --rollback
+check "forward again: mark removed" no "$([ -e "$T/data/backups/skipped-version" ] && echo yes || echo no)"
+
 setup rollback-same-schema 1; run; sql "$DB" "INSERT INTO t VALUES ('recent')"; run --rollback
 check "exit code" 0 "$RC"
 check "binary" 1.0.0 "$(version '')"
@@ -274,7 +294,10 @@ check "no foreign WAL" no "$([ -e "$T/data/backups/previous.db-wal" ] && echo ye
 common
 
 # ---- Failed update
-setup update-broken 2; echo 2.0.0 >"$T/broken"; run
+setup update-broken 2; echo 2.0.0 >"$T/broken"
+echo old >"$T/etc/systemd/system/constellation.service"; echo old >"$T/usr/local/bin/constellation-update"; run
+check "old unit back" old "$(cat "$T/etc/systemd/system/constellation.service")"
+check "old updater back" old "$(cat "$T/usr/local/bin/constellation-update")"
 check "exit code" 1 "$RC"
 check "old binary back" 1.0.0 "$(version '')"
 check "old database back" "old,written by 1.0.0" "$(rows "$DB")"

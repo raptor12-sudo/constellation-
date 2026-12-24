@@ -101,6 +101,7 @@ DB="$DATA_DIR/constellation.db"
 case "$(conf DEMO | tr '[:upper:]' '[:lower:]')" in true|1|yes|on) DB="$DATA_DIR/constellation-demo.db" ;; esac
 BACKUPS="$DATA_DIR/backups"
 BACKUP="$BACKUPS/previous.db" # Written just before the last update; goes with $BIN.previous.
+SKIP="$BACKUPS/skipped-version" # Left by a rollback: the nightly update does not reinstall it.
 trap cleanup EXIT
 interruptible
 
@@ -235,8 +236,15 @@ if [ "$MODE" = "--rollback" ]; then
     echo "Retour de ${FROM:-?} à $NOW."
     if [ -n "$ASIDE" ]; then echo "Base d'avant le retour en arrière : $ASIDE"; fi
     prune before-rollback 2
-    if [ "$(conf AUTO_UPDATE)" != "false" ]; then
-      echo "La mise à jour automatique réinstallera la dernière version cette nuit. Pour rester sur $NOW : AUTO_UPDATE=false dans /etc/constellation.env."
+    # A version that did not answer is known by the release notes it installed.
+    LEFT="${FROM:-$(sed -n 's/^## \([0-9.]*\).*/\1/p' /usr/local/share/doc/constellation/CHANGELOG.md 2>/dev/null | head -n1)}"
+    rm -f "$SKIP"
+    if [ -n "$LEFT" ] && [ "$LEFT" != "$NOW" ] && [ "$(printf '%s\n' "$NOW" "$LEFT" | sort -V | tail -n1)" = "$LEFT" ]; then
+      install -d -m 0700 "$BACKUPS"
+      echo "$LEFT" >"$SKIP"
+      if [ "$(conf AUTO_UPDATE)" != "false" ]; then
+        echo "La mise à jour automatique n'installera pas de nouveau la version $LEFT ; elle reprendra avec la suivante."
+      fi
     fi
     exit 0
   fi
@@ -286,6 +294,11 @@ if [ "${CURRENT}" = "${LATEST#v}" ] && [ "$MODE" != "--force" ]; then
   exit 0
 fi
 
+if [ "$MODE" = "--auto" ] && [ "$(cat "$SKIP" 2>/dev/null)" = "${LATEST#v}" ]; then
+  echo "Version ${LATEST#v} écartée par un retour en arrière. Pour l'installer : sudo constellation-update"
+  exit 0
+fi
+
 BASE="https://github.com/$REPO/releases/download/$LATEST"
 curl -fsSL --max-time 300 -o "$TMP/$ASSET.tar.gz" "$BASE/$ASSET.tar.gz"
 curl -fsSL --max-time 30 -o "$TMP/SHA256SUMS" "$BASE/SHA256SUMS"
@@ -312,6 +325,14 @@ if [ "$SAME" = 0 ] && [ -f "$DB" ]; then
   install -d -m 0700 "$BACKUPS"
   check_space "$BACKUPS" "$DB" "$DB-wal"
 fi
+
+# The updater and the units go back with the binary if the new version does not answer.
+UNITS="constellation.service constellation-update.service constellation-update.timer"
+mkdir "$TMP/old"
+if [ -f /usr/local/bin/constellation-update ]; then cp /usr/local/bin/constellation-update "$TMP/old/"; fi
+for u in $UNITS; do
+  if [ -f "/etc/systemd/system/$u" ]; then cp "/etc/systemd/system/$u" "$TMP/old/"; fi
+done
 
 stop_service
 if [ "$SAME" = 0 ] && [ -f "$DB" ] && ! backup_db; then
@@ -359,6 +380,7 @@ show_changes() {
 
 # Health check: restore the previous binary and its database if the new one does not answer.
 if wait_health "${LATEST#v}" >/dev/null; then
+  rm -f "$SKIP"
   echo "Constellation mis à jour en ${LATEST#v}."
   show_changes
   exit 0
@@ -372,6 +394,11 @@ if [ -f "$BIN.previous" ]; then
   stop_service
   if [ -f "$BACKUP" ]; then restore_db failed-update; fi
   mv -f "$BIN.previous" "$BIN"
+  if [ -f "$TMP/old/constellation-update" ]; then install -m 0755 "$TMP/old/constellation-update" /usr/local/bin/constellation-update; fi
+  for u in $UNITS; do
+    if [ -f "$TMP/old/$u" ]; then install -m 0644 "$TMP/old/$u" "/etc/systemd/system/$u"; fi
+  done
+  systemctl daemon-reload
   start_service
   NOW="$(wait_health)"
   if [ -n "$NOW" ]; then echo "Constellation $NOW fonctionne de nouveau." >&2
