@@ -202,7 +202,7 @@ export async function renderSettingsPage(root: HTMLElement, account: AccountInfo
       return h(
         'div.check-row',
         {},
-        h('div', {}, h('div', { style: 'font-weight:500;color:var(--color-text-strong)' }, title), h('div.hint', { style: 'margin:0' }, hint), locked ? h('div.hint', { style: 'margin:2px 0 0;color:var(--color-status-warning)' }, locked) : null),
+        h('div', {}, h('div', { style: 'font-weight:500;color:var(--color-text-strong)' }, title), h('div.hint', { style: 'margin:0' }, hint), locked ? h('div.hint', { style: 'margin:2px 0 0;color:var(--color-status-warning-text)' }, locked) : null),
         h('label.switch', {}, input, h('span')),
       );
     };

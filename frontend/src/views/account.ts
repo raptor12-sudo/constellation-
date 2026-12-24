@@ -29,7 +29,7 @@ export function createAccountSection(account: AccountInfo): HTMLElement {
       'section.field-group',
       {},
       h('h3', {}, 'Compte et accès'),
-      h('div.card', {}, h('div.check-row', {}, h('div', {}, title('Démo sans mot de passe', '--color-status-warning'), hint('Le réseau est simulé : il n’y a rien à protéger. Une vraie installation demande toujours un mot de passe.')))),
+      h('div.card', {}, h('div.check-row', {}, h('div', {}, title('Démo sans mot de passe', '--color-status-warning-text'), hint('Le réseau est simulé : il n’y a rien à protéger. Une vraie installation demande toujours un mot de passe.')))),
     );
 
   const list = h('div', {});

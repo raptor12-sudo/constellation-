@@ -30,22 +30,52 @@ export function createMonitoring(openDevice: (id: string) => void): HTMLElement 
     render();
   };
 
-  function row(x: HostHealth): HTMLElement {
+  const statusBadge = (x: HostHealth): HTMLElement =>
+    h(`span.badge.${x.status === 'online' ? 'ok' : 'off'}`, {}, h(`span.dot${x.status === 'online' ? '.online' : ''}`), x.status === 'online' ? 'En ligne' : 'Hors ligne');
+  const uptimeCell = (x: HostHealth): HTMLElement => {
     const up = x.uptime;
     const tone = up === null ? '' : up > 0.999 ? 'ok' : up > 0.95 ? 'warn' : 'err';
+    return up === null ? h('span.muted', { title: 'Pas encore assez de recul' }, '—') : h('span.uptime', {}, meter(up, tone), h('span.mono', {}, pctFmt(up)));
+  };
+
+  function row(x: HostHealth): HTMLElement {
     return h(
       'tr',
       { tabindex: 0, onclick: () => openDevice(x.id), onkeydown: ((e: KeyboardEvent) => e.key === 'Enter' && openDevice(x.id)) as EventListener },
-      h('td', {}, h(`span.badge.${x.status === 'online' ? 'ok' : 'off'}`, {}, h(`span.dot${x.status === 'online' ? '.online' : ''}`), x.status === 'online' ? 'En ligne' : 'Hors ligne')),
+      h('td', {}, statusBadge(x)),
       h('td', {}, h('b', {}, x.name ?? x.ip ?? x.id)),
       h('td.mono', {}, x.ip ?? '—'),
-      h('td', {}, up === null ? h('span.muted', { title: 'Pas encore assez de recul' }, '—') : h('span.uptime', {}, meter(up, tone), h('span.mono', {}, pctFmt(up)))),
+      h('td', {}, uptimeCell(x)),
       h('td.num', {}, x.changes ? String(x.changes) : h('span.muted', {}, '0')),
       h('td.mono', {}, x.latency ? rttFmt(x.latency.last) : h('span.muted', {}, '—')),
       h('td.mono', {}, x.latency ? rttFmt(x.latency.avg) : '—'),
       h('td.mono', {}, x.latency ? rttFmt(x.latency.p95) : '—'),
       h('td', {}, x.series.length ? sparkline(x.series.map((p) => p[1]), 120, 24, 'Latence sur la période') : null),
       h('td.muted', {}, x.last_change ? timeAgo(x.last_change) : '—'),
+    );
+  }
+
+  /** Phone card: keeps every column of the table, in a readable stacked layout. */
+  function card(x: HostHealth): HTMLElement {
+    const open = (): void => openDevice(x.id);
+    return h(
+      'div.row-card.card',
+      {
+        tabindex: 0,
+        role: 'button',
+        onclick: open,
+        onkeydown: ((e: KeyboardEvent) => e.key === 'Enter' && open()) as EventListener,
+      },
+      h('div.cell-name', {}, h('div', { style: 'min-width:0;flex:1' }, h('div.t', {}, x.name ?? x.ip ?? x.id), h('div.s', {}, x.ip ?? '—')), statusBadge(x)),
+      h(
+        'div.meta',
+        {},
+        h('span', {}, 'Disponibilité : ', uptimeCell(x)),
+        h('span', {}, `Coupures : ${x.changes ? String(x.changes) : '0'}`),
+        h('span', {}, x.latency ? `Latence : ${rttFmt(x.latency.last)} · moyenne ${rttFmt(x.latency.avg)} · p95 ${rttFmt(x.latency.p95)}` : 'Latence : —'),
+        h('span', {}, `Dernier changement : ${x.last_change ? timeAgo(x.last_change) : '—'}`),
+      ),
+      x.series.length ? h('div', {}, sparkline(x.series.map((p) => p[1]), 120, 24, 'Latence sur la période')) : null,
     );
   }
 
@@ -106,6 +136,7 @@ export function createMonitoring(openDevice: (id: string) => void): HTMLElement 
         ),
         hosts.length ? null : h('div.empty', {}, 'Aucun hôte : lancez un scan de découverte.'),
       ),
+      h('div.cards', {}, hosts.length ? hosts.map(card) : h('div.empty', {}, 'Aucun hôte : lancez un scan de découverte.')),
     );
   }
 

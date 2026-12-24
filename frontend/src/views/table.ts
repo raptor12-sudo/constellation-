@@ -128,20 +128,73 @@ function renderDocker(root: HTMLElement, onOpen: (id: string) => void): void {
     .sort((a, b) => (multi ? dockerHostName(a).localeCompare(dockerHostName(b)) : 0) || project(a).localeCompare(project(b)) || deviceName(a).localeCompare(deviceName(b)));
   const running = all.filter(isOnline).length;
   const updates = all.filter((d) => d.update?.status === 'available').length;
+  const mobileCards: HTMLElement[] = [];
   const body = h(
     'tbody',
     {},
     shown.map((d) => {
       const l = linksOf(d);
       const ports = portLinks(d, dockerHostAddress(snap, d));
-      const name = l.link
-        ? h('a', { href: l.link, target: '_blank', rel: 'noopener noreferrer', onclick: stop, title: l.link }, deviceName(d))
-        : deviceName(d);
+      const name = (): HTMLElement | string =>
+        l.link
+          ? h('a', { href: l.link, target: '_blank', rel: 'noopener noreferrer', onclick: stop, title: l.link }, deviceName(d))
+          : deviceName(d);
+      const tags = (): HTMLElement[] =>
+        (l.tags ?? []).map((t) => h('button.tag', { title: `Filtrer sur « ${t} »`, onclick: (e: Event) => (stop(e), searchFor(t)) }, t));
       const link = (url: string, label: string): HTMLElement =>
         h('a.access-link', { href: url, target: '_blank', rel: 'noopener noreferrer', title: url, onclick: stop }, icon(ExternalLink), h('span', {}, label));
+      const portLinksEl = (): HTMLElement | null =>
+        ports.length
+          ? h('div.cell-links', {}, ...ports.map((p) => (p.url ? link(p.url, p.label) : h('span.access-link.static', { title: p.title }, h('span', {}, p.label)))))
+          : null;
+      const traefikEl = (): HTMLElement | null =>
+        l.traefik?.length ? h('div.cell-links', {}, ...l.traefik.map((u) => link(u, u.replace(/^https?:\/\//, '')))) : null;
+      const open = (): void => onOpen(d.id);
+      mobileCards.push(
+        h(
+          'div.row-card.card',
+          {
+            tabindex: 0,
+            role: 'button',
+            onclick: open,
+            onkeydown: ((e: KeyboardEvent) => e.key === 'Enter' && e.target === e.currentTarget && open()) as EventListener,
+          },
+          h(
+            'div.cell-name',
+            {},
+            deviceIcon(d),
+            h(
+              'div',
+              { style: 'min-width:0;flex:1' },
+              h('div.t', {}, name()),
+              l.tags?.length ? h('div.tags', { style: 'margin-top:2px' }, ...tags()) : null,
+            ),
+            statusBadge(d),
+          ),
+          h(
+            'div.meta',
+            {},
+            multi ? h('span', {}, `Hôte : ${dockerHostName(d)}`) : null,
+            h('span', {}, `Projet : ${project(d) || '—'}`),
+            h('span', {}, 'Image : ', imageCell(d.image), d.update?.status === 'available' || d.update?.status === 'error' ? updateBadge(d) : null),
+          ),
+          ports.length ? h('div', {}, h('div.hint', { style: 'margin:0 0 2px' }, 'Ports publiés'), portLinksEl()) : null,
+          l.traefik?.length ? h('div', {}, h('div.hint', { style: 'margin:0 0 2px' }, 'Traefik'), traefikEl()) : null,
+          h(
+            'div',
+            { style: 'display:flex;justify-content:flex-end' },
+            h(
+              'button.btn.btn-sm',
+              { 'aria-label': `Journaux de ${deviceName(d)}`, title: 'Journaux en direct', onclick: (e: Event) => (stop(e), openContainerLogs(d)) },
+              icon(ScrollText),
+              'Journaux',
+            ),
+          ),
+        ),
+      );
       return h(
         'tr',
-        { class: isOnline(d) ? '' : 'off', tabindex: 0, onclick: () => onOpen(d.id), onkeydown: ((e: KeyboardEvent) => e.key === 'Enter' && onOpen(d.id)) as EventListener },
+        { class: isOnline(d) ? '' : 'off', tabindex: 0, onclick: open, onkeydown: ((e: KeyboardEvent) => e.key === 'Enter' && e.target === e.currentTarget && open()) as EventListener },
         h(
           'td',
           {},
@@ -152,10 +205,8 @@ function renderDocker(root: HTMLElement, onOpen: (id: string) => void): void {
             h(
               'div',
               {},
-              h('div.t', {}, name),
-              l.tags?.length
-                ? h('div.tags', { style: 'margin-top:2px' }, ...l.tags.map((t) => h('button.tag', { title: `Filtrer sur « ${t} »`, onclick: (e: Event) => (stop(e), searchFor(t)) }, t)))
-                : null,
+              h('div.t', {}, name()),
+              l.tags?.length ? h('div.tags', { style: 'margin-top:2px' }, ...tags()) : null,
             ),
           ),
         ),
@@ -163,8 +214,8 @@ function renderDocker(root: HTMLElement, onOpen: (id: string) => void): void {
         h('td', {}, project(d) || '—'),
         h('td', {}, h('div.cell-image', {}, imageCell(d.image), d.update?.status === 'available' || d.update?.status === 'error' ? updateBadge(d) : null)),
         h('td', {}, statusBadge(d)),
-        h('td', {}, ports.length ? h('div.cell-links', {}, ...ports.map((p) => (p.url ? link(p.url, p.label) : h('span.access-link.static', { title: p.title }, h('span', {}, p.label))))) : '—'),
-        h('td', {}, l.traefik?.length ? h('div.cell-links', {}, ...l.traefik.map((u) => link(u, u.replace(/^https?:\/\//, '')))) : '—'),
+        h('td', {}, portLinksEl() ?? '—'),
+        h('td', {}, traefikEl() ?? '—'),
         h(
           'td',
           {},
@@ -196,6 +247,7 @@ function renderDocker(root: HTMLElement, onOpen: (id: string) => void): void {
       ),
       empty,
     ),
+    h('div.cards', {}, mobileCards, empty ? empty.cloneNode(true) : null),
   );
 }
 
@@ -499,7 +551,7 @@ export function renderTable(root: HTMLElement, onOpen: (id: string) => void): vo
         h('td.mono', {}, '—'),
         h('td', {}, h('span.ellipsis', { title: images }, images || '—')),
         h('td', {}, netNames.length ? h('span.badge.info', { title: netNames.join(', ') }, netNames.length > 1 ? `${netNames[0]} +${netNames.length - 1}` : netNames[0]) : '—'),
-        h('td', {}, ports ? h('span.badge.accent', {}, String(ports)) : h('span', { style: 'color:var(--color-text-faint)' }, '0')),
+        h('td', {}, ports ? h('span.badge.accent', {}, String(ports)) : h('span', { style: 'color:var(--color-text-muted)' }, '0')),
         h('td', {}, '—'),
         h('td', { title: new Date(seen * 1000).toLocaleString('fr-FR') }, timeAgo(seen)),
       ),
@@ -527,7 +579,7 @@ export function renderTable(root: HTMLElement, onOpen: (id: string) => void): vo
     body.append(
       h(
         'tr',
-        { class: [off ? 'off' : '', r.child ? 'child' : '', state.selected === d.id ? 'selected' : ''].join(' '), tabindex: 0, onclick: open, onkeydown: ((e: KeyboardEvent) => e.key === 'Enter' && open()) as EventListener },
+        { class: [off ? 'off' : '', r.child ? 'child' : '', state.selected === d.id ? 'selected' : ''].join(' '), tabindex: 0, onclick: open, onkeydown: ((e: KeyboardEvent) => e.key === 'Enter' && e.target === e.currentTarget && open()) as EventListener },
         h('td', {}, statusBadge(d)),
         h('td', {}, h('div.cell-name', {}, deviceIcon(d), h('div', {}, h('div.t', {}, deviceName(d)), d.hostname && d.hostname !== deviceName(d) ? h('div.s', {}, d.hostname) : null))),
         h('td', {}, typeLabel(d)),
@@ -535,7 +587,7 @@ export function renderTable(root: HTMLElement, onOpen: (id: string) => void): vo
         h('td.mono', {}, i?.mac ?? '—'),
         h('td', {}, h('span.ellipsis', { title: i ? ifaceVendor(d, i) : '' }, (i ? ifaceVendor(d, i) : d.vendor ?? d.image) || '—')),
         h('td', {}, i ? h(`span.badge${net?.kind === 'docker' ? '.info' : ''}`, {}, netLabel(net, i.network_id)) : '—'),
-        h('td', { title: portsTitle || 'Aucun port connu' }, d.ports.length ? h('span.badge.accent', {}, String(d.ports.length)) : h('span', { style: 'color:var(--color-text-faint)' }, '0')),
+        h('td', { title: portsTitle || 'Aucun port connu' }, d.ports.length ? h('span.badge.accent', {}, String(d.ports.length)) : h('span', { style: 'color:var(--color-text-muted)' }, '0')),
         h('td', {}, h('span.ellipsis', { title: d.os ?? '' }, d.os ?? '—')),
         h('td', { title: new Date((i?.last_seen ?? d.last_seen) * 1000).toLocaleString('fr-FR') }, timeAgo(i?.last_seen ?? d.last_seen)),
       ),
