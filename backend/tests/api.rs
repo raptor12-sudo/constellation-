@@ -95,6 +95,19 @@ async fn health_is_public() {
 }
 
 #[tokio::test]
+async fn every_answer_has_the_security_headers() {
+    for uri in ["/", "/api/health", "/api/nothing"] {
+        let req = Request::builder().uri(uri).body(Body::empty()).unwrap();
+        let res = app().oneshot(req).await.unwrap();
+        let h = res.headers();
+        let csp = h["content-security-policy"].to_str().unwrap();
+        assert!(csp.contains("default-src 'self'") && csp.contains("frame-ancestors 'none'"));
+        assert_eq!(h["x-content-type-options"], "nosniff");
+        assert_eq!(h["referrer-policy"], "same-origin");
+    }
+}
+
+#[tokio::test]
 async fn demo_full_scan_populates_state() {
     let app = app();
     let (st, v) = call(

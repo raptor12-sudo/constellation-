@@ -14,6 +14,7 @@ use axum::{
     middleware::Next,
     response::{AppendHeaders, IntoResponse, Response},
 };
+use ipnet::IpNet;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -39,10 +40,34 @@ pub struct User {
     pub session: Option<String>,
 }
 
-fn client_ip(client: Client) -> IpAddr {
-    client
-        .map(|Extension(ConnectInfo(a))| a.ip())
-        .unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED))
+/// Who to count failures for. `X-Forwarded-For` is only believed from a trusted proxy, and read
+/// from its end: each proxy appends the address it saw, what comes before is the client's word.
+fn client_ip(st: &AppState, client: Client, headers: &HeaderMap) -> IpAddr {
+    let peer = client.map_or(
+        IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+        |Extension(ConnectInfo(a))| a.ip(),
+    );
+    forwarded_ip(peer, headers, &st.cfg.trusted_proxies)
+}
+
+fn forwarded_ip(peer: IpAddr, headers: &HeaderMap, trusted: &[IpNet]) -> IpAddr {
+    let is_trusted = |ip: IpAddr| trusted.iter().any(|n| n.contains(&ip));
+    let mut ip = peer.to_canonical();
+    let hops = headers
+        .get_all("x-forwarded-for")
+        .iter()
+        .rev()
+        .flat_map(|v| v.to_str().unwrap_or_default().rsplit(','));
+    for hop in hops {
+        let Ok(before) = hop.trim().parse::<IpAddr>() else {
+            break;
+        };
+        if !is_trusted(ip) {
+            break;
+        }
+        ip = before.to_canonical();
+    }
+    ip
 }
 
 fn cookie(headers: &HeaderMap, value: &str, max_age: i64) -> String {
@@ -151,7 +176,7 @@ async fn try_login(
     if !st.auth.enabled() {
         return Err(AppError::BadRequest("authentification désactivée".into()));
     }
-    let ip = client_ip(client);
+    let ip = client_ip(&st, client, &headers);
     let gate = st.auth.gate.lock().await;
     if st.auth.is_blocked(ip, Instant::now()) {
         return Err(AppError::TooManyRequests);
@@ -247,7 +272,7 @@ async fn try_setup(
     if !st.auth.enabled() || !known_host(&st, &headers).await? {
         return Err(AppError::Unauthorized);
     }
-    let ip = client_ip(client);
+    let ip = client_ip(&st, client, &headers);
     let gate = st.auth.gate.lock().await;
     if st.auth.is_blocked(ip, Instant::now()) {
         return Err(AppError::TooManyRequests);
@@ -344,7 +369,7 @@ async fn try_change_password(
     body: PasswordBody,
 ) -> AppResult<Response> {
     auth::check_new_password(&body.new).map_err(|m| AppError::BadRequest(m.into()))?;
-    let ip = client_ip(client);
+    let ip = client_ip(&st, client, &headers);
     let gate = st.auth.gate.lock().await;
     if st.auth.is_blocked(ip, Instant::now()) {
         return Err(AppError::TooManyRequests);
@@ -448,4 +473,43 @@ pub async fn require_auth(
     };
     req.extensions_mut().insert(user);
     Ok(next.run(req).await)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn forwarded_address_only_from_a_trusted_proxy() {
+        let trusted: Vec<IpNet> = ["127.0.0.1/32", "10.0.0.0/24", "::1/128"]
+            .iter()
+            .map(|n| n.parse().unwrap())
+            .collect();
+        let ip = |peer: &str, xff: &[&str]| {
+            let mut h = HeaderMap::new();
+            for v in xff {
+                h.append("x-forwarded-for", v.parse().unwrap());
+            }
+            forwarded_ip(peer.parse().unwrap(), &h, &trusted).to_string()
+        };
+        // Directly connected: the header is the client's invention.
+        assert_eq!(ip("192.168.1.9", &["1.1.1.1"]), "192.168.1.9");
+        assert_eq!(ip("127.0.0.1", &["192.168.1.9"]), "192.168.1.9");
+        assert_eq!(
+            ip("::ffff:127.0.0.1", &["::ffff:192.168.1.9"]),
+            "192.168.1.9"
+        );
+        assert_eq!(ip("::1", &["2001:db8::1"]), "2001:db8::1");
+        // What the client sent itself comes first and is ignored.
+        assert_eq!(ip("127.0.0.1", &["1.1.1.1, 192.168.1.9"]), "192.168.1.9");
+        assert_eq!(ip("127.0.0.1", &["1.1.1.1", "192.168.1.9"]), "192.168.1.9");
+        // Two proxies in a row.
+        assert_eq!(
+            ip("127.0.0.1", &["1.1.1.1, 192.168.1.9, 10.0.0.2"]),
+            "192.168.1.9"
+        );
+        // Nothing usable: the proxy itself.
+        assert_eq!(ip("127.0.0.1", &[]), "127.0.0.1");
+        assert_eq!(ip("127.0.0.1", &["192.168.1.9, unknown"]), "127.0.0.1");
+    }
 }

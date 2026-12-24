@@ -3,7 +3,7 @@
 use std::{net::IpAddr, path::PathBuf};
 
 use anyhow::{Context, bail};
-use ipnet::Ipv4Net;
+use ipnet::{IpNet, Ipv4Net};
 use serde::{Deserialize, Serialize};
 
 /// Most numbered Docker hosts read (`DOCKER_HOST_1_URL` … `DOCKER_HOST_32_URL`).
@@ -68,6 +68,20 @@ impl DockerHost {
     }
 }
 
+/// Comma-separated addresses or CIDRs.
+fn networks(v: Option<String>, key: &str) -> anyhow::Result<Vec<IpNet>> {
+    v.unwrap_or_default()
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| {
+            s.parse::<IpNet>()
+                .or_else(|_| s.parse::<IpAddr>().map(IpNet::from))
+                .map_err(|_| anyhow::anyhow!("invalid value for {key}: {s:?}"))
+        })
+        .collect()
+}
+
 fn docker_hosts(get: &impl Fn(&str) -> Option<String>) -> anyhow::Result<Vec<DockerHost>> {
     let clean = |v: Option<String>| v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
     let mut hosts = Vec::new();
@@ -125,6 +139,8 @@ pub struct Config {
     pub auth_password: Option<String>,
     pub auth_password_hash: Option<String>,
     pub auth_ttl_seconds: u64,
+    /// Reverse proxies whose `X-Forwarded-For` is believed (`TRUSTED_PROXIES`, none by default).
+    pub trusted_proxies: Vec<IpNet>,
     pub exclude_ifaces: Vec<String>,
     pub min_auto_prefix: u8,
     pub deep_args: Option<Vec<String>>,
@@ -255,6 +271,7 @@ impl Config {
             auth_password: get("AUTH_PASSWORD"),
             auth_password_hash: get("AUTH_PASSWORD_HASH"),
             auth_ttl_seconds: num(get("AUTH_TTL_SECONDS"), "AUTH_TTL_SECONDS", 86_400)?,
+            trusted_proxies: networks(get("TRUSTED_PROXIES"), "TRUSTED_PROXIES")?,
             exclude_ifaces: get("EXCLUDE_IFACES")
                 .unwrap_or_else(|| "lo,docker,br-,veth,virbr,tailscale,wt,wg,zt".into())
                 .split(',')
@@ -458,6 +475,15 @@ mod tests {
         assert!(parse_subnet("10.1.0.0/15").is_err());
         assert!(parse_subnet("10.1.0.0/16").is_ok());
         assert!(parse_subnet("10.1.0.0/24; rm -rf /").is_err());
+    }
+
+    #[test]
+    fn trusted_proxies_are_addresses_or_networks() {
+        assert!(cfg(&[]).unwrap().trusted_proxies.is_empty());
+        let c = cfg(&[("TRUSTED_PROXIES", "127.0.0.1, 10.0.0.0/24,::1")]).unwrap();
+        let all: Vec<String> = c.trusted_proxies.iter().map(|n| n.to_string()).collect();
+        assert_eq!(all, ["127.0.0.1/32", "10.0.0.0/24", "::1/128"]);
+        assert!(cfg(&[("TRUSTED_PROXIES", "proxy.lan")]).is_err());
     }
 
     #[test]
