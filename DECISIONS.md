@@ -666,8 +666,9 @@ outbound call.
   needs a certain link, a parent that is down or cut with nothing answering behind it, and a device that stopped within three
   scans of it. Anything else is *absent*. A supposed link is dashed and never used to deduce a cut.
 - **Unknown connections** go to a dashed zone per subnet, so the map is useful without a controller.
-- **Known limit**: Omada only lists connected clients and `apply_l2` clears the others, so with a
-  real controller a client that drops becomes absent in the zone, not cut. Keeping the last known
-  link of an offline device needs a backend change.
+- **Last known link**: Omada only lists connected clients, so `apply_l2` keeps the link of a device that
+  is neither listed nor answering, marked `stale`. It is cleared when the device answers without being
+  listed (it may have moved) and replaced when it is listed again. Equipment the controller reports
+  as disconnected keeps its uplink the same way.
 - **Tabs replace the sidebar** on every page, to give the map the full width.
 - **IBM Plex Sans and Mono** (OFL-1.1, embedded) replace Inter and JetBrains Mono.

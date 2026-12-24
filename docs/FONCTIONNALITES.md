@@ -404,8 +404,9 @@ jamais déduit d'un lien supposé.
 - **Docker** s'affiche avec l'interrupteur au-dessus de la carte ; les conteneurs sont rattachés à la
   machine qui les fait tourner.
 
-**Limite actuelle** : Omada ne liste que les appareils connectés. Un appareil qui se déconnecte perd
-donc son branchement : il passe dans la zone « branchement inconnu », « absent » au lieu de « coupé ».
+Omada ne liste que les appareils connectés. Quand un appareil disparaît, Constellation garde donc son
+**dernier branchement connu** et le signale comme tel. Il est « coupé » si son point d'accès ou son
+switch s'est arrêté en même temps que lui, « absent » s'il est simplement parti.
 
 ### Ce que vous pouvez faire
 

@@ -324,20 +324,54 @@ fn short_hostname(h: &str) -> &str {
 }
 
 /// Stores each controller record in `meta.l2` of the host with that MAC (uplink, port, SSID,
-/// signal…); hosts the controller no longer lists lose theirs.
+/// signal…). A host the controller still lists gets its new record, except a silent device that
+/// lost its uplink (disconnected AP): it keeps the old uplink, marked `stale`. A host the
+/// controller no longer lists loses its record if it still answers; if it is silent too, its last
+/// known connection is kept, marked `stale` and offline.
 fn apply_l2(tx: &Transaction, l2: &[crate::scan::omada::L2Info]) -> rusqlite::Result<()> {
     let by_id: HashMap<String, &crate::scan::omada::L2Info> =
         l2.iter().map(|e| (format!("mac:{}", e.mac), e)).collect();
-    let rows: Vec<(String, String)> = tx
-        .prepare("SELECT id, meta FROM devices WHERE kind = 'host' AND id != 'self'")?
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+    let rows: Vec<(String, String, bool)> = tx
+        .prepare(
+            "SELECT id, meta,
+               EXISTS (SELECT 1 FROM interfaces i WHERE i.device_id = devices.id AND i.status = 'online')
+             FROM devices WHERE kind = 'host' AND id != 'self'",
+        )?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
         .collect::<Result<_, _>>()?;
-    for (id, meta) in rows {
+    for (id, meta, answers) in rows {
         let mut m: Value = serde_json::from_str(&meta).unwrap_or_else(|_| json!({}));
         if !m.is_object() {
             m = json!({});
         }
-        let next = by_id.get(&id).and_then(|e| serde_json::to_value(e).ok());
+        let old_l2 = m.get("l2").cloned();
+        let mut next = by_id.get(&id).and_then(|e| serde_json::to_value(e).ok());
+        if let Some(Value::Object(obj)) = next.as_mut() {
+            let old = old_l2.as_ref().and_then(Value::as_object);
+            let lost_uplink = !answers
+                && obj.get("online") == Some(&Value::Bool(false))
+                && !obj.contains_key("uplink_mac")
+                && old.is_some_and(|o| o.contains_key("uplink_mac"));
+            if lost_uplink && let Some(old) = old {
+                for k in ["uplink_mac", "uplink_name", "uplink_port"] {
+                    if let Some(v) = old.get(k) {
+                        obj.insert(k.into(), v.clone());
+                    }
+                }
+                obj.insert("stale".into(), Value::Bool(true));
+            }
+        } else if !answers {
+            next = old_l2;
+            if let Some(Value::Object(obj)) = next.as_mut() {
+                obj.insert("stale".into(), Value::Bool(true));
+                obj.insert("online".into(), Value::Bool(false));
+                for k in ["signal", "rssi", "clients"] {
+                    obj.remove(k);
+                }
+            } else {
+                next = None;
+            }
+        }
         if m.get("l2") == next.as_ref() {
             continue;
         }
@@ -1780,6 +1814,93 @@ mod tests {
             dev(&c, "mac:aa:00:00:00:00:02").unwrap().meta["l2"]["role"],
             "switch"
         );
+    }
+
+    #[test]
+    fn last_connection_of_a_gone_device_is_kept_as_old() {
+        let mut c = db();
+        let l2 = |mac: &str,
+                  role: &str,
+                  online: bool,
+                  uplink_mac: Option<&str>,
+                  uplink_port: Option<&str>,
+                  signal: Option<i64>| crate::scan::omada::L2Info {
+            mac: mac.into(),
+            ip: None,
+            name: None,
+            role: role.into(),
+            model: None,
+            uplink_mac: uplink_mac.map(String::from),
+            uplink_name: None,
+            uplink_port: uplink_port.map(String::from),
+            ssid: None,
+            wireless: false,
+            signal,
+            rssi: None,
+            vlan: None,
+            clients: None,
+            online,
+            site: "Maison".into(),
+        };
+        let sw_mac = "aa:00:00:00:00:01";
+        let pc_mac = "aa:00:00:00:00:30";
+        let pc_id = format!("mac:{pc_mac}");
+        let sw_l2 = |online: bool, uplink: Option<&str>| {
+            l2(sw_mac, "switch", online, uplink, Some("5"), None)
+        };
+
+        // (1) Switch and client listed by the controller.
+        let mut fr = fast(vec![
+            obs("10.10.20.2", Some(sw_mac)),
+            obs("10.10.20.30", Some(pc_mac)),
+        ]);
+        fr.l2 = vec![
+            sw_l2(true, Some("aa:00:00:00:00:aa")),
+            l2(pc_mac, "client", true, Some(sw_mac), Some("3"), Some(70)),
+        ];
+        fr.l2_ok = true;
+        ingest_fast(&mut c, &fr, 1000, 7).unwrap();
+
+        // (2) The client is gone from both the hosts and the controller: its link is kept, old.
+        fr.hosts = vec![obs("10.10.20.2", Some(sw_mac))];
+        fr.l2 = vec![sw_l2(true, Some("aa:00:00:00:00:aa"))];
+        ingest_fast(&mut c, &fr, 1010, 7).unwrap();
+        let pc = dev(&c, &pc_id).unwrap();
+        let kept = &pc.meta["l2"];
+        assert_eq!(kept["stale"], true);
+        assert_eq!(kept["online"], false);
+        assert_eq!(kept["uplink_port"], "3");
+        assert!(kept.get("signal").is_none());
+
+        // (3) An identical scan leaves it unchanged.
+        ingest_fast(&mut c, &fr, 1020, 7).unwrap();
+        assert_eq!(dev(&c, &pc_id).unwrap().meta.get("l2"), Some(kept));
+
+        // (4) The client answers again without being listed: the link is cleared.
+        fr.hosts.push(obs("10.10.20.30", Some(pc_mac)));
+        ingest_fast(&mut c, &fr, 1030, 7).unwrap();
+        assert!(dev(&c, &pc_id).unwrap().meta.get("l2").is_none());
+
+        // (5) Listed again: the new link is current, not old.
+        fr.l2.push(l2(
+            pc_mac,
+            "client",
+            true,
+            Some(sw_mac),
+            Some("3"),
+            Some(70),
+        ));
+        ingest_fast(&mut c, &fr, 1040, 7).unwrap();
+        assert!(dev(&c, &pc_id).unwrap().meta["l2"].get("stale").is_none());
+
+        // (6) A silent switch listed without its uplink keeps the old one, marked old.
+        fr.hosts = vec![obs("10.10.20.30", Some(pc_mac))];
+        fr.l2 = vec![l2(sw_mac, "switch", false, None, None, None)];
+        ingest_fast(&mut c, &fr, 1050, 7).unwrap();
+        let sw = dev(&c, &format!("mac:{sw_mac}")).unwrap();
+        assert_eq!(sw.meta["l2"]["uplink_mac"], "aa:00:00:00:00:aa");
+        assert_eq!(sw.meta["l2"]["uplink_port"], "5");
+        assert_eq!(sw.meta["l2"]["stale"], true);
     }
 
     fn count(c: &Connection, sql: &str) -> i64 {

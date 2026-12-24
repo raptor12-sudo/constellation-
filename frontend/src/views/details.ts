@@ -100,7 +100,7 @@ function l2Section(l: Record<string, unknown>): HTMLElement {
       ['Rôle', role === 'switch' ? 'Switch' : role === 'ap' ? 'Point d’accès' : role === 'gateway' ? 'Passerelle' : null],
       ['Modèle', str('model')],
       ['Lien', l.wireless ? `Wi-Fi${str('ssid') ? ` · ${str('ssid')}` : ''}` : up ? 'Câble' : null],
-      ['Branché sur', up ? `${up}${str('uplink_port') ? ` · port ${str('uplink_port')}` : ''}` : null],
+      [l.stale === true ? 'Dernier branchement' : 'Branché sur', up ? `${up}${str('uplink_port') ? ` · port ${str('uplink_port')}` : ''}` : null],
       ['Signal', bars],
       ['RSSI', num('rssi') !== null ? `${num('rssi')} dBm` : null],
       ['VLAN', num('vlan') !== null ? String(num('vlan')) : null],

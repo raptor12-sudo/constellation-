@@ -118,7 +118,7 @@ export function createNetMap(onSelect: (id: string) => void): NetMapView {
 
   /** Ports in use, in order; free ones are unknown and not drawn. */
   function ports(kids: MapNode[]): HTMLElement | null {
-    const used = kids.filter((k) => k.link?.medium === 'cable' && k.link.port);
+    const used = kids.filter((k) => k.link?.medium === 'cable' && k.link.port && !(k.link.old && k.state === 'absent'));
     if (!used.length) return null;
     used.sort((a, b) => a.link!.port!.localeCompare(b.link!.port!, 'fr', { numeric: true }));
     return h(

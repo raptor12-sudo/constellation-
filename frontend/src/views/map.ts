@@ -115,7 +115,7 @@ export function createMapView(): HTMLElement {
   function plugged(id: string): string | null {
     const l = map?.nodes.get(id)?.link;
     const p = l?.certain ? map?.nodes.get(l.parent) : undefined;
-    return l && p ? [deviceName(p.device), linkText(l)].filter(Boolean).join(', ') : null;
+    return l && p ? [deviceName(p.device), linkText(l)].filter(Boolean).join(', ') + (l.old ? ' (dernier branchement connu)' : '') : null;
   }
 
   function renderPicked(): void {

@@ -13,6 +13,8 @@ export interface Link {
   signal?: number;
   /** Reported by equipment or by Docker. Otherwise a guess: drawn dashed, never used to deduce. */
   certain: boolean;
+  /** Last known connection of a device the controller no longer lists. */
+  old?: boolean;
 }
 
 export type NodeState = 'ok' | 'new' | 'down' | 'cut' | 'absent';
@@ -46,10 +48,11 @@ const omada: Source = (hosts) => {
   const byMac = new Map<string, string>();
   for (const d of hosts) for (const i of d.interfaces) if (i.mac) byMac.set(i.mac.toLowerCase(), d.id);
   return hosts.flatMap((d): Link[] => {
-    const l = d.meta?.l2 as { uplink_mac?: string; uplink_port?: string; wireless?: boolean; ssid?: string; signal?: number } | undefined;
+    const l = d.meta?.l2 as { uplink_mac?: string; uplink_port?: string; wireless?: boolean; ssid?: string; signal?: number; stale?: boolean } | undefined;
     const parent = byMac.get(l?.uplink_mac?.toLowerCase() ?? '');
     if (!l || !parent) return [];
-    return [l.wireless ? { child: d.id, parent, medium: 'wifi', ssid: l.ssid, signal: isOnline(d) ? l.signal : undefined, certain: true } : { child: d.id, parent, medium: 'cable', port: l.uplink_port, certain: true }];
+    const old = l.stale === true ? { old: true } : {};
+    return [l.wireless ? { child: d.id, parent, medium: 'wifi', ssid: l.ssid, signal: isOnline(d) ? l.signal : undefined, certain: true, ...old } : { child: d.id, parent, medium: 'cable', port: l.uplink_port, certain: true, ...old }];
   });
 };
 

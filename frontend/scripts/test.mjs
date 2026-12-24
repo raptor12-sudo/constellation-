@@ -74,6 +74,15 @@ try {
   assert.equal(net([gw, sw(off), ...chain]).nodes.get('tel').label, 'coupé, sw en panne');
   assert.deepEqual(states(net([gw, sw(off), host('pc', 30, { ...on(20), ...off })], { sw: 1 })), { gw: 'ok', sw: 'absent', pc: 'absent' });
 
+  // A device the controller no longer lists keeps its last link, marked old.
+  m = net([gw, sw(off), host('pc', 30, { ...on(20, { stale: true }), ...off })]);
+  assert.equal(m.nodes.get('pc').state, 'cut');
+  assert.equal(m.nodes.get('pc').link.old, true);
+  m = net([gw, sw(), host('gone', 30, { ...on(20, { stale: true }), ...off })]);
+  assert.equal(m.nodes.get('gone').state, 'absent');
+  m = net([gw, sw(off), host('old', 40, { ...on(20, { stale: true }), ...off, last_seen: 50 })]);
+  assert.equal(m.nodes.get('old').state, 'absent');
+
   // Without a controller: one zone under the gateway, and nothing is said to be cut.
   m = net([{ ...gw, ...off }, host('pc', 30, off), host('nas', 40, { category: 'nas', ...off })]);
   assert.deepEqual(states(m), { gw: 'down', pc: 'absent', nas: 'down' });
