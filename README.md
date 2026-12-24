@@ -471,89 +471,16 @@ de passe, l'interface affiche un bandeau d'avertissement permanent.
 
 ---
 
-## 📂 Structure du projet
+## 🧪 Essayer sans Raspberry Pi
 
-```
-constellation/
-├── backend/                 # Rust (edition 2024), un seul binaire
-│   ├── src/
-│   │   ├── api/             # routes axum : auth, state, scans, logs, settings, events
-│   │   ├── scan/            # nmap, parseur XML, planificateur, mode démo, Docker
-│   │   ├── store/           # schéma SQLite, ingestion, requêtes
-│   │   ├── auth.rs          # jetons HMAC, argon2, anti-force brute
-│   │   ├── classify.rs      # devine le type d'appareil
-│   │   └── config.rs        # variables d'environnement
-│   └── tests/               # tests d'intégration + fixtures XML nmap
-├── frontend/                # Vite + TypeScript, sans framework
-│   └── src/
-│       ├── graph/           # modèle de liens de la carte, icônes
-│       ├── views/           # barre du haut, tableau, fiche, journal, réglages…
-│       ├── styles/          # tokens.css (généré), composants, mise en page
-│       └── util/            # DOM, formats, thème
-├── deploy/pi/               # install.sh, update.sh, uninstall.sh, service systemd
-├── design/                  # tokens.json (source des couleurs) et captures
-├── docs/                    # guide utilisateur détaillé
-└── .github/workflows/       # CI et publication automatique
-```
-
----
-
-## 🧪 Développement
-
-**Mode démo** (aucun scan réel, ni nmap ni Docker nécessaires) :
+**Mode démo** : un réseau simulé, sans scan réel. Il faut Node.js 22 et Rust.
 
 ```bash
 cd frontend && npm ci && npm run build
+cd ../backend && DEMO=true DATA_DIR=./demo-data cargo run
 ```
 
-```bash
-cd backend && DEMO=true DATA_DIR=./demo-data cargo run
-```
-
-Puis ouvrez http://localhost:8080.
-
-**Interface avec rechargement à chaud** (le serveur Vite redirige `/api` vers le port 8080) :
-
-```bash
-cd frontend && npm run dev
-```
-
-→ http://localhost:5173
-
-**Vérifications avant un commit** :
-
-```bash
-cd backend && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
-```
-
-```bash
-cd frontend && npm run typecheck
-```
-
-**Compiler pour le Raspberry Pi** depuis un PC (binaire statique arm64) :
-
-```bash
-cargo zigbuild --release --target aarch64-unknown-linux-musl
-```
-
----
-
-## 🚀 CI/CD et publication
-
-Deux workflows GitHub Actions :
-
-- **`ci.yml`**, sur chaque pull request et appelé par `release.yml` pour les pushs sur `main` :
-  build du frontend, `cargo fmt`, `clippy`, les tests et l'image Docker.
-- **`release.yml`**, à chaque push sur `main` : lance d'abord les vérifications de `ci.yml` (rien
-  n'est publié si l'une d'elles échoue), puis lit la `version` de `backend/Cargo.toml`. Si la
-  release `v<version>` n'existe pas encore, il compile l'interface, puis les binaires **arm64**
-  et **x86_64** (statiques, musl), crée le tag et publie la release avec :
-  - `constellation-pi-arm64.tar.gz`
-  - `constellation-linux-amd64.tar.gz`
-  - `SHA256SUMS`
-
-👉 **Publier une version** : changer `version` dans `backend/Cargo.toml`, committer, pousser.
-Les Pi la récupèrent ensuite avec `sudo constellation-update`.
+Ouvrez ensuite <http://localhost:8080>.
 
 ---
 
@@ -714,19 +641,6 @@ curl -N "http://localhost:8080/api/events?token=$TOKEN"
 
 ---
 
-## 📌 Astuces de dev
-
-- `DEMO=true` suffit pour travailler sur l'interface : pas besoin de nmap ni d'un vrai réseau.
-- Les couleurs viennent de `design/tokens.json` ; `tokens.css` est **généré** au build, ne le
-  modifiez pas à la main.
-- La carte ne connaît que des liens (`frontend/src/graph/links.ts`) : une autre source qu'Omada
-  s'ajoute comme une fonction de `SOURCES`.
-- Raccourcis clavier : `/` ou `Ctrl K` pour chercher, flèches pour parcourir la carte, `Échap` pour fermer.
-- Sans les droits root, nmap ne voit ni les MAC ni le système : le service tourne en root
-  (c'est ce que fait le paquet Pi).
-
----
-
 ## 👨‍💻 Auteur
 
 Développé par [**raptor12-sudo**](https://github.com/raptor12-sudo).
@@ -736,24 +650,3 @@ Développé par [**raptor12-sudo**](https://github.com/raptor12-sudo).
 ## 📝 Licence
 
 Licence à préciser.
-
----
-
-## 📚 Documentation
-
-- 📖 [`docs/FONCTIONNALITES.md`](docs/FONCTIONNALITES.md) : le guide complet, expliqué simplement
-- 🏗️ [`docs/platform/`](docs/platform/README.md) : la spécification de la future plateforme de gestion réseau (audit, exigences, modèle de domaine, API, sécurité, feuille de route)
-- 📐 [`SPEC.md`](SPEC.md) : le cahier des charges
-- 🧭 [`DECISIONS.md`](DECISIONS.md) : les choix techniques et leurs raisons
-- 🤖 [`CLAUDE.md`](CLAUDE.md) : conventions et commandes du projet
-
----
-
-## 🤝 Contribuer
-
-Les idées, les retours et les pull requests sont les bienvenus !
-
-1. Forkez le dépôt et créez une branche.
-2. Gardez `cargo fmt`, `cargo clippy -D warnings`, `cargo test` et `npm run typecheck` au vert.
-3. Textes de l'interface en **français**, code et commentaires en **anglais**.
-4. Ouvrez une pull request en expliquant le *pourquoi* du changement.

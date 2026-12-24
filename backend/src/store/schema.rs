@@ -102,7 +102,7 @@ CREATE TABLE alerts (
 CREATE UNIQUE INDEX idx_alerts_live ON alerts(key) WHERE status != 'resolved';
 CREATE INDEX idx_alerts_ts ON alerts(last_ts);
 "#,
-    // v3 — observation engine (see docs/platform/NETWORK_INTELLIGENCE_PLAN.md).
+    // v3 — observation engine.
     // `mac_identities`: every MAC seen and the device it belongs to; `randomized` is the U/L bit
     // (second hex digit in 2,3,6,7,a,b,e,f). `arp_observations`: IP↔MAC bindings from any
     // collector, kept 7 days, input of the IP-conflict and gateway-spoofing rules.
