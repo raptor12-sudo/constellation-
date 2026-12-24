@@ -1,5 +1,5 @@
-import { LogOut, Plus, RotateCcw, Trash } from 'lucide';
-import { api, ApiError, setToken } from '../api';
+import { Plus, RotateCcw, Trash } from 'lucide';
+import { api, ApiError } from '../api';
 import type { FeatureFlags, ScanType, Settings, SettingsResponse } from '../types';
 import { setShowOffline, state } from '../state';
 import { h, icon } from '../util/dom';
@@ -7,6 +7,7 @@ import { toast } from './toast';
 import { pageHead } from './page-kit';
 import { createUpdateSection } from './update';
 import { createNotifySection } from './notify';
+import { createAccountSection, type AccountInfo } from './account';
 
 /** Mirrors backend Config::validate / parse_subnet: IPv4 CIDR, prefix between /16 and /32. */
 export function validateCidr(raw: string): string | null {
@@ -29,11 +30,6 @@ const SCANS: { key: ScanType; title: string; desc: string }[] = [
 
 const MAX_MIN = 7 * 24 * 60;
 
-export interface AccountInfo {
-  authEnabled: boolean;
-  user: string | null;
-}
-
 /** Settings page: account, features, subnets, schedule, deep scan, display. */
 export async function renderSettingsPage(root: HTMLElement, account: AccountInfo): Promise<void> {
   root.replaceChildren(h('div.page-loading', {}, 'Chargement des réglages…'));
@@ -48,6 +44,7 @@ export async function renderSettingsPage(root: HTMLElement, account: AccountInfo
   // Built once: it polls on its own while an update runs.
   const updateSec = createUpdateSection();
   const notifySec = createNotifySection();
+  const accountSec = createAccountSection(account);
   let draft: Settings = structuredClone(data);
   const errors = new Map<string, string>();
 
@@ -223,7 +220,7 @@ export async function renderSettingsPage(root: HTMLElement, account: AccountInfo
           'docker_actions',
           'Actions sur les conteneurs',
           'Boutons démarrer, arrêter, redémarrer et mettre à jour, avec confirmation.',
-          data.docker_actions_locked ? 'Définissez AUTH_PASSWORD pour pouvoir l’activer : sans mot de passe, n’importe qui sur le réseau pourrait arrêter vos services.' : '',
+          data.docker_actions_locked ? 'Indisponible sans mot de passe : sans mot de passe, n’importe qui sur le réseau pourrait arrêter vos services.' : '',
         ),
         feature('update_check', 'Vérifier les nouvelles versions', 'Une fois par jour, demande à github.com le numéro de la dernière version (aucune donnée envoyée). Sans cette option, la recherche ne se fait que sur demande.'),
         feature(
@@ -250,21 +247,6 @@ export async function renderSettingsPage(root: HTMLElement, account: AccountInfo
           h('label.switch', {}, offline, h('span')),
         ),
       ),
-    );
-    const accountRows = account.authEnabled
-      ? [
-          h('div.check-row', {}, h('div', {}, h('div', { style: 'font-weight:500;color:var(--color-text-strong)' }, account.user ? `Connecté : ${account.user}` : 'Connecté'), h('div.hint', { style: 'margin:0' }, 'Compte administrateur unique défini par AUTH_USERNAME et AUTH_PASSWORD (ou AUTH_PASSWORD_HASH). La session expire après AUTH_TTL_SECONDS.')),
-            h('button.btn.btn-sm', { onclick: () => (setToken(null), location.reload()) }, icon(LogOut), 'Se déconnecter')),
-        ]
-      : [
-          h('div.check-row', {}, h('div', {}, h('div', { style: 'font-weight:500;color:var(--color-status-warning)' }, 'Authentification désactivée'), h('div.hint', { style: 'margin:0' }, 'Toute personne qui atteint ce port voit l’inventaire. Définissez AUTH_PASSWORD (et AUTH_USERNAME, « admin » par défaut) dans l’environnement puis redémarrez.'))),
-        ];
-    const accountSec = h(
-      'section.field-group',
-      {},
-      h('h3', {}, 'Compte et accès'),
-      h('p', {}, 'Constellation a un seul compte, configuré par variables d’environnement : il n’y a pas encore de gestion de plusieurs utilisateurs ni de rôles.'),
-      h('div.card', {}, accountRows),
     );
     body.replaceChildren(updateSec, accountSec, notifySec, features, subnets, sched, deep, display);
     refreshValidity();

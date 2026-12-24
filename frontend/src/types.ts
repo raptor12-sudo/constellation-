@@ -351,3 +351,14 @@ export interface NotifyConfig {
 }
 
 export type NotifyKind = 'ntfy' | 'gotify' | 'webhook';
+
+/** An open sign-in, as listed in the settings. */
+export interface Session {
+  id: string;
+  created: number;
+  last_seen: number;
+  expires: number;
+  ip: string;
+  agent: string;
+  current: boolean;
+}

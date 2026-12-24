@@ -3,26 +3,26 @@ import './styles/tokens.css';
 import './styles/base.css';
 import './styles/layout.css';
 import './styles/components.css';
-import { api, getToken, setUnauthorizedHandler } from './api';
+import { api, setUnauthorizedHandler } from './api';
 import { startRouter } from './router';
 import { connect, reloadState } from './sse';
 import { h } from './util/dom';
-import { showLogin } from './views/login';
+import { showLogin, showSetup } from './views/login';
 import { mountShell } from './views/shell';
 import { initTheme } from './util/theme';
 
 async function boot(root: HTMLElement): Promise<void> {
-  let authEnabled = false;
+  let auth = { enabled: false, setup: false };
   try {
-    authEnabled = (await api.authConfig()).enabled;
+    auth = await api.authConfig();
   } catch {
     root.replaceChildren(h('main.login', {}, h('div.login-card.card', {}, h('p', {}, 'Serveur Constellation injoignable. Nouvel essai dans 5 s…'))));
     window.setTimeout(() => void boot(root), 5000);
     return;
   }
   let user: string | null = null;
-  if (authEnabled) {
-    if (!getToken()) await showLogin(root);
+  if (auth.enabled) {
+    if (auth.setup) await showSetup(root);
     try {
       user = (await api.me()).username;
     } catch {
@@ -31,12 +31,18 @@ async function boot(root: HTMLElement): Promise<void> {
     }
     setUnauthorizedHandler(() => location.reload());
   }
-  mountShell(root, { authEnabled, user });
+  mountShell(root, { authEnabled: auth.enabled, user });
   startRouter();
   await reloadState();
   void connect();
 }
 
 initTheme();
+// Versions up to 0.16 kept the session here, readable by any script.
+try {
+  localStorage.removeItem('constellation.token');
+} catch {
+  /* storage blocked: nothing was kept */
+}
 const root = document.querySelector<HTMLDivElement>('#app');
 if (root) void boot(root);

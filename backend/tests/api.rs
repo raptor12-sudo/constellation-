@@ -7,7 +7,14 @@ use axum::{
     body::{Body, to_bytes},
     http::{Request, StatusCode, header},
 };
-use constellation::{api, auth::Auth, build_state, config::Config, events::BusEvent, store::Store};
+use constellation::{
+    api::{self, AppState},
+    auth::{self, Auth},
+    build_state,
+    config::Config,
+    events::BusEvent,
+    store::Store,
+};
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
@@ -20,13 +27,19 @@ fn config(extra: &[(&str, &str)]) -> Config {
     Config::from_lookup(|k| m.get(k).cloned()).unwrap()
 }
 
-fn app_with(auth: Auth, pacing: Duration) -> Router {
+fn state_with(extra: &[(&str, &str)], store: &Store, pacing: Duration) -> AppState {
+    let cfg = config(extra);
+    let auth = Auth::from_config(&cfg, store).unwrap();
+    build_state(cfg, store.clone(), auth, pacing).unwrap()
+}
+
+fn app_with(pacing: Duration) -> Router {
     let store = Store::open_in_memory().unwrap();
-    api::router(build_state(config(&[]), store, auth, pacing).unwrap())
+    api::router(state_with(&[], &store, pacing))
 }
 
 fn app() -> Router {
-    app_with(Auth::disabled(), Duration::ZERO)
+    app_with(Duration::ZERO)
 }
 
 async fn call(
@@ -38,7 +51,7 @@ async fn call(
 ) -> (StatusCode, Value) {
     let mut req = Request::builder().method(method).uri(uri);
     if let Some(t) = token {
-        req = req.header(header::AUTHORIZATION, format!("Bearer {t}"));
+        req = req.header(header::COOKIE, format!("constellation_session={t}"));
     }
     let req = match body {
         Some(b) => req
@@ -205,7 +218,7 @@ async fn demo_full_scan_populates_state() {
 
 #[tokio::test]
 async fn concurrent_scan_of_same_type_conflicts() {
-    let app = app_with(Auth::disabled(), Duration::from_millis(300));
+    let app = app_with(Duration::from_millis(300));
     let (st, _) = call(
         &app,
         "POST",
@@ -436,136 +449,395 @@ async fn export_delete_and_logs() {
     assert_eq!(st, StatusCode::NOT_FOUND);
 }
 
+const PASSWORD: &str = "hunter42-hunter42";
+const PROTECTED: &[&str] = &[
+    "/api/state",
+    "/api/auth/me",
+    "/api/auth/sessions",
+    "/api/logs",
+    "/api/settings",
+    "/api/export",
+    "/api/events",
+];
+
+fn secured(store: &Store) -> Router {
+    api::router(state_with(
+        &[("AUTH_PASSWORD", PASSWORD)],
+        store,
+        Duration::ZERO,
+    ))
+}
+
+async fn send(
+    app: &Router,
+    method: &str,
+    uri: &str,
+    headers: &[(&str, &str)],
+    body: Value,
+) -> axum::response::Response {
+    let mut req = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header(header::CONTENT_TYPE, "application/json");
+    for (k, v) in headers {
+        req = req.header(*k, *v);
+    }
+    app.clone()
+        .oneshot(req.body(Body::from(body.to_string())).unwrap())
+        .await
+        .unwrap()
+}
+
+fn credentials(password: &str) -> Value {
+    json!({ "username": "admin", "password": password })
+}
+
+/// Value of the session cookie after a sign-in that must succeed.
+async fn sign_in(app: &Router, password: &str) -> String {
+    let res = send(app, "POST", "/api/auth/login", &[], credentials(password)).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let c = res.headers()[header::SET_COOKIE].to_str().unwrap();
+    let (name, rest) = c.split_once('=').unwrap();
+    assert_eq!(name, "constellation_session");
+    rest.split(';').next().unwrap().to_string()
+}
+
+async fn get_status(app: &Router, uri: &str, token: Option<&str>) -> StatusCode {
+    let mut req = Request::get(uri);
+    if let Some(t) = token {
+        req = req.header(header::COOKIE, format!("constellation_session={t}"));
+    }
+    let res = app
+        .clone()
+        .oneshot(req.body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    res.status()
+}
+
 #[tokio::test]
 async fn authentication_flow() {
-    let app = app_with(
-        Auth::with_plain_password(
-            "admin",
-            "hunter42",
-            b"test-secret-test-secret-test-sec",
-            3600,
-        ),
-        Duration::ZERO,
-    );
-
+    let store = Store::open_in_memory().unwrap();
+    let app = secured(&store);
     let (st, v) = call(&app, "GET", "/api/auth/config", None, None).await;
-    assert_eq!((st, v["enabled"].as_bool()), (StatusCode::OK, Some(true)));
     assert_eq!(
-        call(&app, "GET", "/api/health", None, None).await.0,
-        StatusCode::OK
+        (st, v),
+        (StatusCode::OK, json!({ "enabled": true, "setup": false }))
     );
-    for uri in [
-        "/api/state",
-        "/api/auth/me",
-        "/api/logs",
-        "/api/settings",
-        "/api/export",
-        "/api/events",
-    ] {
-        assert_eq!(
-            call(&app, "GET", uri, None, None).await.0,
-            StatusCode::UNAUTHORIZED,
-            "{uri}"
-        );
+    assert_eq!(get_status(&app, "/api/health", None).await, StatusCode::OK);
+    for uri in PROTECTED {
+        for token in [None, Some("forged")] {
+            assert_eq!(
+                get_status(&app, uri, token).await,
+                StatusCode::UNAUTHORIZED,
+                "{uri}"
+            );
+        }
     }
-    assert_eq!(
-        call(&app, "GET", "/api/state", None, Some("forged.token"))
-            .await
-            .0,
-        StatusCode::UNAUTHORIZED
-    );
-
-    let (st, _) = call(
-        &app,
-        "POST",
-        "/api/auth/login",
-        Some(json!({ "username": "admin", "password": "nope" })),
-        None,
-    )
-    .await;
+    let bad = credentials("nope");
+    let (st, _) = call(&app, "POST", "/api/auth/login", Some(bad), None).await;
     assert_eq!(st, StatusCode::UNAUTHORIZED);
-    let (st, v) = call(
-        &app,
-        "POST",
-        "/api/auth/login",
-        Some(json!({ "username": "admin", "password": "hunter42" })),
-        None,
-    )
-    .await;
-    assert_eq!(st, StatusCode::OK);
-    let token = v["token"].as_str().unwrap().to_string();
-    assert!(v["expires_at"].as_i64().unwrap() > 0);
 
+    let token = sign_in(&app, PASSWORD).await;
     let (st, me) = call(&app, "GET", "/api/auth/me", None, Some(&token)).await;
     assert_eq!(
         (st, me["username"].as_str()),
         (StatusCode::OK, Some("admin"))
     );
-    assert_eq!(
-        call(&app, "GET", "/api/state", None, Some(&token)).await.0,
-        StatusCode::OK
-    );
+    for uri in PROTECTED {
+        assert_eq!(
+            get_status(&app, uri, Some(&token)).await,
+            StatusCode::OK,
+            "{uri}"
+        );
+    }
 
-    // The query-string token is only accepted by the SSE endpoint.
+    // Only the cookie counts: neither the URL nor the Authorization header.
+    let uri = format!("/api/events?token={token}");
+    assert_eq!(get_status(&app, &uri, None).await, StatusCode::UNAUTHORIZED);
+    let bearer = format!("Bearer {token}");
+    let res = send(
+        &app,
+        "GET",
+        "/api/state",
+        &[("authorization", &bearer)],
+        json!(null),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+
+    // No secret comes out, nor is the cookie value stored.
+    let hash = store
+        .with(|c| constellation::store::auth::password(c))
+        .unwrap()
+        .unwrap()
+        .hash;
+    let session_hash = auth::token_hash(&token);
+    for uri in [
+        "/api/auth/sessions",
+        "/api/logs",
+        "/api/settings",
+        "/api/state",
+    ] {
+        let (_, v) = call(&app, "GET", uri, None, Some(&token)).await;
+        let text = v.to_string();
+        for secret in [PASSWORD, &token, &hash, &session_hash] {
+            assert!(!text.contains(secret), "{uri}");
+        }
+    }
+    let stored: String = store
+        .with(|c| Ok(c.query_row("SELECT group_concat(value) FROM settings", [], |r| r.get(0))?))
+        .unwrap();
+    assert!(!stored.contains(&token) && !stored.contains(PASSWORD));
+
+    let (st, _) = call(&app, "POST", "/api/auth/logout", None, Some(&token)).await;
+    assert_eq!(st, StatusCode::NO_CONTENT);
     assert_eq!(
-        call(
-            &app,
-            "GET",
-            &format!("/api/state?token={token}"),
-            None,
-            None
-        )
-        .await
-        .0,
+        get_status(&app, "/api/state", Some(&token)).await,
         StatusCode::UNAUTHORIZED
     );
-    let res = app
-        .clone()
-        .oneshot(
-            Request::get(format!("/api/events?token={token}"))
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
+}
+
+#[tokio::test]
+async fn session_cookie_attributes_and_lifetime() {
+    let app = secured(&Store::open_in_memory().unwrap());
+    for (origin, host, remember, name, max_age, secure) in [
+        (
+            "http://pi:8080",
+            "pi:8080",
+            false,
+            "constellation_session",
+            86_400,
+            false,
+        ),
+        (
+            "https://pi.lan",
+            "pi.lan",
+            true,
+            "__Host-constellation_session",
+            30 * 86_400,
+            true,
+        ),
+    ] {
+        let mut body = credentials(PASSWORD);
+        body["remember"] = json!(remember);
+        let h = [("origin", origin), ("host", host)];
+        let res = send(&app, "POST", "/api/auth/login", &h, body).await;
+        assert_eq!(res.status(), StatusCode::OK);
+        let c = res.headers()[header::SET_COOKIE]
+            .to_str()
+            .unwrap()
+            .to_string();
+        assert!(c.starts_with(&format!("{name}=")), "{c}");
+        for part in ["; HttpOnly", "; SameSite=Strict", "; Path=/"] {
+            assert!(c.contains(part), "{c}");
+        }
+        assert!(c.contains(&format!("; Max-Age={max_age}")), "{c}");
+        assert_eq!(c.contains("; Secure"), secure, "{c}");
+        let pair = c.split(';').next().unwrap();
+        let res = send(&app, "GET", "/api/state", &[("cookie", pair)], json!(null)).await;
+        assert_eq!(res.status(), StatusCode::OK);
+    }
+}
+
+#[tokio::test]
+async fn closing_a_session_cuts_its_stream() {
+    use futures_util::StreamExt;
+    let app = secured(&Store::open_in_memory().unwrap());
+    let (mine, other) = (sign_in(&app, PASSWORD).await, sign_in(&app, PASSWORD).await);
+    let cookie = format!("constellation_session={other}");
+    let res = send(
+        &app,
+        "GET",
+        "/api/events",
+        &[("cookie", &cookie)],
+        json!(null),
+    )
+    .await;
+    let mut body = res.into_body().into_data_stream();
+    assert!(body.next().await.is_some());
+
+    let (_, list) = call(&app, "GET", "/api/auth/sessions", None, Some(&mine)).await;
+    let list = list.as_array().unwrap();
+    assert_eq!(list.len(), 2);
+    let id = list.iter().find(|s| s["current"] == false).unwrap()["id"]
+        .as_str()
         .unwrap();
+    let uri = format!("/api/auth/sessions/{id}");
+    let (st, _) = call(&app, "DELETE", &uri, None, Some(&mine)).await;
+    assert_eq!(st, StatusCode::NO_CONTENT);
+    let (st, _) = call(&app, "DELETE", &uri, None, Some(&mine)).await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+
+    let end = async { while body.next().await.is_some() {} };
+    tokio::time::timeout(Duration::from_secs(3), end)
+        .await
+        .expect("the stream stays open");
+    assert_eq!(
+        get_status(&app, "/api/state", Some(&other)).await,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        get_status(&app, "/api/state", Some(&mine)).await,
+        StatusCode::OK
+    );
+}
+
+#[tokio::test]
+async fn changing_the_password_closes_every_session() {
+    let app = secured(&Store::open_in_memory().unwrap());
+    let (a, b) = (sign_in(&app, PASSWORD).await, sign_in(&app, PASSWORD).await);
+    let change = |current: &str, new: &str| json!({ "current": current, "new": new });
+    let uri = "/api/auth/password";
+    let new = "a-brand-new-password";
+    let (st, _) = call(&app, "POST", uri, Some(change(PASSWORD, "short")), Some(&a)).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let (st, _) = call(&app, "POST", uri, Some(change("wrong", new)), Some(&a)).await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    let (st, _) = call(&app, "POST", uri, Some(change(PASSWORD, new)), Some(&a)).await;
+    assert_eq!(st, StatusCode::NO_CONTENT);
+    for t in [&a, &b] {
+        assert_eq!(
+            get_status(&app, "/api/state", Some(t)).await,
+            StatusCode::UNAUTHORIZED
+        );
+    }
+    let old = Some(credentials(PASSWORD));
+    let (st, _) = call(&app, "POST", "/api/auth/login", old, None).await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+    let c = sign_in(&app, new).await;
+    // Wrong current passwords count towards the lockout.
+    for i in 0..5 {
+        let (st, _) = call(&app, "POST", uri, Some(change("wrong", new)), Some(&c)).await;
+        assert_eq!(st == StatusCode::TOO_MANY_REQUESTS, i == 4);
+    }
+}
+
+#[tokio::test]
+async fn requests_from_other_sites_are_refused() {
+    let app = secured(&Store::open_in_memory().unwrap());
+    let cookie = format!("constellation_session={}", sign_in(&app, PASSWORD).await);
+    for (method, uri) in [
+        ("POST", "/api/auth/login"),
+        ("POST", "/api/auth/setup"),
+        ("POST", "/api/auth/logout"),
+        ("POST", "/api/auth/password"),
+        ("DELETE", "/api/auth/sessions/x"),
+        ("POST", "/api/scans"),
+        ("PUT", "/api/settings"),
+        ("DELETE", "/api/devices/x"),
+        ("POST", "/api/system/update/apply"),
+        ("POST", "/api/images/check"),
+    ] {
+        for from in [
+            ("origin", "http://evil.example"),
+            ("sec-fetch-site", "cross-site"),
+        ] {
+            let h = [("host", "pi:8080"), ("cookie", cookie.as_str()), from];
+            let res = send(&app, method, uri, &h, credentials(PASSWORD)).await;
+            assert_eq!(res.status(), StatusCode::FORBIDDEN, "{method} {uri}");
+        }
+    }
+    let h = [("host", "pi:8080"), ("cookie", cookie.as_str())];
+    let res = send(&app, "GET", "/api/state", &h, json!(null)).await;
+    assert_eq!(res.status(), StatusCode::OK, "still signed in");
+}
+
+#[tokio::test]
+async fn unknown_host_names_give_nothing_before_a_sign_in() {
+    let app = secured(&Store::open_in_memory().unwrap());
+    let cookie = format!("constellation_session={}", sign_in(&app, PASSWORD).await);
+    let h = [("host", "net.example.org"), ("cookie", cookie.as_str())];
+    let res = send(&app, "GET", "/api/state", &h, json!(null)).await;
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+    let res = send(&app, "POST", "/api/auth/login", &h, credentials(PASSWORD)).await;
     assert_eq!(res.status(), StatusCode::OK);
-    assert_eq!(res.headers()[header::CONTENT_TYPE], "text/event-stream");
+    let res = send(&app, "GET", "/api/state", &h, json!(null)).await;
+    assert_eq!(res.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn first_start_asks_for_the_code_and_a_password() {
+    let store = Store::open_in_memory().unwrap();
+    let state = state_with(&[("DEMO", "false")], &store, Duration::ZERO);
+    let code = state.auth.setup_code().unwrap().to_string();
+    let app = api::router(state);
+
+    let (_, v) = call(&app, "GET", "/api/auth/config", None, None).await;
+    assert_eq!(v["setup"], true);
+    for uri in PROTECTED {
+        assert_eq!(
+            get_status(&app, uri, None).await,
+            StatusCode::UNAUTHORIZED,
+            "{uri}"
+        );
+    }
+    let (st, _) = call(&app, "POST", "/api/auth/login", Some(credentials("")), None).await;
+    assert_eq!(st, StatusCode::CONFLICT);
+
+    let good = json!({ "code": code, "password": PASSWORD });
+    let h = [("host", "rebound.example.org")];
+    let res = send(&app, "GET", "/api/auth/config", &h, json!(null)).await;
+    let bytes = to_bytes(res.into_body(), 1 << 10).await.unwrap();
+    assert!(String::from_utf8_lossy(&bytes).contains("\"setup\":false"));
+    let res = send(&app, "POST", "/api/auth/setup", &h, good.clone()).await;
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+
+    let setup = |b: Value| call(&app, "POST", "/api/auth/setup", Some(b), None);
+    let bad = json!({ "code": "XXXX", "password": PASSWORD });
+    assert_eq!(setup(bad).await.0, StatusCode::FORBIDDEN);
+    let short = json!({ "code": code, "password": "short" });
+    assert_eq!(setup(short).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(setup(good.clone()).await.0, StatusCode::OK);
+    assert_eq!(setup(good).await.0, StatusCode::CONFLICT);
+    let token = sign_in(&app, PASSWORD).await;
+    assert_eq!(
+        get_status(&app, "/api/auth/me", Some(&token)).await,
+        StatusCode::OK
+    );
+}
+
+/// `constellation reset-password` opens the database of the running service from another process.
+#[tokio::test]
+async fn password_reset_while_the_service_runs() {
+    let dir = std::env::temp_dir().join(format!("constellation-reset-{}", std::process::id()));
+    let db = dir.join("constellation.db");
+    let app = secured(&Store::open(&db).unwrap());
+    let token = sign_in(&app, PASSWORD).await;
+    let other = Store::open(&db).unwrap();
+    assert!(auth::reset_password(&other, "short").is_err());
+    auth::reset_password(&other, "reset-from-terminal").unwrap();
+    assert_eq!(
+        get_status(&app, "/api/state", Some(&token)).await,
+        StatusCode::UNAUTHORIZED
+    );
+    let old = Some(credentials(PASSWORD));
+    let (st, _) = call(&app, "POST", "/api/auth/login", old, None).await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+    sign_in(&app, "reset-from-terminal").await;
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[tokio::test]
 async fn brute_force_is_rate_limited() {
-    let app = app_with(
-        Auth::with_plain_password(
-            "admin",
-            "hunter42",
-            b"test-secret-test-secret-test-sec",
-            3600,
-        ),
-        Duration::ZERO,
-    );
-    let bad = json!({ "username": "admin", "password": "x" });
-    for _ in 0..4 {
-        assert_eq!(
-            call(&app, "POST", "/api/auth/login", Some(bad.clone()), None)
-                .await
-                .0,
-            StatusCode::UNAUTHORIZED
-        );
-    }
-    assert_eq!(
-        call(&app, "POST", "/api/auth/login", Some(bad), None)
-            .await
-            .0,
-        StatusCode::TOO_MANY_REQUESTS
-    );
+    let app = secured(&Store::open_in_memory().unwrap());
+    // Sent together: the limit also holds for parallel guesses.
+    let guesses = (0..8).map(|_| {
+        let bad = Some(credentials("x"));
+        call(&app, "POST", "/api/auth/login", bad, None)
+    });
+    let statuses: Vec<StatusCode> = futures_util::future::join_all(guesses)
+        .await
+        .into_iter()
+        .map(|r| r.0)
+        .collect();
+    let refused = |s: StatusCode| statuses.iter().filter(|x| **x == s).count();
+    assert_eq!(refused(StatusCode::UNAUTHORIZED), 4);
+    assert_eq!(refused(StatusCode::TOO_MANY_REQUESTS), 4);
     // Even the right password is refused while locked out.
-    let good = json!({ "username": "admin", "password": "hunter42" });
-    assert_eq!(
-        call(&app, "POST", "/api/auth/login", Some(good), None)
-            .await
-            .0,
-        StatusCode::TOO_MANY_REQUESTS
-    );
+    let good = Some(credentials(PASSWORD));
+    let (st, _) = call(&app, "POST", "/api/auth/login", good, None).await;
+    assert_eq!(st, StatusCode::TOO_MANY_REQUESTS);
 }
 
 #[tokio::test]
@@ -919,13 +1191,7 @@ async fn journal(app: &Router) -> String {
 
 #[tokio::test]
 async fn ignore_and_maintenance_from_the_api() {
-    let state = build_state(
-        config(&[]),
-        Store::open_in_memory().unwrap(),
-        Auth::disabled(),
-        Duration::ZERO,
-    )
-    .unwrap();
+    let state = state_with(&[], &Store::open_in_memory().unwrap(), Duration::ZERO);
     let mut bus = state.bus.subscribe();
     let (store, runner) = (state.store.clone(), state.runner.clone());
     let app = api::router(state);

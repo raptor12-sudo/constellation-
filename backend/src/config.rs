@@ -124,7 +124,6 @@ pub struct Config {
     pub auth_username: String,
     pub auth_password: Option<String>,
     pub auth_password_hash: Option<String>,
-    pub auth_secret: Option<String>,
     pub auth_ttl_seconds: u64,
     pub exclude_ifaces: Vec<String>,
     pub min_auto_prefix: u8,
@@ -255,7 +254,6 @@ impl Config {
             auth_username: get("AUTH_USERNAME").unwrap_or_else(|| "admin".into()),
             auth_password: get("AUTH_PASSWORD"),
             auth_password_hash: get("AUTH_PASSWORD_HASH"),
-            auth_secret: get("AUTH_SECRET"),
             auth_ttl_seconds: num(get("AUTH_TTL_SECONDS"), "AUTH_TTL_SECONDS", 86_400)?,
             exclude_ifaces: get("EXCLUDE_IFACES")
                 .unwrap_or_else(|| "lo,docker,br-,veth,virbr,tailscale,wt,wg,zt".into())
@@ -280,8 +278,9 @@ impl Config {
         })
     }
 
+    /// Only the demo may run without a password.
     pub fn auth_enabled(&self) -> bool {
-        self.auth_password.is_some() || self.auth_password_hash.is_some()
+        !self.demo || self.auth_password.is_some() || self.auth_password_hash.is_some()
     }
 }
 
@@ -409,7 +408,10 @@ mod tests {
     fn defaults() {
         let c = cfg(&[]).unwrap();
         assert_eq!(c.port, 8080);
-        assert!(!c.auth_enabled());
+        assert!(
+            c.auth_enabled(),
+            "a password is always needed, except in demo"
+        );
         assert_eq!(
             c.env_settings.intervals,
             Triple {

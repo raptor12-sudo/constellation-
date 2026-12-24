@@ -349,8 +349,15 @@ table.data tbody tr.off td { color: var(--color-text-muted); }
 .login-card .brand-mark { width: 36px; height: 36px; }
 .login-card > p { text-align: center; color: var(--color-text-muted); font-size: var(--font-size-13); margin-top: calc(-1 * var(--space-3)); }
 .login-card label { display: grid; gap: 6px; font-size: var(--font-size-13); color: var(--color-text-secondary); font-weight: var(--font-weight-medium); }
-.login-card .btn { height: 38px; }
-.login-card .input { height: 38px; }
+.login-card label.login-remember { display: flex; align-items: center; gap: var(--space-2); min-height: 44px; }
+.login-card label.login-remember input { width: 18px; height: 18px; accent-color: var(--color-accent-default); }
+.login-card .btn { height: 44px; }
+.login-card .input { height: 44px; }
+.password-change { border-top: 1px solid var(--color-border-subtle); }
+.password-change summary { padding: var(--space-3) var(--space-4); min-height: 44px; cursor: pointer; font-size: var(--font-size-13); font-weight: var(--font-weight-medium); color: var(--color-text-strong); }
+.password-form { display: grid; gap: var(--space-3); max-width: 420px; padding: 0 var(--space-4) var(--space-4); }
+.password-form label { display: grid; gap: 6px; font-size: var(--font-size-13); color: var(--color-text-secondary); }
+.password-form .btn { justify-self: start; }
 .login-card { box-shadow: var(--shadow-md); }
 .login-error { color: var(--color-status-error); font-size: var(--font-size-13); text-align: center; min-height: 20px; }
 

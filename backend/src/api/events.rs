@@ -3,6 +3,7 @@
 use std::{convert::Infallible, time::Duration};
 
 use axum::{
+    Extension,
     extract::State,
     response::sse::{Event, KeepAlive, Sse},
 };
@@ -10,7 +11,7 @@ use futures_util::{Stream, StreamExt, stream};
 use serde_json::json;
 use tokio_stream::wrappers::BroadcastStream;
 
-use super::AppState;
+use super::{AppState, auth::User};
 use crate::events::BusEvent;
 
 fn to_event(ev: &BusEvent) -> Option<Event> {
@@ -24,7 +25,10 @@ fn to_event(ev: &BusEvent) -> Option<Event> {
     Some(Event::default().event(name).data(data.to_string()))
 }
 
-pub async fn sse(State(st): State<AppState>) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
+pub async fn sse(
+    State(st): State<AppState>,
+    Extension(user): Extension<User>,
+) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
     let bus = st.bus.clone();
     // Current version first, so a (re)connecting client knows whether to reload.
     let hello = stream::once(async move {
@@ -47,7 +51,7 @@ pub async fn sse(State(st): State<AppState>) -> Sse<impl Stream<Item = Result<Ev
         };
         async move { out.map(Ok) }
     });
-    Sse::new(hello.chain(live).take_until(st.stopping())).keep_alive(
+    Sse::new(hello.chain(live).take_until(st.stream_end(&user))).keep_alive(
         KeepAlive::new()
             .interval(Duration::from_secs(15))
             .event(Event::default().event("ping").data("")),

@@ -238,9 +238,8 @@ changent aussi **depuis l'interface** (roue dentée), sans redémarrer.
 **Authentification**
 
 - `AUTH_USERNAME` : identifiant *(défaut : `admin`)*
-- `AUTH_PASSWORD` : mot de passe en clair *(vide = authentification désactivée)*
+- `AUTH_PASSWORD` : mot de passe importé au démarrage *(vide = à choisir dans le navigateur)*
 - `AUTH_PASSWORD_HASH` : alternative, l'empreinte **argon2** du mot de passe
-- `AUTH_SECRET` : clé de signature des jetons *(générée et rangée dans `DATA_DIR/.secret` si vide)*
 - `AUTH_TTL_SECONDS` : durée de validité d'une session *(défaut : `86400`, soit 24 h)*
 
 **Réseaux scannés**
@@ -384,20 +383,37 @@ fin sont dans le journal.
 
 ## 🔐 Authentification
 
-Dès que `AUTH_PASSWORD` (ou `AUTH_PASSWORD_HASH`) est défini, toute l'API est protégée. Sans mot
-de passe, l'interface affiche un bandeau d'avertissement permanent.
+Constellation demande toujours un mot de passe, sauf en mode démo.
 
-- On se connecte avec identifiant et mot de passe, et on reçoit un **jeton signé (HMAC-SHA256)** ;
-- le jeton voyage dans l'en-tête `Authorization: Bearer <jeton>` ;
-- **anti-force brute** : après 5 échecs en une minute, l'adresse IP est bloquée 60 s, et chaque
-  échec ajoute un délai de 500 ms ;
-- chaque connexion, réussie ou non, est écrite dans le journal.
+- **Premier démarrage** : si `AUTH_PASSWORD` est défini, il est importé. Sinon, la page « Premier
+  démarrage » demande un code écrit dans le journal du service (`sudo journalctl -u constellation` ou
+  `docker logs constellation`), puis le mot de passe à utiliser (12 caractères au moins). Cette page
+  ne s'ouvre que par l'adresse IP ou un nom local (`.local`, `.lan`…).
+- **Ensuite, la base fait foi** : le mot de passe se change dans Réglages → Compte et accès. Modifier
+  la valeur de `AUTH_PASSWORD` la réimporte au démarrage suivant et ferme toutes les sessions.
+- **Sessions** : 24 h, ou 30 jours avec « Rester connecté ». Les réglages listent les sessions ouvertes
+  et permettent de les fermer. Le code de session est dans un cookie qu'aucun script ne peut lire.
+- **Anti-force brute** : après 5 échecs en une minute, l'adresse IP est bloquée 60 s.
+- **Requêtes d'un autre site refusées.** Derrière un proxy, transmettez l'en-tête `Host` d'origine.
+- Chaque connexion, réussie ou non, est écrite dans le journal.
+
+**Mot de passe oublié** (toutes les sessions sont fermées, sans redémarrage) :
+
+```bash
+sudo constellation reset-password /var/lib/constellation    # Raspberry Pi
+docker exec -it constellation /usr/local/bin/constellation reset-password    # Docker
+```
+
+**Retour à une version 0.16 ou plus ancienne** : elle ne connaît que `AUTH_PASSWORD`. Le mot de passe
+de `/etc/constellation.env` (ou de Docker) redevient donc valable. S'il n'y en a pas, elle démarre
+**sans protection** : définissez-en un avant de revenir en arrière.
 
 **Points d'entrée publics** :
 
 - `GET  /api/health` : état du service et version
-- `GET  /api/auth/config` : l'authentification est-elle activée ?
-- `POST /api/auth/login` : `{ "username", "password" }` → `{ "token", "expires_at" }`
+- `GET  /api/auth/config` : faut-il se connecter, ou choisir le premier mot de passe ?
+- `POST /api/auth/login` : `{ "username", "password", "remember" }` → cookie de session
+- `POST /api/auth/setup` : `{ "code", "password" }`, au premier démarrage seulement
 
 > ⚠️ **N'exposez jamais Constellation directement sur Internet** : il connaît l'inventaire
 > complet de votre réseau. Passez par un VPN (WireGuard, Tailscale, NetBird…) ou un reverse proxy
@@ -450,7 +466,7 @@ Ouvrez ensuite <http://localhost:8080>.
 ## 📡 API
 
 Toutes les routes sont sous `/api` et répondent en JSON. En dehors des routes publiques, elles
-demandent l'en-tête `Authorization: Bearer <jeton>`.
+demandent le cookie de session.
 
 - `GET    /api/state` : tout l'état (réseaux, appareils, interfaces, ports, derniers scans)
 - `GET    /api/devices/{id}` : un appareil en détail
@@ -486,8 +502,7 @@ demandent l'en-tête `Authorization: Bearer <jeton>`.
 - `GET    /api/logs?after_id=&limit=&level=` : le journal
 - `GET    /api/settings`, `PUT /api/settings`, `POST /api/settings/reset` : les réglages
 - `GET    /api/export?format=json|csv|ssh&user=` : export de l'inventaire (CSV pour GLPI / NetBox, `~/.ssh/config`)
-- `GET    /api/events` : flux SSE (`state`, `log`, `scan`, `alert`, et `ping` toutes les 15 s). Il
-  accepte `?token=`, car `EventSource` ne sait pas envoyer d'en-tête.
+- `GET    /api/events` : flux SSE (`state`, `log`, `scan`, `alert`, et `ping` toutes les 15 s)
 
 ### Exemples
 
@@ -501,19 +516,19 @@ curl http://localhost:8080/api/health
 { "demo": false, "status": "ok", "version": "0.1.0" }
 ```
 
-**Se connecter et garder le jeton**
+**Se connecter et garder la session** (cookie dans le fichier `session`)
 
 ```bash
-TOKEN=$(curl -s -X POST http://localhost:8080/api/auth/login \
+curl -s -c session -X POST http://localhost:8080/api/auth/login \
   -H 'Content-Type: application/json' \
-  -d '{"username":"admin","password":"votre-mot-de-passe"}' | jq -r .token)
+  -d '{"username":"admin","password":"votre-mot-de-passe"}'
 ```
 
 **Lancer une découverte rapide**
 
 ```bash
 curl -X POST http://localhost:8080/api/scans \
-  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -b session -H 'Content-Type: application/json' \
   -d '{"type":"fast"}'
 ```
 
@@ -521,20 +536,20 @@ curl -X POST http://localhost:8080/api/scans \
 
 ```bash
 curl -X POST http://localhost:8080/api/scans \
-  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -b session -H 'Content-Type: application/json' \
   -d '{"type":"deep","targets":["192.168.1.20","192.168.1.42"]}'
 ```
 
 **Exporter l'inventaire en CSV**
 
 ```bash
-curl -H "Authorization: Bearer $TOKEN" "http://localhost:8080/api/export?format=csv" -o inventaire.csv
+curl -b session "http://localhost:8080/api/export?format=csv" -o inventaire.csv
 ```
 
 **Suivre les événements en direct**
 
 ```bash
-curl -N "http://localhost:8080/api/events?token=$TOKEN"
+curl -N -b session http://localhost:8080/api/events
 ```
 
 ---

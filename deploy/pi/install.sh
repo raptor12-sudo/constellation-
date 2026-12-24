@@ -76,7 +76,7 @@ echo
 echo "Constellation est lancé : http://${IP:-<ip-du-pi>}:8080"
 if [ -n "$NEW_PASS" ]; then
   echo "Identifiant : admin"
-  echo "Mot de passe : $NEW_PASS   (modifiable dans /etc/constellation.env)"
+  echo "Mot de passe : $NEW_PASS   (à changer dans Réglages, Compte et accès)"
 fi
 echo "Journal du service : journalctl -u constellation -f"
 echo "Mise à jour       : automatique chaque nuit, ou sudo constellation-update"

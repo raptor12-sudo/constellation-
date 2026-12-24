@@ -32,7 +32,7 @@ use crate::{
     config::{Config, Settings},
     events::EventBus,
     scan::runner::Runner,
-    store::Store,
+    store::{Store, now},
 };
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -61,7 +61,44 @@ impl AppState {
             let _ = rx.wait_for(|stop| *stop).await;
         }
     }
+
+    /// Resolves when a stream opened by `user` must end: the process stops, or their session is
+    /// closed or expires. The timer covers what this process does not see: the expiry, and a
+    /// session closed by `constellation reset-password`.
+    pub fn stream_end(
+        &self,
+        user: &auth::User,
+    ) -> impl Future<Output = ()> + Send + 'static + use<> {
+        let stopping = self.stopping();
+        let mut closed = self.auth.closed.subscribe();
+        let store = self.store.clone();
+        let session = user.session.clone();
+        async move {
+            let session_over = async move {
+                let Some(hash) = session else {
+                    return std::future::pending().await;
+                };
+                loop {
+                    tokio::select! {
+                        _ = closed.changed() => {}
+                        _ = tokio::time::sleep(SESSION_CHECK) => {}
+                    }
+                    let hashes = [hash.clone()];
+                    let open = store
+                        .call(move |c| crate::store::auth::check_session(c, &hashes, now()))
+                        .await;
+                    if !matches!(open, Ok(Some(_))) {
+                        return;
+                    }
+                }
+            };
+            tokio::select! { _ = stopping => {}, _ = session_over => {} }
+        }
+    }
 }
+
+/// How often an open stream checks its session.
+const SESSION_CHECK: Duration = Duration::from_secs(10);
 
 /// Frontend build output, embedded at compile time.
 /// `allow_missing` lets the backend compile before the frontend has been built.
@@ -73,6 +110,13 @@ struct Assets;
 pub fn router(state: AppState) -> Router {
     let protected = Router::new()
         .route("/api/auth/me", get(auth::me))
+        .route("/api/auth/logout", post(auth::logout))
+        .route("/api/auth/password", post(auth::change_password))
+        .route("/api/auth/sessions", get(auth::sessions))
+        .route(
+            "/api/auth/sessions/{id}",
+            axum::routing::delete(auth::close_session),
+        )
         .route("/api/state", get(state::get_state))
         .route(
             "/api/devices/{id}",
@@ -133,12 +177,14 @@ pub fn router(state: AppState) -> Router {
     let public = Router::new()
         .route("/api/health", get(state::health))
         .route("/api/auth/config", get(auth::config))
-        .route("/api/auth/login", post(auth::login));
+        .route("/api/auth/login", post(auth::login))
+        .route("/api/auth/setup", post(auth::setup));
 
     Router::new()
         .merge(public)
         .merge(authed)
         .fallback(static_handler)
+        .layer(middleware::from_fn(auth::refuse_other_sites))
         .layer(CompressionLayer::new())
         .layer(TraceLayer::new_for_http())
         .with_state(state)

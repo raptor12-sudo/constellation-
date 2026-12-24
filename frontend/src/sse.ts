@@ -1,4 +1,4 @@
-import { api, getToken } from './api';
+import { api } from './api';
 import { pushLog, state, update } from './state';
 import type { Alert, LogLine, ScanEvent, StateSnapshot } from './types';
 import { notifyAlert } from './util/notify';
@@ -80,9 +80,7 @@ export async function connect(): Promise<void> {
   } catch {
     /* journal stays empty */
   }
-  const token = getToken();
-  const url = token ? `/api/events?token=${encodeURIComponent(token)}` : '/api/events';
-  const es = new EventSource(url);
+  const es = new EventSource('/api/events');
   source = es;
   es.addEventListener('open', () => update({ connected: true }));
   es.addEventListener('error', () => {

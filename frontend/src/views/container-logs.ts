@@ -1,5 +1,4 @@
 import { Download, Pause, Play, Trash2 } from 'lucide';
-import { getToken } from '../api';
 import type { Device } from '../types';
 import { h, icon } from '../util/dom';
 import { deviceName } from '../util/format';
@@ -74,9 +73,7 @@ export function openContainerLogs(d: Device): void {
       });
   };
 
-  const token = getToken();
   const qs = new URLSearchParams({ tail: String(TAIL), follow: 'true' });
-  if (token) qs.set('token', token);
   const es = new EventSource(`/api/devices/${encodeURIComponent(d.id)}/logs?${qs}`);
   es.addEventListener('open', () => (status.textContent = 'En direct'));
   es.addEventListener('line', (e) => {

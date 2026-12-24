@@ -101,6 +101,15 @@ try {
   m = net([gw, host('pi', 20, { role: 'self' }), host('nas', 30, off), box('web'), box('far', { meta: { docker_host: { anchor: 'nas' } }, last_seen: 50 }), box('lost', { meta: { docker_host: { anchor: 'x' } } })]);
   assert.deepEqual(['web', 'far', 'lost'].map((x) => m.nodes.get(x).link?.parent), ['pi', 'nas', undefined]);
   assert.deepEqual(m.zones.find((z) => z.id === 'docker').members.map((n) => n.device.id), ['lost']);
+
+  const { browserName } = await vite.ssrLoadModule('/src/views/account.ts');
+  assert.equal(browserName('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0 Safari/537.36 Edg/140.0'), 'Edge sur Windows');
+  assert.equal(browserName('Mozilla/5.0 (iPhone; CPU iPhone OS 19_0 like Mac OS X) AppleWebKit/605.1 (KHTML, like Gecko) Version/19.0 Mobile Safari/604.1'), 'Safari sur iPhone');
+  assert.equal(browserName(''), '');
+  const { checkNewPassword } = await vite.ssrLoadModule('/src/views/login.ts');
+  assert.throws(() => checkNewPassword('trop-court', 'trop-court'), /12/);
+  assert.throws(() => checkNewPassword('assez-long-ici', 'assez-long-la!'), /différents/);
+  checkNewPassword('assez-long-ici', 'assez-long-ici');
   console.log('frontend checks ok');
 } finally {
   await vite.close();

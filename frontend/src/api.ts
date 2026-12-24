@@ -1,6 +1,4 @@
-import type { Severity, NotifyConfig, NotifyKind, UpdateStatus, MonitoringReport, ScanRow, TrafficReport, Alert, LogLine, NetworkPolicy, ScanType, Settings, SettingsResponse, StateSnapshot, DeviceEvent, Notes, ContainerAction } from './types';
-
-const TOKEN_KEY = 'constellation.token';
+import type { Session, Severity, NotifyConfig, NotifyKind, UpdateStatus, MonitoringReport, ScanRow, TrafficReport, Alert, LogLine, NetworkPolicy, ScanType, Settings, SettingsResponse, StateSnapshot, DeviceEvent, Notes, ContainerAction } from './types';
 
 export class ApiError extends Error {
   constructor(
@@ -11,25 +9,6 @@ export class ApiError extends Error {
   }
 }
 
-function storage(): Storage | null {
-  try {
-    return window.localStorage;
-  } catch {
-    return null;
-  }
-}
-
-export function getToken(): string | null {
-  return storage()?.getItem(TOKEN_KEY) ?? null;
-}
-
-export function setToken(token: string | null): void {
-  const s = storage();
-  if (!s) return;
-  if (token) s.setItem(TOKEN_KEY, token);
-  else s.removeItem(TOKEN_KEY);
-}
-
 let onUnauthorized: () => void = () => {};
 export function setUnauthorizedHandler(fn: () => void): void {
   onUnauthorized = fn;
@@ -37,8 +16,6 @@ export function setUnauthorizedHandler(fn: () => void): void {
 
 async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
   const headers: Record<string, string> = { Accept: 'application/json' };
-  const token = getToken();
-  if (token) headers.Authorization = `Bearer ${token}`;
   if (body !== undefined) headers['Content-Type'] = 'application/json';
   let res: Response;
   try {
@@ -46,10 +23,7 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
   } catch {
     throw new ApiError(0, 'Serveur injoignable');
   }
-  if (res.status === 401 && !path.startsWith('/api/auth/login')) {
-    setToken(null);
-    onUnauthorized();
-  }
+  if (res.status === 401 && path !== '/api/auth/login' && path !== '/api/auth/setup') onUnauthorized();
   if (!res.ok) {
     let msg = `Erreur ${res.status}`;
     try {
@@ -65,9 +39,15 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
 }
 
 export const api = {
-  authConfig: () => request<{ enabled: boolean }>('GET', '/api/auth/config'),
-  login: (username: string, password: string) =>
-    request<{ token: string; expires_at: number }>('POST', '/api/auth/login', { username, password }),
+  authConfig: () => request<{ enabled: boolean; setup: boolean }>('GET', '/api/auth/config'),
+  login: (username: string, password: string, remember: boolean) =>
+    request<{ expires_at: number }>('POST', '/api/auth/login', { username, password, remember }),
+  /** First start: the code is written in the service's log. */
+  setup: (code: string, password: string) => request<{ username: string }>('POST', '/api/auth/setup', { code, password }),
+  logout: () => request<void>('POST', '/api/auth/logout'),
+  changePassword: (current: string, next: string) => request<void>('POST', '/api/auth/password', { current, new: next }),
+  sessions: () => request<Session[]>('GET', '/api/auth/sessions'),
+  closeSession: (id: string) => request<void>('DELETE', `/api/auth/sessions/${encodeURIComponent(id)}`),
   me: () => request<{ username: string | null }>('GET', '/api/auth/me'),
   state: () => request<StateSnapshot>('GET', '/api/state'),
   startScan: (type: ScanType | 'all', targets?: string[]) =>
@@ -105,12 +85,9 @@ export const api = {
 
 export type ExportFormat = 'csv' | 'json' | 'ssh';
 
-/** Downloads an export with the auth header (a plain link could not carry it). */
+/** Downloads an export; a plain link would open the error of an expired session as a page. */
 export async function downloadExport(format: ExportFormat = 'csv'): Promise<void> {
-  const headers: Record<string, string> = {};
-  const token = getToken();
-  if (token) headers.Authorization = `Bearer ${token}`;
-  const res = await fetch(`/api/export?format=${format}`, { headers });
+  const res = await fetch(`/api/export?format=${format}`);
   if (!res.ok) throw new ApiError(res.status, `Erreur ${res.status}`);
   const blob = await res.blob();
   const url = URL.createObjectURL(blob);

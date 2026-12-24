@@ -6,7 +6,7 @@
 use std::{convert::Infallible, time::Duration};
 
 use axum::{
-    Json,
+    Extension, Json,
     extract::{Path, Query, State},
     http::StatusCode,
     response::{
@@ -18,7 +18,7 @@ use futures_util::{StreamExt, stream, stream::BoxStream};
 use serde::Deserialize;
 use serde_json::json;
 
-use super::AppState;
+use super::{AppState, auth::User};
 use crate::{
     error::{AppError, AppResult},
     scan::{demo, docker, docker_actions::Action},
@@ -42,6 +42,7 @@ fn line_event(l: &docker::LogLine) -> Event {
 
 pub async fn logs(
     State(st): State<AppState>,
+    Extension(user): Extension<User>,
     Path(id): Path<String>,
     Query(q): Query<LogQuery>,
 ) -> AppResult<impl IntoResponse> {
@@ -97,7 +98,7 @@ pub async fn logs(
     };
     let end = stream::once(async { Ok(Event::default().event("end").data("{}")) });
     Ok(
-        Sse::new(lines.chain(end).take_until(st.stopping()).boxed()).keep_alive(
+        Sse::new(lines.chain(end).take_until(st.stream_end(&user)).boxed()).keep_alive(
             KeepAlive::new()
                 .interval(Duration::from_secs(15))
                 .event(Event::default().event("ping").data("")),

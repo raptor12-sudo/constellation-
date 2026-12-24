@@ -1,4 +1,6 @@
 //! `/api/auth/*` and the authentication middleware.
+//!
+//! The session is an HttpOnly cookie: no script can read it, and it never appears in a URL.
 
 use std::{
     net::{IpAddr, Ipv4Addr, SocketAddr},
@@ -7,114 +9,380 @@ use std::{
 
 use axum::{
     Extension, Json,
-    extract::{ConnectInfo, Request, State},
-    http::header,
+    extract::{ConnectInfo, Path, Request, State},
+    http::{HeaderMap, StatusCode, header},
     middleware::Next,
-    response::Response,
+    response::{AppendHeaders, IntoResponse, Response},
 };
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::AppState;
 use crate::{
-    auth::FAILURE_DELAY,
+    auth::{self, FAILURE_DELAY, REMEMBER_TTL},
     error::{AppError, AppResult},
-    store::now,
+    store::{auth as db, now},
 };
 
-/// Authenticated username, inserted by `require_auth`.
-#[derive(Clone, Debug)]
-pub struct User(pub Option<String>);
+/// The `__Host-` name can only be set over HTTPS. The names differ because a browser refuses to
+/// replace a Secure cookie from a plain HTTP page of the same machine.
+const COOKIE: &str = "constellation_session";
+const COOKIE_TLS: &str = "__Host-constellation_session";
 
-pub async fn config(State(st): State<AppState>) -> Json<Value> {
-    Json(json!({ "enabled": st.auth.enabled() }))
+type Client = Option<Extension<ConnectInfo<SocketAddr>>>;
+
+/// Who sent the request, inserted by `require_auth`. Both are `None` in the open demo.
+#[derive(Clone, Debug)]
+pub struct User {
+    pub name: Option<String>,
+    /// Hash of the session cookie.
+    pub session: Option<String>,
+}
+
+fn client_ip(client: Client) -> IpAddr {
+    client
+        .map(|Extension(ConnectInfo(a))| a.ip())
+        .unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED))
+}
+
+fn cookie(headers: &HeaderMap, value: &str, max_age: i64) -> String {
+    let tls = headers
+        .get(header::ORIGIN)
+        .is_some_and(|o| o.as_bytes().starts_with(b"https://"));
+    let (name, secure) = if tls {
+        (COOKIE_TLS, "; Secure")
+    } else {
+        (COOKIE, "")
+    };
+    format!("{name}={value}; Path=/; HttpOnly; SameSite=Strict; Max-Age={max_age}{secure}")
+}
+
+/// Hashes of the session cookies of a request.
+fn session_hashes(headers: &HeaderMap) -> Vec<String> {
+    headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(';'))
+        .filter_map(|kv| kv.trim().split_once('='))
+        .filter(|(k, _)| *k == COOKIE || *k == COOKIE_TLS)
+        .take(4)
+        .map(|(_, v)| auth::token_hash(v))
+        .collect()
+}
+
+/// Local names and names already used to sign in. A client without `Host` is not a browser.
+async fn known_host(st: &AppState, headers: &HeaderMap) -> AppResult<bool> {
+    let Some(name) = auth::host_name(headers) else {
+        return Ok(true);
+    };
+    if auth::is_local_name(&name) {
+        return Ok(true);
+    }
+    Ok(st.store.call(|c| db::hosts(c)).await?.contains(&name))
+}
+
+async fn password_hash(st: &AppState) -> AppResult<Option<String>> {
+    Ok(st.store.call(|c| db::password(c)).await?.map(|p| p.hash))
+}
+
+async fn journal(st: &AppState, level: &str, message: String) {
+    st.store.log(&st.bus, level, "auth", message).await;
+}
+
+/// `setup`: no password yet, the first-start page is needed.
+pub async fn config(State(st): State<AppState>, headers: HeaderMap) -> AppResult<Json<Value>> {
+    let setup = st.auth.enabled()
+        && password_hash(&st).await?.is_none()
+        && known_host(&st, &headers).await?;
+    Ok(Json(
+        json!({ "enabled": st.auth.enabled(), "setup": setup }),
+    ))
+}
+
+/// Counts a wrong password or code, waits, and gives the answer to send.
+async fn failure(st: &AppState, ip: IpAddr, what: &str) -> AppError {
+    let locked = st.auth.record_failure(ip, Instant::now());
+    if locked {
+        journal(
+            st,
+            "warn",
+            format!("Trop d'échecs de connexion depuis {ip} : bloqué 60 s"),
+        )
+        .await;
+        return AppError::TooManyRequests;
+    }
+    journal(st, "warn", format!("{what} depuis {ip}")).await;
+    AppError::Forbidden(what.to_string())
 }
 
 #[derive(Deserialize)]
 pub struct LoginBody {
-    pub username: String,
-    pub password: String,
-}
-
-#[derive(Serialize)]
-pub struct LoginResponse {
-    pub token: String,
-    pub expires_at: i64,
+    username: String,
+    password: String,
+    #[serde(default)]
+    remember: bool,
 }
 
 pub async fn login(
     State(st): State<AppState>,
-    conn: Option<Extension<ConnectInfo<SocketAddr>>>,
+    client: Client,
+    headers: HeaderMap,
     Json(body): Json<LoginBody>,
-) -> AppResult<Json<LoginResponse>> {
+) -> AppResult<Response> {
     if !st.auth.enabled() {
         return Err(AppError::BadRequest("authentification désactivée".into()));
     }
-    let ip: IpAddr = conn
-        .map(|Extension(ConnectInfo(a))| a.ip())
-        .unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED));
+    let ip = client_ip(client);
+    let gate = st.auth.gate.lock().await;
     if st.auth.is_blocked(ip, Instant::now()) {
         return Err(AppError::TooManyRequests);
     }
-    if st.auth.check_credentials(&body.username, &body.password) {
-        st.auth.record_success(ip);
-        let (token, expires_at) = st.auth.issue(&body.username, now());
-        st.store
-            .log(
-                &st.bus,
-                "info",
-                "auth",
-                format!("Connexion réussie depuis {ip}"),
-            )
-            .await;
-        return Ok(Json(LoginResponse { token, expires_at }));
+    let Some(hash) = password_hash(&st).await? else {
+        return Err(AppError::Conflict(
+            "Aucun mot de passe n'est défini. Ouvrez Constellation par son adresse IP pour le choisir."
+                .into(),
+        ));
+    };
+    if !st
+        .auth
+        .check_credentials(&body.username, body.password, hash.clone())
+        .await
+    {
+        let e = failure(&st, ip, "Échec de connexion").await;
+        drop(gate);
+        tokio::time::sleep(FAILURE_DELAY).await;
+        return Err(match e {
+            AppError::Forbidden(_) => AppError::Unauthorized,
+            other => other,
+        });
     }
-    let locked = st.auth.record_failure(ip, Instant::now());
-    tokio::time::sleep(FAILURE_DELAY).await;
-    if locked {
-        st.store
-            .log(
-                &st.bus,
-                "warn",
-                "auth",
-                format!("Trop d'échecs de connexion depuis {ip} : bloqué 60 s"),
-            )
-            .await;
+    st.auth.record_success(ip);
+    drop(gate);
+
+    let ttl = if body.remember {
+        REMEMBER_TTL
+    } else {
+        st.auth.ttl
+    };
+    let (token, created) = (auth::new_token(), now());
+    let session = db::Session {
+        id: auth::token_hash(&auth::new_token())[..16].to_string(),
+        hash: auth::token_hash(&token),
+        created,
+        last_seen: created,
+        expires: created + ttl,
+        ip: ip.to_string(),
+        agent: headers
+            .get(header::USER_AGENT)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .chars()
+            .take(200)
+            .collect(),
+    };
+    let learned = auth::host_name(&headers).filter(|h| !h.is_empty() && !auth::is_local_name(h));
+    let added = st
+        .store
+        .call(move |c| {
+            let added = db::add_session(c, session, &hash)?;
+            if let (true, Some(host)) = (added, learned) {
+                db::add_host(c, host)?;
+            }
+            Ok(added)
+        })
+        .await?;
+    if !added {
+        // The password changed while it was being checked.
+        return Err(AppError::Unauthorized);
+    }
+    journal(&st, "info", format!("Connexion réussie depuis {ip}")).await;
+    Ok((
+        [(header::SET_COOKIE, cookie(&headers, &token, ttl))],
+        Json(json!({ "expires_at": created + ttl })),
+    )
+        .into_response())
+}
+
+#[derive(Deserialize)]
+pub struct SetupBody {
+    code: String,
+    password: String,
+}
+
+/// First start: chooses the password, with the code written in the service's log.
+pub async fn setup(
+    State(st): State<AppState>,
+    client: Client,
+    headers: HeaderMap,
+    Json(body): Json<SetupBody>,
+) -> AppResult<Json<Value>> {
+    if !st.auth.enabled() || !known_host(&st, &headers).await? {
+        return Err(AppError::Unauthorized);
+    }
+    let ip = client_ip(client);
+    let gate = st.auth.gate.lock().await;
+    if st.auth.is_blocked(ip, Instant::now()) {
         return Err(AppError::TooManyRequests);
     }
-    st.store
-        .log(
-            &st.bus,
-            "warn",
-            "auth",
-            format!("Échec de connexion depuis {ip}"),
-        )
-        .await;
-    Err(AppError::Unauthorized)
-}
-
-pub async fn me(Extension(User(user)): Extension<User>) -> Json<Value> {
-    Json(json!({ "username": user }))
-}
-
-fn bearer(req: &Request) -> Option<&str> {
-    req.headers()
-        .get(header::AUTHORIZATION)?
-        .to_str()
-        .ok()?
-        .strip_prefix("Bearer ")
-        .map(str::trim)
-}
-
-/// `EventSource` cannot send headers: the SSE endpoint alone accepts `?token=`.
-fn query_token(req: &Request) -> Option<String> {
-    if req.uri().path() != "/api/events" {
-        return None;
+    if password_hash(&st).await?.is_some() {
+        return Err(already_set());
     }
-    req.uri().query()?.split('&').find_map(|kv| {
-        let (k, v) = kv.split_once('=')?;
-        (k == "token").then(|| v.to_string())
-    })
+    if !st.auth.check_setup_code(&body.code) {
+        let e = failure(&st, ip, "Code de premier démarrage refusé").await;
+        drop(gate);
+        tokio::time::sleep(FAILURE_DELAY).await;
+        return Err(e);
+    }
+    auth::check_new_password(&body.password).map_err(|m| AppError::BadRequest(m.into()))?;
+    let hash = auth::hash(body.password).await?;
+    if !st
+        .store
+        .call(move |c| db::replace_password(c, None, hash))
+        .await?
+    {
+        return Err(already_set());
+    }
+    st.auth.record_success(ip);
+    journal(&st, "info", format!("Mot de passe choisi depuis {ip}")).await;
+    Ok(Json(json!({ "username": st.auth.username })))
+}
+
+fn already_set() -> AppError {
+    AppError::Conflict("Un mot de passe est déjà défini.".into())
+}
+
+pub async fn me(Extension(user): Extension<User>) -> Json<Value> {
+    Json(json!({ "username": user.name }))
+}
+
+/// Closes the sessions matching `which` and cuts their streams.
+async fn close(
+    st: &AppState,
+    which: impl Fn(&db::Session) -> bool + Send + 'static,
+) -> AppResult<usize> {
+    let n = st
+        .store
+        .call(move |c| db::close_sessions(c, now(), which))
+        .await?;
+    st.auth.closed.send_replace(());
+    Ok(n)
+}
+
+fn signed_in(user: User) -> AppResult<String> {
+    user.session
+        .ok_or_else(|| AppError::BadRequest("authentification désactivée".into()))
+}
+
+pub async fn logout(
+    State(st): State<AppState>,
+    Extension(user): Extension<User>,
+    headers: HeaderMap,
+) -> AppResult<Response> {
+    let hash = signed_in(user)?;
+    close(&st, move |s| s.hash == hash).await?;
+    Ok(signed_out(&headers))
+}
+
+fn signed_out(headers: &HeaderMap) -> Response {
+    (
+        StatusCode::NO_CONTENT,
+        AppendHeaders([(header::SET_COOKIE, cookie(headers, "", 0))]),
+    )
+        .into_response()
+}
+
+#[derive(Deserialize)]
+pub struct PasswordBody {
+    current: String,
+    new: String,
+}
+
+/// Changes the password and closes every session, this one included.
+pub async fn change_password(
+    State(st): State<AppState>,
+    Extension(user): Extension<User>,
+    client: Client,
+    headers: HeaderMap,
+    Json(body): Json<PasswordBody>,
+) -> AppResult<Response> {
+    signed_in(user)?;
+    auth::check_new_password(&body.new).map_err(|m| AppError::BadRequest(m.into()))?;
+    let ip = client_ip(client);
+    let gate = st.auth.gate.lock().await;
+    if st.auth.is_blocked(ip, Instant::now()) {
+        return Err(AppError::TooManyRequests);
+    }
+    let old = password_hash(&st).await?.ok_or(AppError::Unauthorized)?;
+    if !auth::verify(body.current, old.clone()).await {
+        let e = failure(&st, ip, "Mot de passe actuel refusé").await;
+        drop(gate);
+        tokio::time::sleep(FAILURE_DELAY).await;
+        return Err(e);
+    }
+    st.auth.record_success(ip);
+    let hash = auth::hash(body.new).await?;
+    if !st
+        .store
+        .call(move |c| db::replace_password(c, Some(&old), hash))
+        .await?
+    {
+        return Err(AppError::Unauthorized);
+    }
+    st.auth.closed.send_replace(());
+    journal(
+        &st,
+        "info",
+        format!("Mot de passe changé depuis {ip} : toutes les sessions sont fermées"),
+    )
+    .await;
+    Ok(signed_out(&headers))
+}
+
+pub async fn sessions(
+    State(st): State<AppState>,
+    Extension(user): Extension<User>,
+) -> AppResult<Json<Value>> {
+    let current = signed_in(user)?;
+    let all = st.store.call(|c| db::sessions(c, now())).await?;
+    let list: Vec<Value> = all
+        .iter()
+        .map(|s| {
+            json!({
+                "id": s.id,
+                "created": s.created,
+                "last_seen": s.last_seen,
+                "expires": s.expires,
+                "ip": s.ip,
+                "agent": s.agent,
+                "current": s.hash == current,
+            })
+        })
+        .collect();
+    Ok(Json(json!(list)))
+}
+
+pub async fn close_session(
+    State(st): State<AppState>,
+    Extension(user): Extension<User>,
+    Path(id): Path<String>,
+) -> AppResult<StatusCode> {
+    signed_in(user)?;
+    if close(&st, move |s| s.id == id).await? == 0 {
+        return Err(AppError::NotFound);
+    }
+    journal(&st, "info", "Session fermée à distance".into()).await;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Every request that changes something must come from Constellation's own pages.
+pub async fn refuse_other_sites(req: Request, next: Next) -> AppResult<Response> {
+    if !req.method().is_safe() && !auth::same_origin(req.headers()) {
+        return Err(AppError::Forbidden(
+            "Requête refusée : elle vient d'un autre site.".into(),
+        ));
+    }
+    Ok(next.run(req).await)
 }
 
 pub async fn require_auth(
@@ -122,16 +390,26 @@ pub async fn require_auth(
     mut req: Request,
     next: Next,
 ) -> AppResult<Response> {
-    if !st.auth.enabled() {
-        req.extensions_mut().insert(User(None));
-        return Ok(next.run(req).await);
-    }
-    let token = bearer(&req)
-        .map(str::to_string)
-        .or_else(|| query_token(&req));
-    let user = token
-        .and_then(|t| st.auth.verify(&t, now()))
-        .ok_or(AppError::Unauthorized)?;
-    req.extensions_mut().insert(User(Some(user)));
+    let user = if st.auth.enabled() {
+        let hashes = session_hashes(req.headers());
+        if hashes.is_empty() || !known_host(&st, req.headers()).await? {
+            return Err(AppError::Unauthorized);
+        }
+        let session = st
+            .store
+            .call(move |c| db::check_session(c, &hashes, now()))
+            .await?
+            .ok_or(AppError::Unauthorized)?;
+        User {
+            name: Some(st.auth.username.clone()),
+            session: Some(session),
+        }
+    } else {
+        User {
+            name: None,
+            session: None,
+        }
+    };
+    req.extensions_mut().insert(user);
     Ok(next.run(req).await)
 }

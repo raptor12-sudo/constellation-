@@ -1,11 +1,11 @@
 //! Constellation binary: configuration, startup, scheduler, graceful shutdown.
 
-use std::{net::SocketAddr, time::Duration};
+use std::{io::IsTerminal, net::SocketAddr, path::Path, process::Command, time::Duration};
 
 use anyhow::Context;
 use constellation::{
     api,
-    auth::Auth,
+    auth::{self, Auth},
     build_state,
     config::Config,
     scan::{nmap, scheduler},
@@ -15,15 +15,71 @@ use constellation::{
 /// How long open requests may take to finish once the process is asked to stop.
 const DRAIN: Duration = Duration::from_secs(5);
 
+const USAGE: &str = "usage: constellation [reset-password [data-directory]]";
+
+/// `constellation reset-password`: chooses a new password from the terminal and closes every
+/// session. The password is never an argument: other users of the machine could read it.
+fn reset_password(data_dir: Option<String>) -> anyhow::Result<()> {
+    let dir = data_dir
+        .or_else(|| std::env::var("DATA_DIR").ok())
+        .unwrap_or_else(|| "/data".into());
+    let db = Path::new(&dir).join("constellation.db");
+    // Opening would create an empty database, and the real password would not change.
+    anyhow::ensure!(
+        db.is_file(),
+        "base introuvable : {} (indiquez son dossier : constellation reset-password /var/lib/constellation)",
+        db.display()
+    );
+    let password = read_secret("Nouveau mot de passe (12 caractères au moins) : ")?;
+    if std::io::stdin().is_terminal() {
+        let again = read_secret("Encore une fois : ")?;
+        anyhow::ensure!(password == again, "les deux saisies sont différentes");
+    }
+    auth::reset_password(&Store::open(&db)?, &password)?;
+    eprintln!("Mot de passe changé, toutes les sessions sont fermées.");
+    Ok(())
+}
+
+/// Reads a line without showing it when the input is a terminal.
+fn read_secret(prompt: &str) -> anyhow::Result<String> {
+    fn echo(on: bool) -> anyhow::Result<()> {
+        let status = Command::new("stty")
+            .arg(if on { "echo" } else { "-echo" })
+            .status()
+            .context("cannot run stty")?;
+        anyhow::ensure!(status.success(), "stty failed");
+        Ok(())
+    }
+    let terminal = std::io::stdin().is_terminal();
+    eprint!("{prompt}");
+    if terminal {
+        echo(false)?;
+    }
+    let mut line = String::new();
+    let read = std::io::stdin().read_line(&mut line);
+    if terminal {
+        echo(true)?;
+        eprintln!();
+    }
+    read?;
+    Ok(line.trim_end_matches(['\r', '\n']).to_string())
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    let mut args = std::env::args().skip(1);
+    match args.next().as_deref() {
+        None => {}
+        Some("reset-password") => return reset_password(args.next()),
+        Some(_) => anyhow::bail!(USAGE),
+    }
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_env("LOG_LEVEL")
                 .unwrap_or_else(|_| "info,tower_http=warn".into()),
         )
         // Plain text in `docker logs` and journald, colours in a terminal.
-        .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stdout()))
+        .with_ansi(std::io::stdout().is_terminal())
         .init();
     // TLS for the Omada connector (reqwest is built without a default crypto provider). `ring`
     // cross-compiles to static musl with zig, unlike aws-lc-rs; its only deprecation note is the
@@ -44,7 +100,7 @@ async fn main() -> anyhow::Result<()> {
         "constellation.db"
     });
     let store = Store::open(&db)?;
-    let auth = Auth::from_config(&cfg)?;
+    let auth = Auth::from_config(&cfg, &store)?;
     let addr = SocketAddr::new(cfg.bind_addr, cfg.port);
     let demo = cfg.demo;
     let pacing = if demo {
@@ -64,16 +120,12 @@ async fn main() -> anyhow::Result<()> {
             format!("Constellation v{}{mode} démarré", api::VERSION),
         )
         .await;
-    if !state.auth.enabled() {
-        state
-            .store
-            .log(
-                &state.bus,
-                "warn",
-                "auth",
-                "Authentification désactivée : l'interface est accessible à tout le réseau (définir AUTH_PASSWORD)",
-            )
-            .await;
+    if let Some(code) = state.auth.setup_code() {
+        // Only in the service's output: reading it proves access to this machine.
+        tracing::warn!(
+            "Premier démarrage : ouvrez http://<adresse IP de cette machine>:{} et choisissez un mot de passe avec le code {code}",
+            addr.port()
+        );
     }
 
     let deep_delay = if demo {

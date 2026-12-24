@@ -30,7 +30,7 @@ import {
   ShieldCheck,
   History,
 } from 'lucide';
-import { downloadExport, setToken, type ExportFormat } from '../api';
+import { downloadExport, type ExportFormat } from '../api';
 import { deviceById, runningTypes, setShowOffline, state, subscribe, TABLE_ROUTES, TOOLBAR_ROUTES, update, type Route } from '../state';
 import type { ScanType } from '../types';
 import { api, ApiError } from '../api';
@@ -43,6 +43,7 @@ import { renderDetails, renderGroupDetails } from './details';
 import { createAlertsView } from './alerts';
 import { createLogs } from './logs';
 import { createMapView, focusOnMap } from './map';
+import { signOut } from './account';
 import { renderSettingsPage } from './settings';
 import { createOverview } from './overview';
 import { openPalette, type Command } from './palette';
@@ -108,8 +109,8 @@ export function mountShell(root: HTMLElement, opts: ShellOptions): void {
       'div.banner',
       { role: 'note' },
       icon(TriangleAlert),
-      h('span.long', {}, 'Authentification désactivée : toute personne ayant accès à ce port voit l’inventaire du réseau. Définissez AUTH_PASSWORD pour la protéger.'),
-      h('span.short', {}, 'Pas de mot de passe : définissez AUTH_PASSWORD.'),
+      h('span.long', {}, 'Mode démo sans mot de passe : le réseau affiché est simulé.'),
+      h('span.short', {}, 'Mode démo : réseau simulé.'),
       h('button', {
         'aria-label': 'Masquer l’avertissement',
         onclick: () => {
@@ -127,7 +128,7 @@ export function mountShell(root: HTMLElement, opts: ShellOptions): void {
   const navByRoute = (r: Route): HTMLAnchorElement => nav.find((a) => a.dataset.nav === r) ?? nav[0];
   const updateNote = h('a.btn.update-note', { href: '#/settings', hidden: true }, icon(ArrowUpCircle), h('span.v'));
   const session = opts.authEnabled
-    ? h('button.icon-btn', { onclick: logout, 'aria-label': `Se déconnecter (${opts.user ?? 'administrateur'})`, title: 'Se déconnecter' }, icon(LogOut))
+    ? h('button.icon-btn', { onclick: () => void signOut(), 'aria-label': `Se déconnecter (${opts.user ?? 'administrateur'})`, title: 'Se déconnecter' }, icon(LogOut))
     : null;
   const crumbParent = h('a.crumb', { href: '#/devices', hidden: true });
   const crumbSep = h('span.crumb-sep', { 'aria-hidden': 'true', hidden: true }, '/');
@@ -355,11 +356,6 @@ export function mountShell(root: HTMLElement, opts: ShellOptions): void {
     } catch (e) {
       toast('error', 'Scan non lancé', e instanceof ApiError ? e.message : undefined);
     }
-  }
-
-  function logout(): void {
-    setToken(null);
-    location.reload();
   }
 
   // ── Rendering ──────────────────────────────────────────────────────────
