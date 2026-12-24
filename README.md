@@ -237,8 +237,9 @@ changent aussi **depuis l'interface** (roue dentée), sans redémarrer.
 - `AUTH_PASSWORD_HASH` : alternative, l'empreinte **argon2** du mot de passe
 - `AUTH_TTL_SECONDS` : durée de validité d'une session *(défaut : `86400`, soit 24 h)*
 - `TRUSTED_PROXIES` : adresses ou réseaux de vos reverse proxies, séparés par des virgules, par exemple
-  `127.0.0.1,172.18.0.0/16` *(défaut : aucun)*. Leur en-tête `X-Forwarded-For` donne alors l'adresse du
-  visiteur. N'y mettez que vos proxies : les autres pourraient se faire passer pour n'importe qui.
+  `127.0.0.1,192.168.1.5` *(défaut : aucun)*. Leur en-tête `X-Forwarded-For` donne alors l'adresse du
+  visiteur. N'y mettez que l'adresse exacte de vos proxies, pas tout un réseau Docker : une autre
+  machine acceptée ici pourrait se faire passer pour n'importe qui.
 
 **Réseaux scannés**
 

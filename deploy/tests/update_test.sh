@@ -308,6 +308,13 @@ for i in 1 2 3; do
 done
 check "failed databases limited" 1 "$(aside failed-update)"
 
+setup update-broken-at-night 2; echo 2.0.0 >"$T/broken"; run --auto
+check "old binary back" 1.0.0 "$(version '')"
+: >"$T/events"; run --auto
+check "next night: exit code" 0 "$RC"
+check "next night: service not stopped" "" "$(cat "$T/events")"
+common
+
 for c in TERM-during-check install-fails-after-swap; do
   setup "broken-$c" 2; echo 2.0.0 >"$T/broken"
   case "$c" in TERM*) touch "$T/term-on-start" ;; *) rm "$T/pkg/constellation-linux-amd64/constellation.service"; tar -C "$T/pkg" -czf "$T/asset.tar.gz" constellation-linux-amd64 ;; esac

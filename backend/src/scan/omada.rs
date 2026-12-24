@@ -23,7 +23,7 @@ use std::collections::HashMap;
 use std::net::Ipv4Addr;
 use std::sync::{
     Arc, OnceLock,
-    atomic::{AtomicUsize, Ordering},
+    atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 use std::time::Duration;
 
@@ -122,9 +122,15 @@ pub enum OmadaError {
     #[error(
         "le certificat du contrôleur Omada n'est pas celui attendu, connexion refusée. S'il a été \
          renouvelé ou le contrôleur réinstallé, vérifiez son empreinte puis ajoutez \
-         OMADA_CERT_SHA256={0} à la configuration"
+         OMADA_CERT_SHA256={0} à la configuration. S'il vient d'une autorité reconnue : \
+         OMADA_INSECURE_TLS=false"
     )]
     Certificate(String),
+    #[error(
+        "le contrôleur Omada ne prouve pas que son certificat est le sien : certificat copié, ou \
+         trop ancien (RSA de moins de 2048 bits, X.509 v1). Dans ce cas, renouvelez-le"
+    )]
+    Signature,
 }
 
 /// Accepts one certificate only. The authority, name and dates are not looked at; the handshake
@@ -133,6 +139,9 @@ pub enum OmadaError {
 struct Pin {
     accepted: OnceLock<String>,
     refused: OnceLock<String>,
+    bad_signature: AtomicBool,
+    /// The controller took our password: its certificate can be remembered.
+    signed_in: AtomicBool,
     provider: Arc<CryptoProvider>,
 }
 
@@ -143,6 +152,8 @@ impl Pin {
         Self {
             accepted: expected.map(OnceLock::from).unwrap_or_default(),
             refused: OnceLock::new(),
+            bad_signature: AtomicBool::new(false),
+            signed_in: AtomicBool::new(false),
             provider,
         }
     }
@@ -186,6 +197,7 @@ impl ServerCertVerifier for Pin {
     ) -> Result<HandshakeSignatureValid, rustls::Error> {
         let algs = &self.provider.signature_verification_algorithms;
         verify_tls12_signature(message, cert, dss, algs)
+            .inspect_err(|_| self.bad_signature.store(true, Ordering::Relaxed))
     }
 
     fn verify_tls13_signature(
@@ -196,6 +208,7 @@ impl ServerCertVerifier for Pin {
     ) -> Result<HandshakeSignatureValid, rustls::Error> {
         let algs = &self.provider.signature_verification_algorithms;
         verify_tls13_signature(message, cert, dss, algs)
+            .inspect_err(|_| self.bad_signature.store(true, Ordering::Relaxed))
     }
 
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
@@ -651,6 +664,10 @@ impl Session {
         .await?;
         let token = s(&login, "token")
             .ok_or_else(|| OmadaError::Api("jeton de connexion absent".into()))?;
+        // Over plain HTTP, no certificate was seen.
+        if let Some(pin) = pin.filter(|_| parsed.scheme() == "https") {
+            pin.signed_in.store(true, Ordering::Relaxed);
+        }
         Ok(Self {
             http,
             base,
@@ -762,21 +779,27 @@ fn unwrap(v: Value) -> Result<Value, OmadaError> {
     }
 }
 
-/// Reads every site the account can see. Also returns the fingerprint of the pinned certificate.
-pub async fn collect(cfg: &OmadaConfig) -> Result<(Vec<L2Info>, Option<String>), OmadaError> {
+/// Reads every site the account can see. Also returns the fingerprint of the certificate to
+/// remember, even when the reading fails after the sign-in.
+pub async fn collect(cfg: &OmadaConfig) -> (Result<Vec<L2Info>, OmadaError>, Option<String>) {
     let pin = match &cfg.tls {
         Tls::Verify => None,
         Tls::Pinned(p) => Some(Arc::new(Pin::new(p.clone()))),
     };
-    let res = timeout(TOTAL_TIMEOUT, read_sites(cfg, pin.as_ref())).await;
-    if let Some(got) = pin.as_ref().and_then(|p| p.refused.get()) {
-        return Err(OmadaError::Certificate(got.clone()));
+    let res = timeout(TOTAL_TIMEOUT, read_sites(cfg, pin.as_ref()))
+        .await
+        .unwrap_or_else(|_| Err(OmadaError::Api("trop lent, lecture abandonnée".into())));
+    let Some(pin) = pin else {
+        return (res, None);
+    };
+    if let Some(got) = pin.refused.get() {
+        return (Err(OmadaError::Certificate(got.clone())), None);
     }
-    let l2 =
-        res.unwrap_or_else(|_| Err(OmadaError::Api("trop lent, lecture abandonnée".into())))?;
-    // Over plain HTTP, no certificate was seen.
-    let seen = pin.filter(|_| cfg.url.starts_with("https://"));
-    Ok((l2, seen.and_then(|p| p.accepted.get().cloned())))
+    if pin.bad_signature.load(Ordering::Relaxed) {
+        return (Err(OmadaError::Signature), None);
+    }
+    let signed_in = pin.signed_in.load(Ordering::Relaxed);
+    (res, pin.accepted.get().filter(|_| signed_in).cloned())
 }
 
 /// Devices get their uplink from the topology.
@@ -1065,23 +1088,25 @@ mod tests {
         let wait = Duration::from_secs(5);
         let (url, asked) = https(KEY);
         // First contact: accepted (this controller then answers with an error).
-        let e = collect(&cfg(&url, None)).await.unwrap_err();
+        let (res, cert) = collect(&cfg(&url, None)).await;
+        assert_eq!(cert, None, "not remembered before a sign-in");
+        let e = res.unwrap_err();
         assert!(matches!(&e, OmadaError::Api(m) if m.contains("-7")), "{e}");
         assert!(asked.recv_timeout(wait).unwrap());
         // Another certificate than the known one: refused before anything is sent.
-        let e = collect(&cfg(&url, Some("00"))).await.unwrap_err();
+        let e = collect(&cfg(&url, Some("00"))).await.0.unwrap_err();
         let OmadaError::Certificate(real) = e else {
             panic!("{e}")
         };
         assert!(!asked.recv_timeout(wait).unwrap());
         // The fingerprint given in the message is the one to configure.
-        let e = collect(&cfg(&url, Some(&real))).await.unwrap_err();
+        let e = collect(&cfg(&url, Some(&real))).await.0.unwrap_err();
         assert!(matches!(e, OmadaError::Api(_)), "{e}");
         assert!(asked.recv_timeout(wait).unwrap());
         // A copy of the right certificate without its key.
         let (url, asked) = https(OTHER_KEY);
-        let e = collect(&cfg(&url, Some(&real))).await.unwrap_err();
-        assert!(matches!(e, OmadaError::Http(_)), "{e}");
+        let e = collect(&cfg(&url, Some(&real))).await.0.unwrap_err();
+        assert!(matches!(e, OmadaError::Signature), "{e}");
         assert!(!asked.recv_timeout(wait).unwrap());
     }
 

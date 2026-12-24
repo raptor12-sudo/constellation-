@@ -295,7 +295,7 @@ if [ "${CURRENT}" = "${LATEST#v}" ] && [ "$MODE" != "--force" ]; then
 fi
 
 if [ "$MODE" = "--auto" ] && [ "$(cat "$SKIP" 2>/dev/null)" = "${LATEST#v}" ]; then
-  echo "Version ${LATEST#v} écartée par un retour en arrière. Pour l'installer : sudo constellation-update"
+  echo "Version ${LATEST#v} écartée (retour en arrière ou échec). Pour l'installer : sudo constellation-update"
   exit 0
 fi
 
@@ -390,6 +390,8 @@ if [ "$SAME" = 1 ]; then
   exit 1
 fi
 echo "La nouvelle version ne répond pas : retour à la version précédente." >&2
+# Not every night again: by hand, or with the next version.
+if [ "$MODE" = "--auto" ]; then install -d -m 0700 "$BACKUPS"; echo "${LATEST#v}" >"$SKIP"; fi
 if [ -f "$BIN.previous" ]; then
   stop_service
   if [ -f "$BACKUP" ]; then restore_db failed-update; fi

@@ -321,20 +321,21 @@ impl Runner {
         if cfg.tls == omada::Tls::Pinned(None) {
             cfg.tls = omada::Tls::Pinned(known.clone());
         }
-        let (l2, ok, level, line) = match omada::collect(&cfg).await {
-            Ok((l2, cert)) => {
-                if let Some(cert) = cert.filter(|c| known.as_ref() != Some(c)) {
-                    let line = format!("Omada : certificat du contrôleur retenu, empreinte {cert}");
-                    let kv = (cfg.url.clone(), cert);
-                    let saved = self
-                        .store
-                        .call(move |c| query::set_kv(c, OMADA_CERT_KEY, &kv))
-                        .await;
-                    match saved {
-                        Ok(()) => self.store.log(&self.bus, "info", "fast", line).await,
-                        Err(e) => tracing::warn!("Omada: certificate not saved: {e}"),
-                    }
-                }
+        let (res, cert) = omada::collect(&cfg).await;
+        if let Some(cert) = cert.filter(|c| known.as_ref() != Some(c)) {
+            let line = format!("Omada : certificat du contrôleur retenu, empreinte {cert}");
+            let kv = (cfg.url.clone(), cert);
+            let saved = self
+                .store
+                .call(move |c| query::set_kv(c, OMADA_CERT_KEY, &kv))
+                .await;
+            match saved {
+                Ok(()) => self.store.log(&self.bus, "info", "fast", line).await,
+                Err(e) => tracing::warn!("Omada: certificate not saved: {e}"),
+            }
+        }
+        let (l2, ok, level, line) = match res {
+            Ok(l2) => {
                 let added = merge_l2(hosts, &l2, subnets, local_ips);
                 let infra = l2.iter().filter(|e| e.role != "client").count();
                 let line = format!(

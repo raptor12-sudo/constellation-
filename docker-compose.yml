@@ -40,7 +40,7 @@ services:
   # The Docker socket gives full control of the machine: only this small filter holds it, and lets
   # through what the inventory reads. No network: the two containers share a socket file.
   docker-proxy:
-    image: wollomatic/socket-proxy:1.14.0
+    image: wollomatic/socket-proxy:1.14.0@sha256:fead157c4de4092461267092be49c993c2e6dd296a54c89ed04b8c870016b045
     container_name: constellation-docker-proxy
     restart: unless-stopped
     user: "0:0"                   # owner of the Docker socket, without any capability
