@@ -663,8 +663,8 @@ outbound call.
 - **Links do not depend on Omada**: `frontend/src/graph/links.ts` turns each source into links that
   are certain or supposed. Another controller, or LLDP, is one more function in `SOURCES`.
 - **Down, cut, absent**: *down* is fixed equipment, a critical device or a container in error. *Cut*
-  needs a certain link, a parent that is down or cut, and a device that answered until then. Anything
-  else is *absent*. A supposed link is dashed and never used to deduce a cut.
+  needs a certain link, a parent that is down or cut with nothing answering behind it, and a device that stopped within three
+  scans of it. Anything else is *absent*. A supposed link is dashed and never used to deduce a cut.
 - **Unknown connections** go to a dashed zone per subnet, so the map is useful without a controller.
 - **Known limit**: Omada only lists connected clients and `apply_l2` clears the others, so with a
   real controller a client that drops becomes absent in the zone, not cut. Keeping the last known

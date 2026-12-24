@@ -201,6 +201,7 @@ export function createMapView(): HTMLElement {
           ? h(
               'button.btn',
               {
+                'data-k': 'all-rows',
                 onclick: () => {
                   allRows = true;
                   renderTable(m);

@@ -177,7 +177,7 @@ le préfixe d'un numéro de téléphone indique le pays. `B8:27:EB`, c'est la fo
 - **Un appareil qui change d'adresse reste le même appareil.** Votre téléphone obtient parfois une
   nouvelle IP de la box (on parle de « bail DHCP »). Comme Constellation le reconnaît à son adresse
   MAC, il met simplement l'IP à jour au lieu de créer un doublon.
-- **Un appareil qui ne répond plus** passe en **hors ligne** (grisé, en pointillés sur la carte).
+- **Un appareil qui ne répond plus** passe en **hors ligne** (« absent », « en panne » ou « coupé » sur la carte, voir plus bas).
   S'il revient, il redevient en ligne et garde tout son historique.
 - **Au bout de 7 jours d'absence**, il est oublié automatiquement, pour ne pas encombrer la carte
   avec de vieux appareils.
@@ -411,7 +411,8 @@ donc son branchement : il passe dans la zone « branchement inconnu », « absen
 
 - **Cliquer** sur un appareil : son résumé s'affiche à droite, avec un bouton vers la **fiche
   complète**. Sur un écran étroit, la fiche s'ouvre directement.
-- **Replier** une branche. Au-delà de 40 appareils, celles qui n'ont aucun problème le sont déjà.
+- **Replier** une branche. Au-delà de 40 appareils, celles qui n'ont aucun problème le sont déjà,
+  y compris la zone des branchements inconnus.
 - **Traiter** les points listés à droite, ou parcourir le tableau sous la carte.
 
 **Raccourcis clavier** : `/` ou `Ctrl K` pour chercher, les flèches pour aller d'un appareil à

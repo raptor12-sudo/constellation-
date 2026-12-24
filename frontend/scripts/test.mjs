@@ -56,15 +56,19 @@ try {
   const host = (id, n, more = {}) => device(id, { interfaces: [{ ip: `10.0.0.${n}`, mac: mac(n), network_id: 'subnet:10.0.0.0/24' }], last_seen: 100, ...more });
   const on = (n, more = {}) => ({ meta: { l2: { uplink_mac: mac(n).toUpperCase(), uplink_port: '3', ...more } } });
   const off = { status: 'offline' };
-  const net = (devices, maintenance) => buildMap({ ...snap(devices, maintenance), scans: { last: { docker: { started: 100 } } } }, true);
+  const net = (devices, maintenance) => buildMap({ ...snap(devices, maintenance), settings: { intervals: { fast: 60 } }, scans: { last: { docker: { started: 100 } } } }, true);
   const states = (m) => Object.fromEntries([...m.nodes].map(([k, n]) => [k, n.state]));
   const gw = host('gw', 10, { role: 'gateway' });
   const sw = (more) => host('sw', 20, { category: 'switch', ...on(10), ...more });
 
   // The switch is broken; what answered until then is cut, what had left before is absent.
-  let m = net([gw, sw(off), host('pc', 30, { ...on(20), ...off }), host('old', 40, { ...on(20), ...off, last_seen: 50 }), host('ok', 50, on(20))]);
-  assert.deepEqual(states(m), { gw: 'ok', sw: 'down', pc: 'cut', old: 'absent', ok: 'ok' });
+  let m = net([gw, sw(off), host('pc', 30, { ...on(20), ...off }), host('old', 40, { ...on(20), ...off, last_seen: 50 })]);
+  assert.deepEqual(states(m), { gw: 'ok', sw: 'down', pc: 'cut', old: 'absent' });
   assert.equal(m.nodes.get('pc').label, 'coupé, sw en panne');
+  // Silent, but it still carries traffic, or it stopped long before: nothing behind it is cut.
+  m = net([gw, sw(off), host('pc', 30, { ...on(20), ...off }), host('ok', 50, on(20))]);
+  assert.equal(m.nodes.get('pc').state, 'absent');
+  assert.equal(net([gw, sw(off), host('pc', 30, { ...on(20), ...off, last_seen: 9000 })]).nodes.get('pc').state, 'absent');
   // Two levels down, the origin is named; a planned stop cuts nothing.
   const chain = [host('ap', 30, { category: 'ap', ...on(20), ...off }), host('tel', 40, { ...on(30, { wireless: true }), ...off })];
   assert.equal(net([gw, sw(off), ...chain]).nodes.get('tel').label, 'coupé, sw en panne');

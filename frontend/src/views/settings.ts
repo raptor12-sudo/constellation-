@@ -233,7 +233,7 @@ export async function renderSettingsPage(root: HTMLElement, account: AccountInfo
         ),
       ),
     );
-    const offline = h('input', { type: 'checkbox', role: 'switch', checked: state.filters.offline, 'aria-label': 'Afficher les anciens réseaux et les appareils hors ligne' }) as HTMLInputElement;
+    const offline = h('input', { type: 'checkbox', role: 'switch', checked: state.filters.offline, 'aria-label': 'Afficher les appareils hors ligne dans les listes' }) as HTMLInputElement;
     offline.addEventListener('change', () => setShowOffline(offline.checked));
     const display = h(
       'section.field-group',
@@ -246,7 +246,7 @@ export async function renderSettingsPage(root: HTMLElement, account: AccountInfo
         h(
           'div.check-row',
           {},
-          h('div', {}, h('div', { style: 'font-weight:500;color:var(--color-text-strong)' }, 'Anciens réseaux et appareils hors ligne'), h('div.hint', { style: 'margin:0' }, 'Désactivé : la carte ne montre que les réseaux où Constellation est branché et les appareils actifs.')),
+          h('div', {}, h('div', { style: 'font-weight:500;color:var(--color-text-strong)' }, 'Appareils hors ligne dans les listes'), h('div.hint', { style: 'margin:0' }, 'Désactivé : la liste des appareils ne montre que ceux qui répondent. La carte les montre toujours.')),
           h('label.switch', {}, offline, h('span')),
         ),
       ),

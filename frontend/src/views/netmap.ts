@@ -230,8 +230,10 @@ export function createNetMap(onSelect: (id: string) => void): NetMapView {
 
   function redraw(): void {
     keepFocus(body, () => {
-      const [gw, ...others] = map.roots;
-      const under = gw?.kids.length ? children({ ...gw, kids: gw.kids }) : [];
+      // Without a known gateway, no equipment is drawn above the others.
+      const gw = map.roots.find((n) => n.device.role === 'gateway');
+      const others = map.roots.filter((n) => n !== gw);
+      const under = gw?.kids.length ? children(gw) : [];
       const zones = map.zones.map(zone);
       setChildren(
         body,

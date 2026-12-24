@@ -439,8 +439,8 @@ export function mountShell(root: HTMLElement, opts: ShellOptions): void {
     const on = state.route === 'map';
     setChildren(
       pageSub,
-      on && nets.length ? h('span.mono', {}, nets.slice(0, 2).join(', ') + (nets.length > 2 ? ` et ${nets.length - 2} autres` : '')) : null,
-      on && done ? h('span', {}, 'Dernier scan à ', h('span.mono', {}, clock(done).slice(0, 5))) : null,
+      on && nets.length ? h('span.mono', {}, nets.slice(0, 2).join(', ') + (nets.length > 2 ? ` et ${nets.length - 2} autre${nets.length > 3 ? 's' : ''}` : '')) : null,
+      on && done ? h('span', {}, new Date(done * 1000).toDateString() === new Date().toDateString() ? 'Dernier scan à ' : `Dernier scan le ${new Date(done * 1000).toLocaleDateString('fr-FR')} à `, h('span.mono', {}, clock(done).slice(0, 5))) : null,
     );
   }
 

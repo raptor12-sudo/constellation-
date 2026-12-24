@@ -141,7 +141,7 @@ function setFlag(key: string, filter: 'offline' | 'docker', on: boolean): void {
   update({ filters: { ...state.filters, [filter]: on } });
 }
 
-/** Shows or hides old networks and offline devices. */
+/** Shows or hides offline devices in the lists. */
 export const setShowOffline = (on: boolean): void => setFlag(OFFLINE_KEY, 'offline', on);
 /** Shows or hides containers and Docker networks on the map. */
 export const setDockerLayer = (on: boolean): void => setFlag(DOCKER_KEY, 'docker', on);

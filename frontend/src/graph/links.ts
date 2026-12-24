@@ -91,6 +91,10 @@ export function buildMap(snap: StateSnapshot, withDocker: boolean): NetMap {
     parent.kids.push(child);
   }
 
+  /** Three missed scans: beyond that, two silences are not the same event. */
+  const together = 3 * snap.settings.intervals.fast;
+  /** Something still answers behind it, so it carries traffic even if it is silent itself. */
+  const passes = (n: MapNode): boolean => n.kids.some((k) => k.link?.medium !== 'docker' && (isOnline(k.device) || passes(k)));
   const lastDocker = snap.scans.last.docker?.started ?? 0;
   const seen = new Set<string>();
   const setState = (n: MapNode): MapNode => {
@@ -108,7 +112,7 @@ export function buildMap(snap: StateSnapshot, withDocker: boolean): NetMap {
       return n;
     }
     if (snap.maintenance[d.id]) [n.state, n.label] = ['absent', 'en maintenance'];
-    else if (n.link?.certain && parent && !isOnline(parent.device) && parent.state !== 'absent' && (lost || (!box && d.last_seen >= parent.device.last_seen))) {
+    else if (n.link?.certain && parent && !isOnline(parent.device) && parent.state !== 'absent' && (lost || (!box && d.last_seen >= parent.device.last_seen && d.last_seen <= parent.device.last_seen + together && !passes(parent)))) {
       // It answered until its parent stopped: a device that left earlier is simply absent.
       [n.state, n.label] = ['cut', `coupé, ${deviceName(cause(parent))} en panne`];
     } else if (d.notes?.critical || (box ? d.status === 'dead' || d.status === 'restarting' : d.role === 'gateway' || FIXED.has(d.category ?? '') || n.kids.some((k) => k.link?.medium !== 'docker'))) {

@@ -1,5 +1,8 @@
 # Network map: functional and visual specification
 
+> Superseded for the current map (2026-12-23): it is now an HTML tree without fcose nor organic and
+> topology views. See "Network map as a tree" in `DECISIONS.md`.
+
 Status marks follow the [legend](README.md#status-legend-used-everywhere): ✅ implemented and
 verified, 🟡 partial, 🔜 planned, 💡 proposal awaiting approval.
 
