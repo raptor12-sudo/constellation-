@@ -1240,6 +1240,8 @@ async fn ignore_and_maintenance_from_the_api() {
     )
     .await;
     wait_idle(&app, None).await;
+    // A scan is marked as done just before its alerts are evaluated.
+    runner.evaluate_alerts().await;
     let (_, alerts) = call(&app, "GET", "/api/alerts", None, None).await;
     let a = alerts
         .as_array()
