@@ -6,17 +6,18 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: |
-          sudo apt-get update -qq; sudo apt-get install -y -qq tcpdump strace >/dev/null 2>&1; tcpdump --version; ls /etc/apparmor.d | grep tcpdump
-          CAPS="$(sed -n 's/^CapabilityBoundingSet=//p' deploy/pi/constellation.service)"
-          SAND="-p ProtectSystem=strict -p ProtectHome=true -p PrivateTmp=true -p ProtectKernelModules=true -p ProtectKernelTunables=true -p ProtectControlGroups=true -p RestrictSUIDSGID=true -p LockPersonality=true"
-          t() { n="$1"; shift; echo "== $n"; sudo systemd-run --quiet --wait --pipe "$@" 2>&1 | grep -vE "^[0-9:.]+ (lo|eth0|enp|docker0|IP|\?)" | tail -${L:-4}; }
-          T="timeout 4 tcpdump -i any -c 1 -n"
-          t plain $T
-          t nnp -p NoNewPrivileges=true $T
-          t caps -p CapabilityBoundingSet="$CAPS" $T
-          t sandbox-of-main -p NoNewPrivileges=true $SAND $T
-          t all -p NoNewPrivileges=true $SAND -p CapabilityBoundingSet="$CAPS" $T
-          for c in CAP_SYS_ADMIN CAP_CHOWN CAP_DAC_OVERRIDE CAP_SYS_CHROOT CAP_AUDIT_WRITE CAP_FOWNER CAP_SETFCAP; do t "caps + $c" -p CapabilityBoundingSet="$CAPS $c" $T; done
-          L=40 t strace -p CapabilityBoundingSet="$CAPS" strace -f -e trace=prctl,capset,setuid,setgid,setresuid,setresgid,setgroups,initgroups timeout 4 tcpdump -i any -c 1 -n
-          sudo dmesg | grep -i apparmor | tail -5
+      - env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          sudo apt-get update -qq; sudo apt-get install -y -qq nmap tcpdump strace >/dev/null 2>&1
+          gh release download v0.16.0 -p constellation-linux-amd64.tar.gz -D /tmp/r; tar -C /tmp/r -xzf /tmp/r/*.gz; sudo install /tmp/r/constellation-linux-amd64/constellation /usr/local/bin/
+          printf 'PORT=18399\nBIND_ADDR=127.0.0.1\nDATA_DIR=/var/lib/constellation\nAUTH_PASSWORD=x-test-x\nSCAN_SUBNETS=127.0.0.1/32\nTRAFFIC_CAPTURE=true\nTRAFFIC_IFACE=any\n' | sudo tee /etc/constellation.env >/dev/null
+          sudo install -d /var/lib/constellation
+          run() { echo "== $1"; sudo cp /tmp/u /etc/systemd/system/constellation.service; sudo systemctl daemon-reload; S=$(date +%s); sudo systemctl restart constellation; sleep 4; pgrep -x tcpdump >/dev/null && echo capturing; sudo journalctl -u constellation --since "@$S" --no-pager -o cat | grep -i tcpdump | cut -c1-200; }
+          N=deploy/pi/constellation.service
+          grep -v CapabilityBoundingSet $N >/tmp/u; run "unit of main"
+          cp $N /tmp/u; run "new unit"
+          for k in NoNewPrivileges ProtectSystem ProtectHome PrivateTmp ProtectKernelModules ProtectKernelTunables ProtectControlGroups RestrictSUIDSGID LockPersonality MemoryMax; do grep -v "^$k=" $N >/tmp/u; run "new unit without $k"; done
+          grep -v CapabilityBoundingSet $N | grep -v NoNewPriv >/tmp/u; run "main without NNP"
+          printf '#!/bin/sh\nexec strace -f -o /tmp/st /usr/bin/tcpdump "$@"\n' | sudo tee /usr/local/bin/tcpdump >/dev/null; sudo chmod +x /usr/local/bin/tcpdump
+          sudo sed 's/PrivateTmp=true/PrivateTmp=false/; /ProtectSystem/d' $N | sudo tee /tmp/u >/dev/null; run "strace"; sudo grep -E "EPERM|EACCES|setuid|setgid|setres|setgroups|capset|PR_" /tmp/st | tail -40
+          sudo dmesg | grep -i "apparmor=" | grep -v ibverbs | tail -5 | cut -c1-330
