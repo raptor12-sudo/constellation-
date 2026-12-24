@@ -64,5 +64,12 @@ echo "ok: turns the nightly update on"
 api POST system/update/apply '{"kind":"rollback"}' >/dev/null
 until_ok "starts the updater" test -s /usr/local/updater-ran
 [ "$(awk '{ print $2 }' /usr/local/updater-ran)" = "$(awk '/CapBnd/ { print $2 }' /proc/1/status)" ] || fail "the updater inherits the sandbox"
+# A database put back by hand, that belongs to another user.
+systemctl stop constellation
+chown -R nobody /var/lib/constellation
+systemctl start constellation
+until_ok "starts with the files of another user" curl -fs -o /dev/null "$URL/api/health"
+api PUT settings "$(cat /tmp/settings)" >/dev/null || fail "cannot write its database"
+echo "ok: writes to it"
 systemctl stop constellation
 echo "All service tests passed."

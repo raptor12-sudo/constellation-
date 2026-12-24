@@ -9,11 +9,12 @@ ExecStart=/usr/local/bin/constellation
 Restart=on-failure
 RestartSec=5
 # nmap needs root for ARP discovery, SYN scans and OS detection; the rest is sandboxed.
-User=root
+# No "User=root": it is the default, and written here some versions of systemd (259) take SETUID away.
 NoNewPrivileges=true
-# nmap and tcpdump: NET_*. Names of the listening programs: SYS_PTRACE, DAC_READ_SEARCH.
-# tcpdump leaves root by itself (SETUID, SETGID, SETPCAP) and is then stopped from here (KILL).
-CapabilityBoundingSet=CAP_NET_RAW CAP_NET_ADMIN CAP_NET_BIND_SERVICE CAP_SYS_PTRACE CAP_DAC_READ_SEARCH CAP_SETUID CAP_SETGID CAP_SETPCAP CAP_KILL
+# nmap and tcpdump: NET_*. Names of the listening programs: SYS_PTRACE. Files of any owner, among
+# those the lines below allow: DAC_OVERRIDE. tcpdump leaves root by itself (SETUID, SETGID) and is
+# then stopped from here (KILL).
+CapabilityBoundingSet=CAP_NET_RAW CAP_NET_ADMIN CAP_NET_BIND_SERVICE CAP_SYS_PTRACE CAP_DAC_OVERRIDE CAP_SETUID CAP_SETGID CAP_KILL
 ProtectSystem=strict
 ProtectHome=true
 PrivateTmp=true
