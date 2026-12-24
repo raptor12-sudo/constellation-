@@ -831,7 +831,24 @@ impl DemoNet {
             mac_of("sw-omada-core", &self.hosts),
             mac_of("eap-salon", &self.hosts),
         );
+        let read_at = Some(crate::store::now());
+        // Steady throughput (bit/s) that depends only on the device.
+        let traffic = |h: &DemoHost| {
+            let n = i64::from(h.ip);
+            let (down, up) = match h.hostname {
+                "nas.home.lan" => (212_000_000, 46_000_000),
+                n if n.starts_with("esp") || n.starts_with("shelly") => (4_000, 9_000),
+                _ => (n * 7919 % 260 * 100_000, n * 104_729 % 60 * 100_000),
+            };
+            omada::Traffic {
+                down: h.online.then_some(down),
+                up: h.online.then_some(up),
+                ..omada::Traffic::default()
+            }
+        };
         let mut out = Vec::new();
+        let mut ports = Vec::new();
+        let mut next_port = 0;
         for h in &self.hosts {
             let base = omada::L2Info {
                 mac: h.mac.to_string(),
@@ -850,15 +867,28 @@ impl DemoNet {
                 clients: None,
                 online: h.online,
                 site: "Maison".into(),
+                detail: omada::Detail {
+                    uptime: Some(3600 * (5 + i64::from(h.ip) * 7)),
+                    traffic: traffic(h),
+                    read_at,
+                    ..omada::Detail::default()
+                },
             };
             let e = match h.hostname {
                 "opnsense.home.lan" => continue,
                 "sw-omada-core" => omada::L2Info {
                     role: "switch".into(),
-                    model: Some("SG2210MP v1".into()),
+                    model: Some("SG2428P v5".into()),
                     uplink_mac: gw.clone(),
                     uplink_name: Some("opnsense".into()),
                     clients: Some(9),
+                    detail: omada::Detail {
+                        firmware: Some("5.0.14".into()),
+                        cpu: Some(12),
+                        mem: Some(46),
+                        traffic: omada::Traffic::default(),
+                        ..base.detail.clone()
+                    },
                     ..base
                 },
                 "eap-salon" => omada::L2Info {
@@ -868,6 +898,32 @@ impl DemoNet {
                     uplink_name: Some("sw-omada-core".into()),
                     uplink_port: Some("8".into()),
                     clients: Some(WIFI.len() as i64),
+                    detail: omada::Detail {
+                        firmware: Some("1.0.9".into()),
+                        upgrade: Some(true),
+                        cpu: Some(9),
+                        mem: Some(52),
+                        traffic: omada::Traffic::default(),
+                        radios: vec![
+                            omada::Radio {
+                                band: "2,4 GHz",
+                                channel: Some("6".into()),
+                                width: Some("20MHz".into()),
+                                power: Some(20),
+                                busy: Some(71),
+                                interference: Some(48),
+                            },
+                            omada::Radio {
+                                band: "5 GHz",
+                                channel: Some("36".into()),
+                                width: Some("80MHz".into()),
+                                power: Some(23),
+                                busy: Some(18),
+                                interference: Some(4),
+                            },
+                        ],
+                        ..base.detail.clone()
+                    },
                     ..base
                 },
                 n if WIFI.contains(&n) => {
@@ -886,17 +942,76 @@ impl DemoNet {
                         wireless: true,
                         signal: Some(signal),
                         rssi: Some(-95 + signal / 2),
+                        vlan: Some(if n.starts_with("esp") || n.starts_with("shelly") {
+                            20
+                        } else {
+                            1
+                        }),
+                        detail: omada::Detail {
+                            band: Some(if n.starts_with("esp") || n.starts_with("shelly") {
+                                "2,4 GHz"
+                            } else {
+                                "5 GHz"
+                            }),
+                            ..base.detail.clone()
+                        },
                         ..base
                     }
                 }
-                _ => omada::L2Info {
-                    uplink_mac: sw.clone(),
-                    uplink_name: Some("sw-omada-core".into()),
-                    uplink_port: Some(((h.ip as u32 % 7) + 1).to_string()),
-                    ..base
-                },
+                _ => {
+                    // Port 8 powers the access point, the last one goes to the gateway.
+                    next_port += if next_port == 7 { 2 } else { 1 };
+                    omada::L2Info {
+                        uplink_mac: sw.clone(),
+                        uplink_name: Some("sw-omada-core".into()),
+                        uplink_port: Some(next_port.to_string()),
+                        ..base
+                    }
+                }
             };
+            if let Some(port) = e.uplink_port.as_ref().and_then(|p| p.parse().ok()) {
+                ports.push(omada::PortInfo {
+                    port,
+                    link: Some(e.online),
+                    speed: e.online.then_some(1000),
+                    poe: (e.role == "ap" && e.online).then_some(8.6),
+                    traffic: e.detail.traffic.clone(),
+                    ..omada::PortInfo::default()
+                });
+            }
             out.push(e);
+        }
+        let total = |wifi_only: bool| {
+            let sum = |f: fn(&omada::Traffic) -> Option<i64>| {
+                out.iter()
+                    .filter(|e| e.wireless || !wifi_only)
+                    .filter_map(|e| f(&e.detail.traffic))
+                    .sum()
+            };
+            omada::Traffic {
+                down: Some(sum(|t| t.down)),
+                up: Some(sum(|t| t.up)),
+                ..omada::Traffic::default()
+            }
+        };
+        let (all, wifi) = (total(false), total(true));
+        if let Some(p) = ports.iter_mut().find(|p| p.poe.is_some()) {
+            p.traffic = wifi;
+        }
+        if let Some(e) = out.iter_mut().find(|e| e.role == "switch") {
+            for port in 1..=28 {
+                if ports.iter().all(|p| p.port != port) {
+                    ports.push(omada::PortInfo {
+                        port,
+                        link: Some(port == 28),
+                        speed: (port == 28).then_some(1000),
+                        ..omada::PortInfo::default()
+                    });
+                }
+            }
+            ports.sort_by_key(|p| p.port);
+            e.detail.ports = ports;
+            e.detail.traffic = all;
         }
         out
     }

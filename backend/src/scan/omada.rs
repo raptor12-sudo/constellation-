@@ -13,6 +13,8 @@
 //! - `GET  /{id}/api/v2/sites/{key}/topology` → `topologyArray` tree with `wiredUpInfo`
 //! - clients: `GET /{id}/api/v2/sites/{key}/clients` (paged `currentPage`/`currentPageSize`),
 //!   or from 6.2 `POST /openapi/v2/{id}/sites/{key}/clients` (paged `page`/`pageSize`)
+//! - `GET  /{id}/api/v2/sites/{key}/{switches|eaps|gateways}/{mac}` → ports or radios of one
+//!   piece of equipment
 //!
 //! Every answer is `{errorCode, msg, result}`; `errorCode != 0` is an error. Like other scanners,
 //! this module never touches the database: it returns [`L2Info`] records.
@@ -21,7 +23,9 @@ use std::collections::HashMap;
 use std::net::Ipv4Addr;
 use std::time::Duration;
 
+use futures_util::{StreamExt, stream};
 use serde_json::{Value, json};
+use tokio::time::{Instant, timeout, timeout_at};
 
 use super::normalize_mac;
 
@@ -29,6 +33,14 @@ const TIMEOUT: Duration = Duration::from_secs(20);
 const PAGE: u64 = 500;
 /// Upper bound on client pages, so a misbehaving controller cannot loop forever.
 const MAX_PAGES: u64 = 40;
+/// Equipment is read one by one: a few at a time, each briefly, and all of it within a budget, so
+/// a slow controller never holds the scan. What was not read keeps its previous details.
+// shortcut: past the budget, always the same equipment is left out; rotate if a site ever hits it.
+const DETAIL_AT_ONCE: usize = 4;
+const DETAIL_TIMEOUT: Duration = Duration::from_secs(8);
+const DETAIL_BUDGET: Duration = Duration::from_secs(30);
+/// No equipment has that many ports; bounds what a misbehaving controller can store.
+const MAX_PORTS: usize = 128;
 
 #[derive(Debug, Clone)]
 pub struct OmadaConfig {
@@ -109,6 +121,94 @@ pub struct L2Info {
     pub clients: Option<i64>,
     pub online: bool,
     pub site: String,
+    #[serde(flatten)]
+    pub detail: Detail,
+}
+
+/// Everything here is optional: what the controller does not say is left out, never guessed.
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize)]
+pub struct Detail {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub firmware: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub upgrade: Option<bool>,
+    /// Seconds since start (equipment) or connection (client).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub uptime: Option<i64>,
+    /// Percent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cpu: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mem: Option<i64>,
+    /// Wi-Fi band of a client.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub band: Option<&'static str>,
+    /// Traffic of a client; equipment has it on its ports.
+    #[serde(flatten)]
+    pub traffic: Traffic,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub ports: Vec<PortInfo>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub radios: Vec<Radio>,
+    /// When the traffic, ports and radios were read. Absent: this scan could not read them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub read_at: Option<i64>,
+}
+
+/// Seen from the device: `down` goes to it (or, on a WAN port, comes from the Internet).
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize)]
+pub struct Traffic {
+    /// Byte counters.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub down_bytes: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub up_bytes: Option<i64>,
+    /// Average bit/s since the previous scan, worked out by `store::ingest`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub down: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub up: Option<i64>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize)]
+pub struct PortInfo {
+    pub port: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub link: Option<bool>,
+    /// Mbit/s.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub speed: Option<i64>,
+    /// Watts delivered.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub poe: Option<f64>,
+    /// Blocked by the spanning tree (loop).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub blocked: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub wan: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub internet: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ip: Option<Ipv4Addr>,
+    #[serde(flatten)]
+    pub traffic: Traffic,
+}
+
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct Radio {
+    pub band: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub channel: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub width: Option<String>,
+    /// dBm.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub power: Option<i64>,
+    /// Share of the time the channel is busy (received, sent, interference), in percent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub busy: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub interference: Option<i64>,
 }
 
 fn s(v: &Value, k: &str) -> Option<String> {
@@ -124,6 +224,34 @@ fn s(v: &Value, k: &str) -> Option<String> {
 fn i(v: &Value, k: &str) -> Option<i64> {
     v.get(k)
         .and_then(|x| x.as_i64().or_else(|| x.as_str()?.parse().ok()))
+}
+
+/// Yes/no fields come as booleans or as 0/1.
+fn flag(v: &Value, k: &str) -> Option<bool> {
+    v.get(k)
+        .and_then(Value::as_bool)
+        .or_else(|| i(v, k).map(|n| n != 0))
+}
+
+fn percent(v: &Value, k: &str) -> Option<i64> {
+    i(v, k).filter(|n| (0..=100).contains(n))
+}
+
+/// Byte counter: never negative.
+fn bytes(v: &Value, k: &str) -> Option<i64> {
+    i(v, k).filter(|n| *n >= 0)
+}
+
+/// `LinkSpeed` of the controller → Mbit/s.
+fn speed(v: &Value, k: &str) -> Option<i64> {
+    match i(v, k)? {
+        1 => Some(10),
+        2 => Some(100),
+        3 => Some(1000),
+        4 => Some(2500),
+        5 => Some(10_000),
+        _ => None,
+    }
 }
 
 fn ip(v: &Value) -> Option<Ipv4Addr> {
@@ -168,9 +296,115 @@ pub fn parse_devices(result: &Value, site: &str) -> Vec<L2Info> {
                 clients: i(d, "clientNum").or_else(|| i(d, "clientCount")),
                 online,
                 site: site.into(),
+                // The controller keeps the last figures of equipment it lost.
+                detail: if online {
+                    Detail {
+                        firmware: s(d, "firmwareVersion"),
+                        upgrade: flag(d, "needUpgrade"),
+                        uptime: bytes(d, "uptimeLong"),
+                        cpu: percent(d, "cpuUtil"),
+                        mem: percent(d, "memUtil"),
+                        ..Detail::default()
+                    }
+                } else {
+                    Detail::default()
+                },
             })
         })
         .collect()
+}
+
+/// `switches/{mac}`: state, speed, PoE and counters of each port.
+pub fn parse_switch_ports(sw: &Value) -> Vec<PortInfo> {
+    let ports = sw.get("ports").and_then(Value::as_array);
+    ports
+        .into_iter()
+        .flatten()
+        .take(MAX_PORTS)
+        .filter_map(|p| {
+            let st = p.get("portStatus").unwrap_or(&Value::Null);
+            let link = i(st, "linkStatus").filter(|n| *n >= 0).map(|n| n == 1);
+            let up = link == Some(true);
+            Some(PortInfo {
+                port: i(p, "port")?,
+                link,
+                speed: speed(st, "linkSpeed").filter(|_| up),
+                poe: st
+                    .get("poePower")
+                    .and_then(Value::as_f64)
+                    .filter(|w| *w > 0.0 && flag(st, "poe") != Some(false)),
+                blocked: flag(st, "stpDiscarding") == Some(true) && up,
+                // What the switch sends out of a port goes down to the device.
+                traffic: Traffic {
+                    down_bytes: bytes(st, "tx"),
+                    up_bytes: bytes(st, "rx"),
+                    ..Traffic::default()
+                },
+                ..PortInfo::default()
+            })
+        })
+        .collect()
+}
+
+/// `gateways/{mac}`: same for a gateway, whose WAN ports also know if the Internet answers.
+pub fn parse_gateway_ports(gw: &Value) -> Vec<PortInfo> {
+    let ports = gw.get("portStats").and_then(Value::as_array);
+    ports
+        .into_iter()
+        .flatten()
+        .take(MAX_PORTS)
+        .filter_map(|p| {
+            let link = i(p, "status").filter(|n| *n >= 0).map(|n| n == 1);
+            let wan = i(p, "mode") == Some(0);
+            let (tx, rx) = (bytes(p, "tx"), bytes(p, "rx"));
+            let (down_bytes, up_bytes) = if wan { (rx, tx) } else { (tx, rx) };
+            Some(PortInfo {
+                port: i(p, "port")?,
+                link,
+                speed: speed(p, "speed").filter(|_| link == Some(true)),
+                wan,
+                internet: flag(p, "internetState").filter(|_| wan),
+                ip: ip(p).filter(|a| wan && !a.is_unspecified()),
+                traffic: Traffic {
+                    down_bytes,
+                    up_bytes,
+                    ..Traffic::default()
+                },
+                ..PortInfo::default()
+            })
+        })
+        .collect()
+}
+
+/// `eaps/{mac}`: live state of each radio the access point has.
+pub fn parse_radios(ap: &Value) -> Vec<Radio> {
+    [
+        ("wp2g", "2,4 GHz"),
+        ("wp5g", "5 GHz"),
+        ("wp5g2", "5 GHz (2)"),
+        ("wp6g", "6 GHz"),
+    ]
+    .into_iter()
+    .filter_map(|(key, band)| {
+        let r = ap.get(key).filter(|r| r.is_object())?;
+        let used: Vec<i64> = ["rxUtil", "txUtil", "interUtil"]
+            .iter()
+            .filter_map(|k| percent(r, k))
+            .collect();
+        Some(Radio {
+            band,
+            // "6 / 2437MHz": the channel is enough.
+            channel: s(r, "actualChannel")
+                .and_then(|c| Some(c.split('/').next()?.trim().to_string()))
+                .filter(|c| !c.is_empty() && c != "0"),
+            width: s(r, "bandWidth"),
+            power: i(r, "txPower").filter(|p| *p > 0),
+            busy: (used.len() == 3).then(|| used.iter().sum::<i64>().min(100)),
+            interference: percent(r, "interUtil"),
+        })
+    })
+    .filter(|r| r.channel.is_some() || r.busy.is_some())
+    .collect()
 }
 
 /// `topology.topologyArray`: returns `mac → (uplink mac, uplink name, port on the uplink)`.
@@ -231,6 +465,21 @@ pub fn parse_client(c: &Value, site: &str) -> Option<L2Info> {
         clients: None,
         online: c.get("active").and_then(Value::as_bool).unwrap_or(true),
         site: site.into(),
+        detail: Detail {
+            uptime: bytes(c, "uptime"),
+            band: match i(c, "radioId").filter(|_| wireless) {
+                Some(0) => Some("2,4 GHz"),
+                Some(1 | 2) => Some("5 GHz"),
+                Some(3) => Some("6 GHz"),
+                _ => None,
+            },
+            traffic: Traffic {
+                down_bytes: bytes(c, "trafficDown"),
+                up_bytes: bytes(c, "trafficUp"),
+                ..Traffic::default()
+            },
+            ..Detail::default()
+        },
     })
 }
 
@@ -314,6 +563,39 @@ impl Session {
         )
     }
 
+    /// Completes connected equipment with its ports or radios. One that fails or takes too long is
+    /// left as it is, without `read_at`.
+    async fn details(&self, site: &str, devices: &mut [L2Info], deadline: Instant) {
+        let wanted: Vec<(usize, String)> = devices
+            .iter()
+            .enumerate()
+            .filter(|(_, d)| d.online)
+            .filter_map(|(n, d)| {
+                let kind = match d.role.as_str() {
+                    "switch" => "switches",
+                    "ap" => "eaps",
+                    "gateway" => "gateways",
+                    _ => return None,
+                };
+                let mac = d.mac.to_uppercase().replace(':', "-");
+                Some((n, format!("sites/{site}/{kind}/{mac}")))
+            })
+            .collect();
+        let mut answers = stream::iter(wanted)
+            .map(|(n, path)| async move { (n, timeout(DETAIL_TIMEOUT, self.get(&path)).await) })
+            .buffer_unordered(DETAIL_AT_ONCE);
+        while let Ok(Some((n, answer))) = timeout_at(deadline, answers.next()).await {
+            let Ok(Ok(v)) = answer else { continue };
+            let d = &mut devices[n];
+            match d.role.as_str() {
+                "switch" => d.detail.ports = parse_switch_ports(&v),
+                "gateway" => d.detail.ports = parse_gateway_ports(&v),
+                _ => d.detail.radios = parse_radios(&v),
+            }
+            d.detail.read_at = Some(crate::store::now());
+        }
+    }
+
     async fn clients(&self, site: &str) -> Result<Vec<Value>, OmadaError> {
         let mut out = Vec::new();
         for page in 1..=MAX_PAGES {
@@ -380,6 +662,7 @@ pub async fn collect(cfg: &OmadaConfig) -> Result<Vec<L2Info>, OmadaError> {
         .filter_map(|x| Some((s(x, "key")?, s(x, "name").unwrap_or_default())))
         .collect();
     let mut out = Vec::new();
+    let mut budget = DETAIL_BUDGET;
     for (key, name) in sites {
         let mut devices = parse_devices(&sess.get(&format!("sites/{key}/devices")).await?, &name);
         // The topology is a nice-to-have: an old controller without it still gives the lists.
@@ -393,13 +676,18 @@ pub async fn collect(cfg: &OmadaConfig) -> Result<Vec<L2Info>, OmadaError> {
                 }
             }
         }
+        // The list that places the clients comes first; the details only complete it.
+        let clients = sess.clients(&key).await?;
+        let read_at = Some(crate::store::now());
+        let started = Instant::now();
+        sess.details(&key, &mut devices, started + budget).await;
+        budget = budget.saturating_sub(started.elapsed());
         out.extend(devices);
-        out.extend(
-            sess.clients(&key)
-                .await?
-                .iter()
-                .filter_map(|c| parse_client(c, &name)),
-        );
+        out.extend(clients.iter().filter_map(|c| {
+            let mut c = parse_client(c, &name)?;
+            c.detail.read_at = read_at;
+            Some(c)
+        }));
     }
     Ok(out)
 }
@@ -462,6 +750,102 @@ mod tests {
         assert_eq!(c.ssid, None);
         assert_eq!(c.signal, None);
         assert!(parse_client(&json!({"mac": "bad"}), "x").is_none());
+    }
+
+    #[test]
+    fn details_of_each_kind_of_equipment() {
+        let sw = json!({"portNum": 10, "ports": [
+            {"port": 1, "portStatus": {"linkStatus": 1, "linkSpeed": 3, "poe": true, "poePower": 7.4, "tx": 5000, "rx": 100, "stpDiscarding": false}},
+            {"port": 2, "portStatus": {"linkStatus": 0, "linkSpeed": 3, "poe": false, "poePower": 0.0, "tx": 0, "rx": 0}},
+            {"port": 3, "portStatus": {"linkStatus": 1, "linkSpeed": 9, "stpDiscarding": true, "tx": -1}},
+            {"port": 4},
+            {"name": "no number"}
+        ]});
+        let p = parse_switch_ports(&sw);
+        assert_eq!(p.len(), 4);
+        assert_eq!(
+            (p[0].link, p[0].speed, p[0].poe),
+            (Some(true), Some(1000), Some(7.4))
+        );
+        assert_eq!(p[0].traffic.down_bytes, Some(5000));
+        // Nothing plugged in: no speed, no power.
+        assert_eq!((p[1].link, p[1].speed, p[1].poe), (Some(false), None, None));
+        // Unknown speed or counter: left out, not guessed.
+        assert!(p[2].blocked && p[2].speed.is_none() && p[2].traffic.down_bytes.is_none());
+        assert_eq!(p[3].link, None);
+
+        let gw = json!({"portStats": [
+            {"port": 1, "mode": 0, "status": 1, "speed": 4, "internetState": 1, "ip": "203.0.113.7", "tx": 10, "rx": 90},
+            {"port": 2, "mode": 1, "status": 1, "speed": 3, "internetState": 0, "tx": 80, "rx": 9}
+        ]});
+        let p = parse_gateway_ports(&gw);
+        assert_eq!(
+            (p[0].wan, p[0].internet, p[0].speed),
+            (true, Some(true), Some(2500))
+        );
+        // Down is from the Internet on the WAN side, to the device on the LAN side.
+        assert_eq!(p[0].traffic.down_bytes, Some(90));
+        assert_eq!(p[1].traffic.down_bytes, Some(80));
+        assert_eq!((p[1].internet, p[1].ip), (None, None));
+
+        let ap = json!({
+            "wp2g": {"actualChannel": "6 / 2437MHz", "bandWidth": "20MHz", "txPower": 20, "rxUtil": 10, "txUtil": 5, "interUtil": 40},
+            "wp5g": {"actualChannel": "36 / 5180MHz", "rxUtil": 1},
+            "wp6g": null
+        });
+        let r = parse_radios(&ap);
+        assert_eq!(r.len(), 2);
+        assert_eq!((r[0].channel.as_deref(), r[0].busy), (Some("6"), Some(55)));
+        assert_eq!(r[1].busy, None);
+        for junk in [
+            json!(null),
+            json!("x"),
+            json!({"ports": 3, "portStats": {}}),
+        ] {
+            assert!(parse_switch_ports(&junk).is_empty());
+            assert!(parse_gateway_ports(&junk).is_empty());
+            assert!(parse_radios(&junk).is_empty());
+        }
+    }
+
+    /// A controller where one switch answers, one fails and one never answers.
+    #[tokio::test]
+    async fn one_bad_switch_does_not_stop_the_others() {
+        use axum::{Json, Router, extract::Path, routing::get};
+        let app = Router::new().route(
+            "/id/api/v2/sites/s/switches/{mac}",
+            get(|Path(mac): Path<String>| async move {
+                match mac.as_str() {
+                    "AA-00-00-00-00-01" => {
+                        Json(json!({"errorCode": 0, "result": {"ports": [{"port": 1}]}}))
+                    }
+                    "AA-00-00-00-00-02" => Json(json!({"errorCode": -1, "msg": "no"})),
+                    _ => std::future::pending().await,
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        let sess = Session {
+            http: reqwest::Client::builder().no_proxy().build().unwrap(),
+            base,
+            id: "id".into(),
+            token: "t".into(),
+            version: "6.0".into(),
+        };
+        let list = json!([
+            {"type": "switch", "mac": "AA-00-00-00-00-03", "statusCategory": 1},
+            {"type": "switch", "mac": "AA-00-00-00-00-02", "statusCategory": 1},
+            {"type": "switch", "mac": "AA-00-00-00-00-01", "statusCategory": 1},
+            {"type": "switch", "mac": "AA-00-00-00-00-04", "statusCategory": 0}
+        ]);
+        let mut d = parse_devices(&list, "s");
+        let deadline = Instant::now() + Duration::from_secs(1);
+        sess.details("s", &mut d, deadline).await;
+        let read: Vec<bool> = d.iter().map(|d| d.detail.read_at.is_some()).collect();
+        assert_eq!(read, [false, false, true, false]);
+        assert_eq!(d[2].detail.ports.len(), 1);
     }
 
     #[test]

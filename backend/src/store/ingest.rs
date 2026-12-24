@@ -323,11 +323,52 @@ fn short_hostname(h: &str) -> &str {
     h.split('.').next().filter(|s| !s.is_empty()).unwrap_or(h)
 }
 
+/// Past this, an average between two readings says nothing about the present.
+const RATE_WINDOW: i64 = 3600;
+
+/// Average throughput (bit/s) of a client and of each port, from the byte counters of two readings.
+/// A counter that went back, or that started between the two, gives none.
+fn add_rates(old: &serde_json::Map<String, Value>, new: &mut serde_json::Map<String, Value>) {
+    let int = |m: &serde_json::Map<String, Value>, k: &str| m.get(k).and_then(Value::as_i64);
+    let (Some(t0), Some(t1)) = (int(old, "read_at"), int(new, "read_at")) else {
+        return;
+    };
+    let secs = t1 - t0;
+    if !(1..=RATE_WINDOW).contains(&secs) || int(new, "uptime").is_some_and(|up| up < secs) {
+        return;
+    }
+    let rate = |old: &serde_json::Map<String, Value>, new: &mut serde_json::Map<String, Value>| {
+        for (count, speed) in [("down_bytes", "down"), ("up_bytes", "up")] {
+            if let (Some(a), Some(b)) = (int(old, count), int(new, count))
+                && b >= a
+            {
+                let bits = i128::from(b - a) * 8 / i128::from(secs);
+                new.insert(speed.into(), json!(i64::try_from(bits).unwrap_or(i64::MAX)));
+            }
+        }
+    };
+    rate(old, new);
+    let before = old.get("ports").and_then(Value::as_array);
+    let ports = new.get_mut("ports").and_then(Value::as_array_mut);
+    for p in ports.into_iter().flatten().filter_map(Value::as_object_mut) {
+        let same = before
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_object)
+            .find(|o| o.get("port") == p.get("port"));
+        if let Some(o) = same {
+            rate(o, p);
+        }
+    }
+}
+
 /// Stores each controller record in `meta.l2` of the host with that MAC (uplink, port, SSID,
 /// signal…). A host the controller still lists gets its new record, except a silent device that
 /// lost its uplink (disconnected AP): it keeps the old uplink, marked `stale`. A host the
 /// controller no longer lists loses its record if it still answers; if it is silent too, its last
 /// known connection is kept, marked `stale` and offline.
+///
+/// Equipment whose ports or radios could not be read this time keeps the last ones, with their date.
 fn apply_l2(tx: &Transaction, l2: &[crate::scan::omada::L2Info]) -> rusqlite::Result<()> {
     let by_id: HashMap<String, &crate::scan::omada::L2Info> =
         l2.iter().map(|e| (format!("mac:{}", e.mac), e)).collect();
@@ -360,12 +401,23 @@ fn apply_l2(tx: &Transaction, l2: &[crate::scan::omada::L2Info]) -> rusqlite::Re
                 }
                 obj.insert("stale".into(), Value::Bool(true));
             }
+            if let Some(old) = old {
+                if obj.contains_key("read_at") {
+                    add_rates(old, obj);
+                } else {
+                    for k in ["ports", "radios", "read_at"] {
+                        if let Some(v) = old.get(k) {
+                            obj.insert(k.into(), v.clone());
+                        }
+                    }
+                }
+            }
         } else if !answers {
             next = old_l2;
             if let Some(Value::Object(obj)) = next.as_mut() {
                 obj.insert("stale".into(), Value::Bool(true));
                 obj.insert("online".into(), Value::Bool(false));
-                for k in ["signal", "rssi", "clients"] {
+                for k in ["signal", "rssi", "clients", "cpu", "mem", "down", "up"] {
                     obj.remove(k);
                 }
             } else {
@@ -1779,6 +1831,7 @@ mod tests {
             clients: None,
             online: true,
             site: "Maison".into(),
+            detail: Default::default(),
         };
         let mut fr = fast(vec![
             obs("10.10.20.2", Some("aa:00:00:00:00:02")),
@@ -1841,6 +1894,7 @@ mod tests {
             clients: None,
             online,
             site: "Maison".into(),
+            detail: Default::default(),
         };
         let sw_mac = "aa:00:00:00:00:01";
         let pc_mac = "aa:00:00:00:00:30";
@@ -1901,6 +1955,68 @@ mod tests {
         assert_eq!(sw.meta["l2"]["uplink_mac"], "aa:00:00:00:00:aa");
         assert_eq!(sw.meta["l2"]["uplink_port"], "5");
         assert_eq!(sw.meta["l2"]["stale"], true);
+    }
+
+    #[test]
+    fn throughput_comes_from_two_readings_and_old_details_are_kept() {
+        use crate::scan::omada::{L2Info, parse_client, parse_devices, parse_switch_ports};
+        let mut c = db();
+        let (sw_mac, pc_mac) = ("aa:00:00:00:00:01", "aa:00:00:00:00:30");
+        let client = |at: i64, bytes: i64, uptime: i64| -> L2Info {
+            let v = json!({"mac": pc_mac, "switchMac": sw_mac, "port": 3, "trafficDown": bytes, "trafficUp": 0, "uptime": uptime});
+            let mut e = parse_client(&v, "Maison").unwrap();
+            e.detail.read_at = Some(at);
+            e
+        };
+        // `None`: the switch is listed, but its ports could not be read.
+        let switch = |read: Option<(i64, i64)>| -> L2Info {
+            let list = json!([{"type": "switch", "mac": sw_mac, "statusCategory": 1, "uptimeLong": 9_999_999}]);
+            let mut e = parse_devices(&list, "Maison").remove(0);
+            if let Some((at, tx)) = read {
+                e.detail.ports = parse_switch_ports(
+                    &json!({"ports": [{"port": 3, "portStatus": {"linkStatus": 1, "tx": tx}}]}),
+                );
+                e.detail.read_at = Some(at);
+            }
+            e
+        };
+        let mut scan = |at: i64, l2: Vec<L2Info>| {
+            let mut fr = fast(vec![
+                obs("10.10.20.2", Some(sw_mac)),
+                obs("10.10.20.30", Some(pc_mac)),
+            ]);
+            fr.l2 = l2;
+            fr.l2_ok = true;
+            ingest_fast(&mut c, &fr, at, 7).unwrap();
+            let l2 = |mac: &str| dev(&c, &format!("mac:{mac}")).unwrap().meta["l2"].clone();
+            (l2(pc_mac), l2(sw_mac))
+        };
+
+        let (pc, sw) = scan(
+            1000,
+            vec![client(1000, 1000, 5000), switch(Some((1000, 1000)))],
+        );
+        assert!(pc.get("down").is_none() && sw["ports"][0].get("down").is_none());
+        // 7500 bytes in 60 s: 1000 bit/s.
+        let (pc, sw) = scan(
+            1060,
+            vec![client(1060, 8500, 5060), switch(Some((1060, 8500)))],
+        );
+        assert_eq!((&pc["down"], &pc["up"]), (&json!(1000), &json!(0)));
+        assert_eq!(sw["ports"][0]["down"], 1000);
+        // Unread ports are kept, still dated from their own reading.
+        let (pc, sw) = scan(1120, vec![client(1120, 100, 5120), switch(None)]);
+        assert_eq!(
+            (&sw["read_at"], &sw["ports"][0]["down"]),
+            (&json!(1060), &json!(1000))
+        );
+        // The counter went back, then the client reconnected: no throughput.
+        assert!(pc.get("down").is_none());
+        let (pc, _) = scan(1180, vec![client(1180, 900, 10), switch(None)]);
+        assert!(pc.get("down").is_none());
+        // Too far apart to mean anything.
+        let (pc, _) = scan(9000, vec![client(9000, 99_900, 9000), switch(None)]);
+        assert!(pc.get("down").is_none());
     }
 
     fn count(c: &Connection, sql: &str) -> i64 {
