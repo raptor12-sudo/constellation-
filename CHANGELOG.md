@@ -3,6 +3,41 @@
 Chaque version publiée a sa section. `sudo constellation-update` affiche les sections des
 versions installées par la mise à jour.
 
+## 0.17.0
+
+**À savoir avant la mise à jour**
+
+- **Un mot de passe est maintenant toujours demandé.** Si vous en aviez un, il ne change pas. Sinon, la
+  page « Premier démarrage » demande un code, écrit dans le journal du service
+  (`sudo journalctl -u constellation` ou `docker logs constellation`).
+- Vos **scripts** qui utilisaient un jeton `Bearer` ou `?token=` doivent passer par le cookie de session.
+- Derrière un **reverse proxy**, transmettez l'en-tête `Host` d'origine, port compris (nginx :
+  `proxy_set_header Host $http_host;`).
+- Constellation ne peut plus être affiché dans le cadre (*iframe*) d'une autre page.
+- Un retour à la 0.16 remet en vigueur `AUTH_PASSWORD` : sans valeur, elle démarre sans protection.
+
+**Nouveautés**
+
+- **Carte interactive** : zoom, déplacement, filtres, chemin d'un appareil jusqu'à Internet.
+- **Omada** : ports des switchs avec leur vitesse et le PoE, radios des points d'accès, liens WAN et
+  débit moyen entre deux scans, dans la fiche de chaque équipement.
+- **Connexion** : « Rester connecté » pendant 30 jours, liste des sessions ouvertes que l'on peut
+  fermer, changement du mot de passe dans Réglages, et `constellation reset-password` en cas d'oubli.
+- **Téléphone** : Conteneurs et Supervision s'affichent en fiches. Textes plus contrastés, et noms
+  longs lisibles en entier.
+
+**Sécurité et fiabilité**
+
+- **Certificat du contrôleur Omada** retenu à la première connexion : s'il change, la connexion est
+  refusée et le journal explique quoi faire (`OMADA_CERT_SHA256`).
+- **Notifications** : si vous changez l'adresse d'un serveur, son jeton est redemandé.
+- **Docker** : le nouveau `docker-compose.yml` ne donne à Constellation qu'un accès filtré, en lecture,
+  à Docker. Les anciens fichiers continuent de marcher.
+- `TRUSTED_PROXIES` : derrière un reverse proxy, les échecs de connexion sont comptés par visiteur.
+- **Mise à jour de nuit** : une version que vous avez quittée, ou qui n'a pas démarré, n'est plus
+  réinstallée. Pour l'installer quand même : `sudo constellation-update`.
+- La **capture du trafic** marche de nouveau avec les versions récentes de systemd.
+
 ## 0.16.0
 
 - **Nouvelle carte du réseau** : un arbre qui part de la passerelle et descend par switch, port et
